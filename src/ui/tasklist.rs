@@ -1,0 +1,103 @@
+//! Task rows shared by Today and Inbox: checkbox, title, pills, and hover actions.
+//! Drawing only records intended changes as `Act`s; `apply` runs them after the frame's UI.
+
+use chrono::{Duration, NaiveDate};
+use eframe::egui::{Color32, RichText, Ui};
+
+use crate::app::{now_iso, App, Cache};
+use crate::models::Task;
+use crate::theme;
+use crate::ui::dialogs::ScheduleState;
+use crate::ui::overlay::Overlay;
+
+pub enum Act {
+    Toggle(i64, bool),
+    Delete(i64),
+    Schedule(i64),
+    Select(usize),
+}
+
+pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], selected: Option<usize>, scroll: bool, acts: &mut Vec<Act>) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for (i, t) in tasks.iter().enumerate() {
+        let id = ui.id().with(("task", t.id));
+        let hov_id = id.with("hover");
+        // Hover state from the previous frame decides whether row actions are shown.
+        let hovered_before = ui.data(|d| d.get_temp::<bool>(hov_id)).unwrap_or(false);
+        let is_sel = selected == Some(i);
+        let was_done = t.done_at.is_some();
+        let mut done = was_done;
+        let area = t
+            .goal_id
+            .and_then(|gid| cache.goals.iter().find(|g| g.goal.id == gid))
+            .map(|g| g.goal.category.as_str());
+
+        let resp = theme::task_row(ui, id, &t.title, &mut done, is_sel, |ui| {
+            // Right to left: the area pill sits at the edge, hover actions furthest in.
+            if let Some(a) = area {
+                theme::pill(ui, a, theme::TEXT_2);
+            }
+            match t.priority.as_str() {
+                "high" => theme::pill(ui, "high", theme::AMBER),
+                "low" => theme::pill(ui, "low", theme::MUTED),
+                _ => {}
+            }
+            if let Some(due) = &t.due_date {
+                let (text, color) = due_label(due, cache.today);
+                ui.label(RichText::new(text).size(12.0).color(color));
+            }
+            if hovered_before || is_sel {
+                if small_button(ui, "Delete", theme::DANGER) {
+                    acts.push(Act::Delete(t.id));
+                }
+                if small_button(ui, "Schedule", theme::TEXT_2) {
+                    acts.push(Act::Schedule(t.id));
+                }
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(hov_id, resp.contains_pointer()));
+        if is_sel && scroll {
+            resp.scroll_to_me(None);
+        }
+        if done != was_done {
+            acts.push(Act::Toggle(t.id, done));
+        } else if resp.clicked() {
+            acts.push(Act::Select(i));
+        }
+    }
+}
+
+pub fn apply(app: &mut App, acts: Vec<Act>) {
+    for act in acts {
+        match act {
+            Act::Toggle(id, done_now) => {
+                let now = now_iso();
+                app.run(|db| db.set_task_done(id, done_now.then_some(now.as_str())));
+            }
+            Act::Delete(id) => app.run(|db| db.delete_task(id)),
+            Act::Schedule(id) => {
+                if let Some(t) = app.cache.tasks.iter().find(|t| t.id == id) {
+                    app.overlay = Overlay::Schedule(ScheduleState::new(t));
+                }
+            }
+            Act::Select(i) => app.selected = Some(i),
+        }
+    }
+}
+
+fn small_button(ui: &mut Ui, text: &str, color: Color32) -> bool {
+    ui.add(eframe::egui::Button::new(RichText::new(text).size(12.0).color(color)).small()).clicked()
+}
+
+fn due_label(due: &str, today: NaiveDate) -> (String, Color32) {
+    let Ok(d) = due.parse::<NaiveDate>() else { return (due.to_string(), theme::MUTED) };
+    if d < today {
+        (format!("overdue · {}", d.format("%b %-d")), theme::DANGER)
+    } else if d == today {
+        ("today".into(), theme::TEAL)
+    } else if d == today + Duration::days(1) {
+        ("tomorrow".into(), theme::MUTED)
+    } else {
+        (d.format("%b %-d").to_string(), theme::MUTED)
+    }
+}

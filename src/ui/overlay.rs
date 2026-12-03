@@ -1,0 +1,553 @@
+//! Modal overlays drawn above the screens. Only one is open at a time; Esc or a click on the
+//! dimmed backdrop closes it. While open, global shortcuts are disabled (see `App::handle_keys`).
+
+use eframe::egui::{
+    self, text::LayoutJob, vec2, Align2, Color32, CornerRadius, FontId, Frame, Key, Margin, Modifiers, Order,
+    RichText, Sense, TextEdit, TextFormat,
+};
+
+use crate::app::{App, Screen};
+use crate::models::{NewTask, SearchHit, Task};
+use crate::quickadd::{self, Kind};
+use crate::theme;
+use crate::ui::dialogs::{self, AreaState, NewGoalState, ScheduleState};
+
+pub enum Overlay {
+    None,
+    LogMetric(LogMetricState),
+    QuickAdd(QuickAddState),
+    Search(SearchState),
+    Schedule(ScheduleState),
+    NewGoal(NewGoalState),
+    Area(AreaState),
+}
+
+pub struct QuickAddState {
+    text: String,
+    focus: bool,
+    /// `(task id, its current goal)` when editing an existing task.
+    edit: Option<(i64, Option<i64>)>,
+    msg: Option<String>,
+    /// Highlighted row of the action list (0 = add or save).
+    action: usize,
+}
+
+impl QuickAddState {
+    pub fn new() -> Self {
+        QuickAddState { text: String::new(), focus: true, edit: None, msg: None, action: 0 }
+    }
+
+    /// Prefills the input with the task written back in quick-add syntax.
+    pub fn editing(t: &Task) -> Self {
+        let mut text = t.title.clone();
+        if t.priority != "medium" {
+            text.push_str(&format!(" !{}", t.priority));
+        }
+        for tag in t.tags.split_whitespace() {
+            text.push_str(&format!(" #{tag}"));
+        }
+        if let Some(d) = &t.due_date {
+            text.push_str(&format!(" @{d}"));
+        }
+        QuickAddState { text, focus: true, edit: Some((t.id, t.goal_id)), msg: None, action: 0 }
+    }
+}
+
+pub struct SearchState {
+    query: String,
+    focus: bool,
+    hits: Vec<SearchHit>,
+    selected: usize,
+}
+
+impl SearchState {
+    pub fn new() -> Self {
+        SearchState { query: String::new(), focus: true, hits: Vec::new(), selected: 0 }
+    }
+}
+
+pub struct LogMetricState {
+    metric_idx: usize,
+    value: String,
+    note: String,
+    focus: bool,
+    msg: Option<String>,
+}
+
+impl LogMetricState {
+    pub fn new() -> Self {
+        LogMetricState { metric_idx: 0, value: String::new(), note: String::new(), focus: true, msg: None }
+    }
+}
+
+pub fn show(app: &mut App, ctx: &egui::Context) {
+    if matches!(app.overlay, Overlay::None) {
+        return;
+    }
+    if ctx.input(|i| i.key_pressed(Key::Escape)) || backdrop(ctx) {
+        app.overlay = Overlay::None;
+        return;
+    }
+    // Take the state out so the overlay can borrow `app` freely; put it back if it stays open.
+    match std::mem::replace(&mut app.overlay, Overlay::None) {
+        Overlay::LogMetric(st) => {
+            if let Some(st) = log_metric(app, ctx, st) {
+                app.overlay = Overlay::LogMetric(st);
+            }
+        }
+        Overlay::QuickAdd(st) => {
+            if let Some(st) = quick_add(app, ctx, st) {
+                app.overlay = Overlay::QuickAdd(st);
+            }
+        }
+        Overlay::Search(st) => app.overlay = search(app, ctx, st),
+        Overlay::Schedule(st) => {
+            if let Some(st) = dialogs::schedule(app, ctx, st) {
+                app.overlay = Overlay::Schedule(st);
+            }
+        }
+        Overlay::NewGoal(st) => {
+            if let Some(st) = dialogs::new_goal(app, ctx, st) {
+                app.overlay = Overlay::NewGoal(st);
+            }
+        }
+        Overlay::Area(st) => {
+            if let Some(st) = dialogs::area(app, ctx, st) {
+                app.overlay = Overlay::Area(st);
+            }
+        }
+        Overlay::None => {}
+    }
+}
+
+/// "Priority: high" style chip: muted label, coloured value.
+fn labelled_chip(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
+    Frame::new()
+        .fill(color.gamma_multiply(0.14))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{label}:")).size(12.0).color(theme::MUTED));
+                ui.label(RichText::new(value).size(12.0).color(color));
+            });
+        });
+}
+
+/// "today", "tomorrow" or "Fri Dec 4".
+fn due_words(d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    if d == today {
+        "today".into()
+    } else if d == today + chrono::Duration::days(1) {
+        "tomorrow".into()
+    } else {
+        d.format("%a %b %-d").to_string()
+    }
+}
+
+/// Dialog heading in the small muted caps used across the app.
+pub fn modal_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(11.0).color(theme::MUTED));
+    ui.add_space(8.0);
+}
+
+/// Keycap hints along the bottom of a dialog, e.g. `[("Enter", "save"), ("Esc", "cancel")]`.
+pub fn footer_hints(ui: &mut egui::Ui, hints: &[(&str, &str)]) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (key, label) in hints {
+            theme::keycap(ui, key);
+            ui.label(RichText::new(*label).size(12.0).color(theme::MUTED));
+            ui.add_space(10.0);
+        }
+    });
+}
+
+/// One row of the quick-add action list: selected rows get an accent bar.
+fn action_row(ui: &mut egui::Ui, text: &str, key: &str, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    if selected || resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), theme::ACCENT.gamma_multiply(if selected { 0.16 } else { 0.08 }));
+    }
+    if selected {
+        let bar = egui::Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(2.0, rect.height() - 12.0));
+        ui.painter().rect_filled(bar, CornerRadius::same(1), theme::ACCENT);
+    }
+    ui.painter().text(
+        rect.left_center() + vec2(12.0, 0.0),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(14.0),
+        if selected { theme::TEXT } else { theme::TEXT_2 },
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt(("action_key", text))
+            .max_rect(rect.shrink2(vec2(8.0, 0.0)))
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        |ui| theme::keycap(ui, key),
+    );
+    resp
+}
+
+fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Option<QuickAddState> {
+    let today = app.cache.today;
+    let goals: Vec<(i64, &str, &str)> =
+        app.cache.goals.iter().map(|g| (g.goal.id, g.goal.title.as_str(), g.goal.category.as_str())).collect();
+    let mut save: Option<(Option<i64>, NewTask)> = None;
+    let mut goto: Option<Overlay> = None;
+    let mut go_goals = false;
+    let editing = st.edit.is_some();
+    let rows = if editing { 1 } else { 3 };
+
+    modal("quick_add").show(ctx, |ui| {
+        ui.set_min_width(584.0);
+
+        // Consumed before the text field sees them: Tab/arrows move through the action list.
+        let (tab, down, up, ctrl_l, ctrl_g) = ui.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::Tab),
+                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::COMMAND, Key::L),
+                i.consume_key(Modifiers::COMMAND, Key::G),
+            )
+        });
+        if tab || down {
+            st.action = (st.action + 1) % rows;
+        }
+        if up {
+            st.action = (st.action + rows - 1) % rows;
+        }
+
+        let font = FontId::proportional(17.0);
+        let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = wrap;
+            let plain = TextFormat { font_id: font.clone(), color: theme::TEXT, ..Default::default() };
+            let mut at = 0;
+            for t in &quickadd::parse(text, today).tokens {
+                job.append(&text[at..t.range.start], 0.0, plain.clone());
+                let color = match t.kind {
+                    Kind::Priority => theme::AMBER,
+                    Kind::Tag => theme::ACCENT_TEXT,
+                    Kind::Date => theme::TEAL,
+                };
+                job.append(&text[t.range.clone()], 0.0, TextFormat { color, ..plain.clone() });
+                at = t.range.end;
+            }
+            job.append(&text[at..], 0.0, plain);
+            ui.fonts(|f| f.layout_job(job))
+        };
+        ui.add_space(4.0);
+        let input = ui.add(
+            TextEdit::singleline(&mut st.text)
+                .frame(false)
+                .layouter(&mut layouter)
+                .hint_text(RichText::new("What needs doing?  !high  #goal  @friday").size(17.0))
+                .desired_width(f32::INFINITY),
+        );
+        if st.focus {
+            input.request_focus();
+            st.focus = false;
+        }
+        if input.changed() {
+            st.msg = None;
+        }
+        ui.add_space(4.0);
+        ui.separator();
+
+        let parsed = quickadd::parse(&st.text, today);
+        let goal = quickadd::resolve_goal(&parsed.tags, &goals).or(st.edit.and_then(|e| e.1));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let goal_title = goal.and_then(|id| goals.iter().find(|g| g.0 == id)).map(|g| g.1);
+            if parsed.priority.is_none() && parsed.due.is_none() && parsed.tags.is_empty() && goal_title.is_none() {
+                ui.label(RichText::new("Add !high, #tag or @tomorrow anywhere in the title").size(12.0).color(theme::MUTED));
+            }
+            if let Some(p) = parsed.priority {
+                labelled_chip(ui, "Priority", p, theme::AMBER);
+            }
+            for t in &parsed.tags {
+                labelled_chip(ui, "Tag", t, theme::ACCENT_TEXT);
+            }
+            if let Some(d) = parsed.due {
+                labelled_chip(ui, "Due", &due_words(d, today), theme::TEAL);
+            }
+            if let Some(title) = goal_title {
+                labelled_chip(ui, "Goal", title, theme::TEXT_2);
+            }
+        });
+        if let Some(msg) = &st.msg {
+            ui.label(RichText::new(msg).size(12.0).color(theme::DANGER));
+        }
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        let first = match (editing, parsed.title.is_empty()) {
+            (true, _) => "Save changes".to_string(),
+            (false, true) => "Add task".to_string(),
+            (false, false) => format!("Add task \"{}\"", parsed.title),
+        };
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let mut run: Option<usize> = None;
+        if action_row(ui, &first, "Enter", st.action == 0).clicked() {
+            run = Some(0);
+        }
+        if !editing {
+            if action_row(ui, "Log metric", "Ctrl L", st.action == 1).clicked() {
+                run = Some(1);
+            }
+            if action_row(ui, "Go to Goals", "Ctrl G", st.action == 2).clicked() {
+                run = Some(2);
+            }
+        }
+        if ctrl_l && !editing {
+            run = Some(1);
+        }
+        if ctrl_g && !editing {
+            run = Some(2);
+        }
+        if input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            run = Some(st.action);
+        }
+        footer_hints(ui, &[("Tab", "Next action"), ("Esc", "Close")]);
+
+        match run {
+            Some(0) if parsed.title.is_empty() => {
+                st.msg = Some("Add a title".into());
+                input.request_focus();
+            }
+            Some(0) => {
+                save = Some((
+                    st.edit.map(|e| e.0),
+                    NewTask {
+                        goal_id: goal,
+                        milestone_id: None,
+                        title: parsed.title.clone(),
+                        due_date: parsed.due.map(|d| d.to_string()),
+                        priority: parsed.priority.unwrap_or("medium").to_string(),
+                        tags: parsed.tags.join(" "),
+                    },
+                ));
+            }
+            Some(1) => goto = Some(Overlay::LogMetric(LogMetricState::new())),
+            Some(_) => go_goals = true,
+            None => {}
+        }
+    });
+
+    if let Some((edit, task)) = save {
+        app.run(|db| match edit {
+            Some(id) => db.update_task(id, &task),
+            None => db.add_task(&task).map(|_| ()),
+        });
+        return None;
+    }
+    if let Some(next) = goto {
+        app.overlay = next;
+        return None;
+    }
+    if go_goals {
+        app.goto(Screen::Goals);
+        return None;
+    }
+    Some(st)
+}
+
+fn search(app: &mut App, ctx: &egui::Context, mut st: SearchState) -> Overlay {
+    let mut open: Option<SearchHit> = None;
+    modal("search").show(ctx, |ui| {
+        ui.set_min_width(584.0);
+        modal_label(ui, "SEARCH");
+        let (down, up) = ui.input_mut(|i| {
+            (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp))
+        });
+        let input = ui.add(
+            TextEdit::singleline(&mut st.query).hint_text("Goals and tasks").desired_width(f32::INFINITY),
+        );
+        if st.focus {
+            input.request_focus();
+            st.focus = false;
+        }
+        if input.changed() {
+            st.hits = match app.db.search(&st.query, 8) {
+                Ok(h) => h,
+                Err(e) => {
+                    app.error = Some(e.to_string());
+                    Vec::new()
+                }
+            };
+            st.selected = 0;
+        }
+        if down {
+            st.selected = (st.selected + 1).min(st.hits.len().saturating_sub(1));
+        }
+        if up {
+            st.selected = st.selected.saturating_sub(1);
+        }
+        ui.add_space(6.0);
+        for (i, hit) in st.hits.iter().enumerate() {
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+            let on = i == st.selected || resp.hovered();
+            if on {
+                ui.painter().rect_filled(rect, CornerRadius::same(6), theme::ACCENT.gamma_multiply(0.18));
+            }
+            let kind = if hit.is_task { "Task" } else { "Goal" };
+            ui.painter().text(rect.left_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, &hit.title, FontId::proportional(14.0), theme::TEXT);
+            let detail = if hit.detail.is_empty() { kind.to_string() } else { format!("{kind}  ·  {}", hit.detail) };
+            ui.painter().text(rect.right_center() - vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, detail, FontId::proportional(12.0), theme::MUTED);
+            if resp.clicked() {
+                open = Some(hit.clone());
+            }
+        }
+        if st.hits.is_empty() && !st.query.trim().is_empty() {
+            ui.label(RichText::new("No matches").size(12.0).color(theme::MUTED));
+        }
+        footer_hints(ui, &[("Up Down", "Move"), ("Enter", "Open"), ("Esc", "Close")]);
+        if input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            match st.hits.get(st.selected) {
+                Some(h) => open = Some(h.clone()),
+                None => input.request_focus(),
+            }
+        }
+    });
+
+    let Some(hit) = open else { return Overlay::Search(st) };
+    if hit.is_task {
+        match app.db.list_tasks(true).map(|ts| ts.into_iter().find(|t| t.id == hit.id)) {
+            Ok(Some(t)) => return Overlay::QuickAdd(QuickAddState::editing(&t)),
+            Ok(None) => {}
+            Err(e) => app.error = Some(e.to_string()),
+        }
+    } else if let Some(i) = app.cache.goals.iter().position(|g| g.goal.id == hit.id) {
+        app.goto(Screen::Goals);
+        app.selected = Some(i);
+        app.scroll_to_selected = true;
+    }
+    Overlay::None
+}
+
+/// Dims everything behind the overlay; returns true when the dimmed area is clicked.
+fn backdrop(ctx: &egui::Context) -> bool {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new("overlay_backdrop"))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(130));
+            resp.clicked()
+        })
+        .inner
+}
+
+pub fn modal(id: &str) -> egui::Window<'static> {
+    egui::Window::new(id.to_owned())
+        .title_bar(false)
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_TOP, vec2(0.0, 120.0))
+        .resizable(false)
+        .collapsible(false)
+        .frame(
+            Frame::new()
+                .fill(Color32::from_rgb(0x16, 0x18, 0x1D))
+                .stroke(egui::Stroke::new(1.0_f32, theme::KEY_BORDER))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::symmetric(18, 14))
+                .shadow(egui::Shadow { offset: [0, 16], blur: 40, spread: 0, color: Color32::from_black_alpha(160) }),
+        )
+}
+
+struct MetricOption {
+    id: i64,
+    label: String,
+    unit: String,
+    latest: Option<f64>,
+    target: f64,
+}
+
+/// Returns the state if the overlay should stay open.
+fn log_metric(app: &mut App, ctx: &egui::Context, mut st: LogMetricState) -> Option<LogMetricState> {
+    let options: Vec<MetricOption> = app
+        .cache
+        .goals
+        .iter()
+        .flat_map(|g| {
+            g.metrics.iter().map(move |m| MetricOption {
+                id: m.metric.id,
+                label: format!("{}  ·  {}", m.metric.name, g.goal.title),
+                unit: m.metric.unit.clone(),
+                latest: m.latest,
+                target: m.metric.target,
+            })
+        })
+        .collect();
+
+    let mut save: Option<(i64, f64, Option<String>)> = None;
+    modal("log_metric").show(ctx, |ui| {
+        ui.set_min_width(468.0);
+        modal_label(ui, "LOG METRIC");
+        if options.is_empty() {
+            ui.label(RichText::new("No metrics yet. Import your plan on the Data screen.").color(theme::TEXT_2));
+            return;
+        }
+        st.metric_idx = st.metric_idx.min(options.len() - 1);
+        egui::ComboBox::from_id_salt("metric_pick")
+            .selected_text(options[st.metric_idx].label.as_str())
+            .width(468.0)
+            .show_ui(ui, |ui| {
+                for (i, o) in options.iter().enumerate() {
+                    ui.selectable_value(&mut st.metric_idx, i, o.label.as_str());
+                }
+            });
+        let opt = &options[st.metric_idx];
+        let latest = opt.latest.map_or("none yet".to_string(), |v| format!("{v}"));
+        ui.label(
+            RichText::new(format!("Latest {latest}  ·  Target {}", crate::ui::goals::with_unit(&opt.target.to_string(), &opt.unit)))
+                .size(12.0)
+                .color(theme::MUTED),
+        );
+        ui.add_space(4.0);
+        let value = ui.add(
+            TextEdit::singleline(&mut st.value)
+                .hint_text(format!("Value ({})", opt.unit))
+                .desired_width(f32::INFINITY),
+        );
+        if st.focus {
+            value.request_focus();
+            st.focus = false;
+        }
+        let note = ui.add(
+            TextEdit::singleline(&mut st.note).hint_text("Note (optional)").desired_width(f32::INFINITY),
+        );
+        let enter = (value.lost_focus() || note.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
+        if let Some(msg) = &st.msg {
+            ui.label(RichText::new(msg).size(12.0).color(theme::DANGER));
+        }
+        footer_hints(ui, &[("Enter", "save"), ("Esc", "cancel")]);
+        if enter {
+            match st.value.trim().parse::<f64>() {
+                Ok(v) if v.is_finite() => {
+                    let note = st.note.trim();
+                    save = Some((opt.id, v, (!note.is_empty()).then(|| note.to_string())));
+                }
+                _ => {
+                    st.msg = Some("Enter a number, e.g. 7 or 7.5".into());
+                    value.request_focus();
+                }
+            }
+        }
+    });
+
+    if let Some((id, v, note)) = save {
+        let today = app.cache.today;
+        app.run(|db| db.add_entry(id, today, v, note.as_deref()));
+        return None;
+    }
+    Some(st)
+}

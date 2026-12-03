@@ -1,0 +1,7 @@
+/target
+
+# Personal source documents (one-time import only)
+template_docs/
+
+# Personal data template generated from those documents
+vector_template.json

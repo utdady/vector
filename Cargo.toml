@@ -1,0 +1,25 @@
+[package]
+name = "vector"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# eframe and egui must stay on the identical version (default features = glow backend).
+eframe = "=0.31.1"
+egui = "=0.31.1"
+egui_plot = "=0.31.0"
+chrono = "0.4"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.18.0"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

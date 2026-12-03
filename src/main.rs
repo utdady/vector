@@ -1,0 +1,51 @@
+// Release builds are GUI apps (no console window); debug builds keep the console for logs.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod db;
+mod models;
+mod quickadd;
+mod template;
+mod theme;
+mod ui;
+
+use eframe::egui;
+
+use crate::db::Db;
+
+fn open_db() -> (Db, Option<String>) {
+    let opened = Db::default_path().and_then(|p| Db::open(&p).map_err(|e| e.to_string()));
+    match opened {
+        Ok(db) => (db, None),
+        Err(e) => (
+            Db::open_in_memory().expect("in-memory SQLite should always open"),
+            Some(format!("Could not open database ({e}); changes will not be saved")),
+        ),
+    }
+}
+
+/// The Rising V mark, rendered by assets/make_icon.py (128x128 RGBA).
+fn window_icon() -> egui::IconData {
+    egui::IconData { rgba: include_bytes!("../assets/icon_128.rgba").to_vec(), width: 128, height: 128 }
+}
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Vector")
+            .with_icon(window_icon())
+            .with_inner_size([1180.0, 700.0])
+            .with_min_inner_size([900.0, 560.0])
+            .with_decorations(false), // custom 36px titlebar (see app.rs)
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Vector",
+        options,
+        Box::new(|cc| {
+            theme::apply_theme(&cc.egui_ctx);
+            let (db, error) = open_db();
+            Ok(Box::new(app::App::new(db, error)))
+        }),
+    )
+}

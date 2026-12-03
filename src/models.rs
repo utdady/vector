@@ -1,0 +1,167 @@
+//! Plain data types: runtime rows and the template v2 import/export format.
+
+use serde::{Deserialize, Serialize};
+
+// ---------- Template v2 (import and export format) ----------
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Template {
+    pub version: u32,
+    pub goals: Vec<TemplateGoal>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateGoal {
+    pub title: String,
+    pub category: String,
+    #[serde(default)]
+    pub why: Option<String>,
+    #[serde(default)]
+    pub start_date: Option<String>,
+    pub plan_days: i64,
+    #[serde(default)]
+    pub problem: Option<String>,
+    #[serde(default)]
+    pub root_cause: Option<String>,
+    #[serde(default)]
+    pub design: Option<String>,
+    #[serde(default)]
+    pub milestones: Vec<TemplateMilestone>,
+    #[serde(default)]
+    pub metrics: Vec<TemplateMetric>,
+    #[serde(default)]
+    pub habits: Vec<TemplateHabit>,
+    #[serde(default)]
+    pub tasks: Vec<TemplateTask>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateMilestone {
+    pub day: i64,
+    pub title: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateMetric {
+    pub name: String,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub baseline: Option<f64>,
+    pub target: f64,
+    pub direction: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateHabit {
+    pub name: String,
+    pub target_per_week: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateTask {
+    pub title: String,
+    #[serde(default)]
+    pub due_date: Option<String>,
+    pub priority: String,
+}
+
+// ---------- Runtime rows ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Goal {
+    pub id: i64,
+    pub title: String,
+    pub category: String,
+    pub why: Option<String>,
+    pub start_date: Option<String>,
+    pub plan_days: i64,
+    pub problem: Option<String>,
+    pub root_cause: Option<String>,
+    pub design: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Milestone {
+    pub id: i64,
+    pub goal_id: i64,
+    pub day: i64,
+    pub title: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Metric {
+    pub id: i64,
+    pub goal_id: i64,
+    pub name: String,
+    pub unit: String,
+    pub baseline: Option<f64>,
+    pub target: f64,
+    pub direction: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetricEntry {
+    pub id: i64,
+    pub metric_id: i64,
+    pub date: String,
+    pub value: f64,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Habit {
+    pub id: i64,
+    pub goal_id: i64,
+    pub name: String,
+    pub target_per_week: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Task {
+    pub id: i64,
+    pub goal_id: Option<i64>,
+    pub milestone_id: Option<i64>,
+    pub title: String,
+    pub due_date: Option<String>,
+    pub priority: String,
+    pub tags: String,
+    pub done_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewTask {
+    pub goal_id: Option<i64>,
+    pub milestone_id: Option<i64>,
+    pub title: String,
+    pub due_date: Option<String>,
+    pub priority: String,
+    pub tags: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchHit {
+    pub is_task: bool,
+    pub id: i64,
+    pub title: String,
+    /// Goal category, or a task's due date (empty when none).
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DailyLog {
+    pub date: String,
+    pub effort_pct: Option<i64>,
+    pub high_point: Option<String>,
+    pub low_point: Option<String>,
+    pub stress: Option<String>,
+    pub action: Option<String>,
+}
