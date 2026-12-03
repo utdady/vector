@@ -5,9 +5,9 @@ use chrono::NaiveDate;
 use eframe::egui::{self, Key, RichText, TextEdit};
 
 use crate::app::{App, Screen};
-use crate::models::Task;
+use crate::models::{ActiveTimer, Task};
 use crate::quickadd;
-use crate::theme;
+use crate::{theme, timer};
 use crate::ui::overlay::{footer_hints, modal, modal_label};
 
 // ---------- Schedule ----------
@@ -306,6 +306,93 @@ pub fn area(app: &mut App, ctx: &egui::Context, mut st: AreaState) -> Option<Are
             if app.area_filter.as_deref() == Some(old.as_str()) {
                 app.area_filter = None;
             }
+            None
+        }
+    }
+}
+
+// ---------- Stop timer ----------
+
+pub struct StopTimerState {
+    id: i64,
+    title: String,
+    elapsed: i64,
+    minutes: String,
+    focus: bool,
+    msg: Option<String>,
+}
+
+impl StopTimerState {
+    pub fn new(t: &ActiveTimer, elapsed_secs: i64) -> Self {
+        StopTimerState {
+            id: t.id,
+            title: t.title.clone(),
+            elapsed: elapsed_secs,
+            minutes: timer::default_minutes(elapsed_secs).to_string(),
+            focus: true,
+            msg: None,
+        }
+    }
+}
+
+enum TimerAct {
+    Save,
+    Discard,
+}
+
+/// Esc or a click outside closes this dialog and leaves the timer running.
+pub fn stop_timer(app: &mut App, ctx: &egui::Context, mut st: StopTimerState) -> Option<StopTimerState> {
+    let mut act: Option<TimerAct> = None;
+    modal("stop_timer").show(ctx, |ui| {
+        ui.set_min_width(408.0);
+        modal_label(ui, "STOP TIMER");
+        ui.label(RichText::new(&st.title).size(15.0).color(theme::TEXT));
+        ui.label(RichText::new(format!("Timed {}", timer::clock(st.elapsed))).size(12.0).color(theme::MUTED));
+        ui.add_space(8.0);
+        let mut enter = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Log").size(12.0).color(theme::TEXT_2));
+            let input = ui.add(TextEdit::singleline(&mut st.minutes).desired_width(60.0));
+            if st.focus {
+                input.request_focus();
+                st.focus = false;
+            }
+            if input.changed() {
+                st.msg = None;
+            }
+            enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            ui.label(RichText::new("minutes").size(12.0).color(theme::TEXT_2));
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked() || enter {
+                act = Some(TimerAct::Save);
+            }
+            if ui.add(egui::Button::new(RichText::new("Discard").color(theme::DANGER))).clicked() {
+                act = Some(TimerAct::Discard);
+            }
+        });
+        if let Some(msg) = &st.msg {
+            ui.label(RichText::new(msg).size(12.0).color(theme::DANGER));
+        }
+        footer_hints(ui, &[("Enter", "save"), ("Esc", "keep timing")]);
+    });
+    let Some(act) = act else { return Some(st) };
+    let id = st.id;
+    match act {
+        TimerAct::Save => match timer::parse_minutes(&st.minutes) {
+            Ok(m) => {
+                app.run(|db| db.finish_timer(id, m * 60));
+                None
+            }
+            Err(msg) => {
+                st.msg = Some(msg);
+                st.focus = true;
+                Some(st)
+            }
+        },
+        TimerAct::Discard => {
+            app.run(|db| db.discard_timer(id));
             None
         }
     }

@@ -15,6 +15,8 @@ pub enum Act {
     Delete(i64),
     Schedule(i64),
     Select(usize),
+    StartTimer(i64),
+    StopTimer,
 }
 
 pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], selected: Option<usize>, scroll: bool, acts: &mut Vec<Act>) {
@@ -27,6 +29,7 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], selected: Option<usize>
         let is_sel = selected == Some(i);
         let was_done = t.done_at.is_some();
         let mut done = was_done;
+        let timing = cache.timer.as_ref().is_some_and(|a| a.task_id == Some(t.id));
         let area = t
             .goal_id
             .and_then(|gid| cache.goals.iter().find(|g| g.goal.id == gid))
@@ -42,6 +45,9 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], selected: Option<usize>
                 "low" => theme::pill(ui, "low", theme::MUTED),
                 _ => {}
             }
+            if timing {
+                theme::pill(ui, "timing", theme::TEAL);
+            }
             if let Some(due) = &t.due_date {
                 let (text, color) = due_label(due, cache.today);
                 ui.label(RichText::new(text).size(12.0).color(color));
@@ -52,6 +58,14 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], selected: Option<usize>
                 }
                 if small_button(ui, "Schedule", theme::TEXT_2) {
                     acts.push(Act::Schedule(t.id));
+                }
+                // One timer at a time: other rows offer nothing while one is running.
+                if timing {
+                    if small_button(ui, "Stop timer", theme::TEAL) {
+                        acts.push(Act::StopTimer);
+                    }
+                } else if cache.timer.is_none() && !was_done && small_button(ui, "Timer", theme::TEXT_2) {
+                    acts.push(Act::StartTimer(t.id));
                 }
             }
         });
@@ -81,6 +95,8 @@ pub fn apply(app: &mut App, acts: Vec<Act>) {
                 }
             }
             Act::Select(i) => app.selected = Some(i),
+            Act::StartTimer(id) => app.start_timer(id),
+            Act::StopTimer => app.open_stop_timer(),
         }
     }
 }

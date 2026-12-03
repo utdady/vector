@@ -10,7 +10,7 @@ use crate::app::{App, Screen};
 use crate::models::{NewTask, SearchHit, Task};
 use crate::quickadd::{self, Kind};
 use crate::theme;
-use crate::ui::dialogs::{self, AreaState, NewGoalState, ScheduleState};
+use crate::ui::dialogs::{self, AreaState, NewGoalState, ScheduleState, StopTimerState};
 
 pub enum Overlay {
     None,
@@ -20,6 +20,7 @@ pub enum Overlay {
     Schedule(ScheduleState),
     NewGoal(NewGoalState),
     Area(AreaState),
+    StopTimer(StopTimerState),
 }
 
 pub struct QuickAddState {
@@ -114,6 +115,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         Overlay::Area(st) => {
             if let Some(st) = dialogs::area(app, ctx, st) {
                 app.overlay = Overlay::Area(st);
+            }
+        }
+        Overlay::StopTimer(st) => {
+            if let Some(st) = dialogs::stop_timer(app, ctx, st) {
+                app.overlay = Overlay::StopTimer(st);
             }
         }
         Overlay::None => {}

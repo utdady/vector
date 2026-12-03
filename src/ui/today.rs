@@ -101,6 +101,11 @@ fn header(ui: &mut Ui, cache: &Cache) {
         ui.label(RichText::new(cache.today.format("%a %-d %b").to_string()).monospace().size(12.0).color(theme::MUTED));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(RichText::new(format!("{done} / {total}")).monospace().size(13.0).color(theme::TEXT_2));
+            if cache.focus_secs >= 60 {
+                ui.add_space(10.0);
+                let focus = format!("{} focused", crate::timer::duration_label(cache.focus_secs));
+                ui.label(RichText::new(focus).monospace().size(12.0).color(theme::MUTED));
+            }
         });
     });
 }

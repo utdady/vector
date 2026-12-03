@@ -165,3 +165,12 @@ pub struct DailyLog {
     pub stress: Option<String>,
     pub action: Option<String>,
 }
+
+/// A running task timer (a focus session that has no length yet).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveTimer {
+    pub id: i64,
+    pub task_id: Option<i64>,
+    pub title: String,
+    pub started: chrono::NaiveDateTime,
+}

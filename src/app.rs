@@ -11,7 +11,7 @@ use eframe::egui::{
 use crate::db::Db;
 use crate::models::*;
 use crate::ui::overlay::Overlay;
-use crate::{theme, ui};
+use crate::{theme, timer, ui};
 
 pub fn now_iso() -> String {
     Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
@@ -68,6 +68,10 @@ pub struct Cache {
     pub habits: Vec<HabitView>,
     pub daily: DailyLog,
     pub weekly_effort: Option<f64>,
+    /// The running task timer, if any.
+    pub timer: Option<ActiveTimer>,
+    /// Focus time recorded today, in seconds (excludes the running timer).
+    pub focus_secs: i64,
 }
 
 impl Cache {
@@ -80,6 +84,8 @@ impl Cache {
             habits: Vec::new(),
             daily: DailyLog { date: today.to_string(), ..Default::default() },
             weekly_effort: None,
+            timer: None,
+            focus_secs: 0,
         }
     }
 
@@ -126,6 +132,8 @@ impl Cache {
                 .get_daily_log(today)?
                 .unwrap_or_else(|| DailyLog { date: today_s, ..Default::default() }),
             weekly_effort: db.weekly_effort(today)?,
+            timer: db.active_timer()?,
+            focus_secs: db.focus_seconds(today)?,
         })
     }
 
@@ -231,7 +239,13 @@ pub struct App {
     pub data: ui::data::DataState,
     pub overlay: Overlay,
     pub error: Option<String>,
+    /// Pinned windows sink behind other windows whenever they lose focus.
+    pub pinned: bool,
+    was_focused: bool,
 }
+
+/// Storage key for `App::pinned`.
+pub const PINNED_KEY: &str = "pinned";
 
 enum Action {
     Move(isize),
@@ -242,6 +256,7 @@ enum Action {
     Enter,
     Schedule,
     Search,
+    Timer,
 }
 
 impl App {
@@ -260,6 +275,8 @@ impl App {
             data: ui::data::DataState::default(),
             overlay: Overlay::None,
             error: startup_error,
+            pinned: false,
+            was_focused: true,
         };
         app.reload();
         app
@@ -373,6 +390,33 @@ impl App {
         }
     }
 
+    /// Starts timing a task. Does nothing while another timer is running.
+    pub fn start_timer(&mut self, task_id: i64) {
+        if self.cache.timer.is_some() {
+            return;
+        }
+        let Some(title) = self.cache.tasks.iter().find(|t| t.id == task_id).map(|t| t.title.clone()) else { return };
+        let now = now_iso();
+        self.run(|db| db.start_timer(Some(task_id), &title, &now));
+    }
+
+    /// Opens the dialog that saves or discards the running timer.
+    pub fn open_stop_timer(&mut self) {
+        if let Some(t) = &self.cache.timer {
+            let secs = timer::elapsed_secs(t.started, Local::now().naive_local());
+            self.overlay = Overlay::StopTimer(ui::dialogs::StopTimerState::new(t, secs));
+        }
+    }
+
+    /// T: stop the running timer, or start one on the selected task.
+    fn toggle_timer(&mut self) {
+        if self.cache.timer.is_some() {
+            self.open_stop_timer();
+        } else if let Some(id) = self.selected_task().map(|t| t.id) {
+            self.start_timer(id);
+        }
+    }
+
     /// N: a new goal on the Goals screen, a new task everywhere else.
     fn new_item(&mut self) {
         self.overlay = if self.screen == Screen::Goals {
@@ -411,6 +455,9 @@ impl App {
                 if i.key_pressed(Key::S) {
                     actions.push(Action::Schedule);
                 }
+                if i.key_pressed(Key::T) {
+                    actions.push(Action::Timer);
+                }
                 if i.key_pressed(Key::Enter) {
                     actions.push(Action::Enter);
                 }
@@ -439,6 +486,7 @@ impl App {
                 Action::Enter => self.enter_selected(),
                 Action::Schedule => self.schedule_selected(),
                 Action::Search => self.overlay = Overlay::Search(ui::overlay::SearchState::new()),
+                Action::Timer => self.toggle_timer(),
             }
         }
     }
@@ -447,6 +495,8 @@ impl App {
 
     fn titlebar(&mut self, ctx: &egui::Context) {
         let mut search = false;
+        let mut toggle_pin = false;
+        let mut stop_timer = false;
         egui::TopBottomPanel::top("titlebar")
             .exact_height(36.0)
             // No right margin so the caption buttons sit flush with the window edge.
@@ -472,6 +522,18 @@ impl App {
                         if caption_button(ui, Caption::Minimize).clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
+                        let pin_tip = if self.pinned { "Unpin from background" } else { "Pin to background" };
+                        if caption_button(ui, Caption::Pin(self.pinned)).on_hover_text(pin_tip).clicked() {
+                            toggle_pin = true;
+                        }
+                        if let Some(t) = &self.cache.timer {
+                            let secs = timer::elapsed_secs(t.started, Local::now().naive_local());
+                            ui.add_space(8.0);
+                            let tip = format!("Timing: {} (click to stop)", t.title);
+                            if timer_chip(ui, &timer::clock(secs)).on_hover_text(tip).clicked() {
+                                stop_timer = true;
+                            }
+                        }
                     });
                 });
                 // Centred search pill that opens the same overlay as Ctrl K.
@@ -481,6 +543,27 @@ impl App {
         if search {
             self.overlay = Overlay::Search(ui::overlay::SearchState::new());
         }
+        if toggle_pin {
+            self.pinned = !self.pinned;
+            if !self.pinned {
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            }
+        }
+        if stop_timer {
+            self.open_stop_timer();
+        }
+    }
+
+    /// A pinned window drops behind other windows once it loses focus. Clicking it raises it
+    /// again, so this repeats on every focus loss. winit ignores a level that is already set,
+    /// hence the trip through `Normal`.
+    fn sync_window_level(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if self.pinned && self.was_focused && !focused {
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnBottom));
+        }
+        self.was_focused = focused;
     }
 
     fn footer(&mut self, ctx: &egui::Context) {
@@ -494,6 +577,7 @@ impl App {
                 ("J K", "Move"),
                 ("Enter", "Edit"),
                 ("S", "Schedule"),
+                ("T", "Timer"),
                 ("L", "Log metric"),
             ],
         };
@@ -611,6 +695,12 @@ impl eframe::App for App {
         if Local::now().date_naive() != self.cache.today {
             self.reload();
         }
+        // A running timer repaints once a second, exactly when its clock changes.
+        if let Some(t) = &self.cache.timer {
+            let wait = timer::ms_to_next_tick(t.started, Local::now().naive_local());
+            ctx.request_repaint_after(std::time::Duration::from_millis(wait));
+        }
+        self.sync_window_level(ctx);
         self.handle_keys(ctx);
         resize_edges(ctx);
 
@@ -626,6 +716,15 @@ impl eframe::App for App {
             }
         });
         ui::overlay::show(self, ctx);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(PINNED_KEY, self.pinned.to_string());
+    }
+
+    /// The window rect is restored by eframe; egui's own memory (scroll, open sections) is not.
+    fn persist_egui_memory(&self) -> bool {
+        false
     }
 }
 
@@ -687,6 +786,8 @@ enum Caption {
     Maximize,
     Restore,
     Close,
+    /// Pin to background; the flag is whether the window is currently pinned.
+    Pin(bool),
 }
 
 fn caption_button(ui: &mut Ui, kind: Caption) -> egui::Response {
@@ -695,10 +796,24 @@ fn caption_button(ui: &mut Ui, kind: Caption) -> egui::Response {
     let fill = if kind == Caption::Close { theme::DANGER.gamma_multiply(0.85) } else { theme::ELEVATED };
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::ZERO, fill.gamma_multiply(h));
-    let col = theme::TEXT_2.lerp_to_gamma(theme::TEXT, h);
+    let mut col = theme::TEXT_2.lerp_to_gamma(theme::TEXT, h);
+    if kind == Caption::Pin(true) {
+        col = theme::ACCENT_TEXT;
+    }
     let stroke = Stroke::new(1.25_f32, col);
     let c = rect.center();
     match kind {
+        Caption::Pin(active) => {
+            // A thumbtack: cap, body, flange and needle (body filled while pinned).
+            let body = egui::Rect::from_min_max(c + vec2(-2.5, -6.0), c + vec2(2.5, -1.0));
+            if active {
+                p.rect_filled(body, CornerRadius::ZERO, col);
+            } else {
+                p.rect_stroke(body, CornerRadius::ZERO, stroke, egui::StrokeKind::Inside);
+            }
+            p.line_segment([c + vec2(-5.0, -1.0), c + vec2(5.0, -1.0)], stroke);
+            p.line_segment([c + vec2(0.0, -1.0), c + vec2(0.0, 6.0)], stroke);
+        }
         Caption::Minimize => {
             p.line_segment([c + vec2(-5.0, 0.0), c + vec2(5.0, 0.0)], stroke);
         }
@@ -716,6 +831,18 @@ fn caption_button(ui: &mut Ui, kind: Caption) -> egui::Response {
             p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], stroke);
         }
     }
+    resp
+}
+
+/// Running-timer chip for the titlebar: a teal dot and the elapsed clock.
+fn timer_chip(ui: &mut Ui, clock: &str) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(clock.to_string(), FontId::monospace(12.0), theme::TEAL);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 30.0, 22.0), Sense::click());
+    let h = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.10);
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(6), theme::TEAL.gamma_multiply(0.14 + 0.10 * h));
+    p.circle_filled(rect.left_center() + vec2(10.0, 0.0), 3.0, theme::TEAL);
+    p.galley(rect.left_center() + vec2(20.0, -galley.size().y / 2.0), galley, theme::TEAL);
     resp
 }
 

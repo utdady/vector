@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 # eframe and egui must stay on the identical version (default features = glow backend).
-eframe = "=0.31.1"
+eframe = { version = "=0.31.1", features = ["persistence"] } # remembers window size/position
 egui = "=0.31.1"
 egui_plot = "=0.31.0"
 chrono = "0.4"

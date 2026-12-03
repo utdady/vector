@@ -86,6 +86,20 @@ CREATE TABLE areas (
 INSERT OR IGNORE INTO areas (name) SELECT category FROM goals GROUP BY category ORDER BY MIN(id);
 ";
 
+/// Task timer sessions. A row with no `seconds` is the running timer; the partial unique
+/// index allows at most one of those.
+const SCHEMA_V3: &str = "
+CREATE TABLE focus_sessions (
+    id         INTEGER PRIMARY KEY,
+    task_id    INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+    title      TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    seconds    INTEGER CHECK (seconds >= 0)
+);
+CREATE INDEX idx_focus_started ON focus_sessions(started_at);
+CREATE UNIQUE INDEX one_running_timer ON focus_sessions((1)) WHERE seconds IS NULL;
+";
+
 pub struct Db {
     pub conn: Connection,
 }
@@ -124,6 +138,9 @@ impl Db {
         }
         if version < 2 {
             conn.execute_batch(&format!("BEGIN; {SCHEMA_V2} PRAGMA user_version=2; COMMIT;"))?;
+        }
+        if version < 3 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V3} PRAGMA user_version=3; COMMIT;"))?;
         }
         Ok(Db { conn })
     }
@@ -481,6 +498,57 @@ impl Db {
         rows.collect()
     }
 
+    // ---------- Task timer ----------
+
+    /// Starts the timer; fails if one is already running.
+    pub fn start_timer(&self, task_id: Option<i64>, title: &str, started_at: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO focus_sessions (task_id,title,started_at) VALUES (?1,?2,?3)",
+            params![task_id, title, started_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn active_timer(&self) -> rusqlite::Result<Option<ActiveTimer>> {
+        self.conn
+            .query_row(
+                "SELECT id,task_id,title,started_at FROM focus_sessions WHERE seconds IS NULL",
+                [],
+                |r| {
+                    let started: String = r.get(3)?;
+                    Ok(ActiveTimer {
+                        id: r.get(0)?,
+                        task_id: r.get(1)?,
+                        title: r.get(2)?,
+                        started: chrono::NaiveDateTime::parse_from_str(&started, "%Y-%m-%dT%H:%M:%S")
+                            .unwrap_or_else(|_| chrono::Local::now().naive_local()),
+                    })
+                },
+            )
+            .optional()
+    }
+
+    /// Ends the running timer, recording `seconds` of focus.
+    pub fn finish_timer(&self, id: i64, seconds: i64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE focus_sessions SET seconds=?1 WHERE id=?2 AND seconds IS NULL", params![seconds, id])?;
+        Ok(())
+    }
+
+    /// Drops the running timer without recording anything.
+    pub fn discard_timer(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM focus_sessions WHERE id=?1 AND seconds IS NULL", [id])?;
+        Ok(())
+    }
+
+    /// Total recorded focus time for sessions that started on `date`.
+    pub fn focus_seconds(&self, date: NaiveDate) -> rusqlite::Result<i64> {
+        self.conn.query_row(
+            "SELECT COALESCE(SUM(seconds),0) FROM focus_sessions WHERE substr(started_at,1,10)=?1",
+            [date.to_string()],
+            |r| r.get(0),
+        )
+    }
+
     // ---------- Daily log ----------
 
     pub fn get_daily_log(&self, date: NaiveDate) -> rusqlite::Result<Option<DailyLog>> {
@@ -583,8 +651,8 @@ mod tests {
     fn migration_sets_version_and_tables() {
         let db = Db::open_in_memory().unwrap();
         let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 2);
-        for t in ["areas", "goals", "milestones", "metrics", "metric_entries", "habits", "habit_logs", "tasks", "daily_logs"] {
+        assert_eq!(v, 3);
+        for t in ["areas", "goals", "milestones", "metrics", "metric_entries", "habits", "habit_logs", "tasks", "daily_logs", "focus_sessions"] {
             let n: i64 = db
                 .conn
                 .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name=?1", [t], |r| r.get(0))
@@ -773,6 +841,36 @@ mod tests {
         db.set_goal_area(g, "learning").unwrap();
         assert_eq!(db.list_goals().unwrap()[0].category, "learning");
         assert_eq!(db.list_areas().unwrap(), ["Health", "learning"]);
+    }
+
+    #[test]
+    fn timer_runs_once_and_records_focus_time() {
+        let db = Db::open_in_memory().unwrap();
+        let t = db.add_task(&NewTask { title: "Write".into(), ..Default::default() }).unwrap();
+        assert!(db.active_timer().unwrap().is_none());
+
+        db.start_timer(Some(t), "Write", "2026-12-03T10:00:00").unwrap();
+        assert!(db.start_timer(Some(t), "Write", "2026-12-03T10:05:00").is_err()); // only one at a time
+        let a = db.active_timer().unwrap().unwrap();
+        assert_eq!((a.task_id, a.title.as_str()), (Some(t), "Write"));
+        assert_eq!(db.focus_seconds(date("2026-12-03")).unwrap(), 0); // running time isn't counted yet
+
+        db.finish_timer(a.id, 25 * 60).unwrap();
+        assert!(db.active_timer().unwrap().is_none());
+        db.start_timer(None, "Again", "2026-12-03T11:00:00").unwrap();
+        let b = db.active_timer().unwrap().unwrap();
+        db.finish_timer(b.id, 600).unwrap();
+        assert_eq!(db.focus_seconds(date("2026-12-03")).unwrap(), 35 * 60);
+        assert_eq!(db.focus_seconds(date("2026-12-04")).unwrap(), 0);
+
+        db.start_timer(Some(t), "Write", "2026-12-04T09:00:00").unwrap();
+        let c = db.active_timer().unwrap().unwrap();
+        db.discard_timer(c.id).unwrap();
+        assert!(db.active_timer().unwrap().is_none());
+
+        // Deleting the task keeps its recorded time.
+        db.delete_task(t).unwrap();
+        assert_eq!(db.focus_seconds(date("2026-12-03")).unwrap(), 35 * 60);
     }
 
     #[test]

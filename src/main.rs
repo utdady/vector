@@ -7,6 +7,7 @@ mod models;
 mod quickadd;
 mod template;
 mod theme;
+mod timer;
 mod ui;
 
 use eframe::egui;
@@ -45,7 +46,9 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             theme::apply_theme(&cc.egui_ctx);
             let (db, error) = open_db();
-            Ok(Box::new(app::App::new(db, error)))
+            let mut app = app::App::new(db, error);
+            app.pinned = cc.storage.is_some_and(|s| s.get_string(app::PINNED_KEY).as_deref() == Some("true"));
+            Ok(Box::new(app))
         }),
     )
 }
