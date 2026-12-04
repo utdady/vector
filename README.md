@@ -1,11 +1,23 @@
 # Vector
 
-A small native Windows app for goals, tasks and daily effort. Rust + egui, local SQLite, no network.
+A small native app for goals, tasks and daily effort. Rust + egui, local SQLite, no network. Runs on Windows, macOS and Linux.
+
+## Download
+
+Pre-releases are on the [Releases](../../releases) page:
+
+| Platform | File | Notes |
+|---|---|---|
+| Windows | `vector-windows-x86_64.exe` | Single file, no installer. |
+| macOS | `vector-macos-universal.zip` | `Vector.app` for Apple Silicon and Intel. Not notarized: right-click the app and choose Open the first time, or run `xattr -dr com.apple.quarantine Vector.app`. |
+| Linux | `vector-linux-x86_64.tar.gz` | Binary, `vector.desktop` and icon. Needs OpenGL and X11 or Wayland, plus `xdg-desktop-portal` for the import/export file dialogs. |
+
+The macOS and Linux builds are built and unit-tested by CI but have had little testing on real machines. On those systems the window keeps its native frame, and the pin-to-background button is Windows-only for now.
 
 ## Run and test
 
 ```
-cargo run          # debug build; keeps a console for panics
+cargo run          # debug build; keeps a console for panics on Windows
 cargo test
 cargo clippy --all-targets -- -D warnings
 ```
@@ -16,12 +28,22 @@ cargo clippy --all-targets -- -D warnings
 cargo build --release
 ```
 
-The result is a single file, `target\release\vector.exe` (no console window, icon embedded).
+On Windows the result is a single file, `target\release\vector.exe` (no console window, icon embedded).
 
-- Needs the stable Rust toolchain with the MSVC target and Visual Studio Build Tools.
+- Needs the stable Rust toolchain (1.89 or newer). On Windows: the MSVC target and Visual Studio Build Tools.
+- On Linux, install `libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev` first.
 - The Windows SDK (`rc.exe`) embeds the icon in the exe. Without it the build still succeeds and prints a warning.
-- Every push to `main` also builds the exe in CI; download it from the run's artifacts.
+- Every push to `main` is checked on all three platforms by CI.
+- Pushing a tag such as `v0.1.0` runs the Release workflow, which builds all three downloads and publishes a pre-release. "Run workflow" on the Actions page builds them without publishing.
 
 ## Data
 
-Everything is stored in `%APPDATA%\Vector\vector.db` (SQLite). Window size, position and the pin setting are in `%APPDATA%\Vector\data\app.ron`. Only one copy of the app runs at a time; starting a second one brings the first to the front.
+Everything is stored in one SQLite file, `vector.db`:
+
+| OS | Folder |
+|---|---|
+| Windows | `%APPDATA%\Vector` |
+| macOS | `~/Library/Application Support/Vector` |
+| Linux | `$XDG_DATA_HOME/vector` (usually `~/.local/share/vector`) |
+
+Window size, position and the pin setting are saved by the app's UI framework in a `data/app.ron` file under the same folder. Only one copy of the app runs at a time; on Windows, starting a second one brings the first to the front.

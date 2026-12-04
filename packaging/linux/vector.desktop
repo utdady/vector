@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Vector
+Comment=Goals, tasks and daily effort
+Exec=vector
+Icon=vector
+Terminal=false
+Categories=Office;ProjectManagement;

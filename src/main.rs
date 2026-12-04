@@ -41,7 +41,7 @@ fn main() -> eframe::Result {
             .with_icon(window_icon())
             .with_inner_size([1180.0, 700.0])
             .with_min_inner_size([900.0, 560.0])
-            .with_decorations(false), // custom 36px titlebar (see app.rs)
+            .with_decorations(!app::CUSTOM_CHROME), // Windows: custom 36px titlebar (see app.rs)
         ..Default::default()
     };
     eframe::run_native(

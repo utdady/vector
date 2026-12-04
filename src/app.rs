@@ -277,6 +277,11 @@ pub struct App {
 /// Storage key for `App::pinned`.
 pub const PINNED_KEY: &str = "pinned";
 
+/// Windows draws its own caption buttons and resize edges on a borderless window. macOS and
+/// Linux keep the native frame (winit can't start an edge-resize drag everywhere), so the
+/// in-app bar there only holds the logo, search and the app's own buttons.
+pub const CUSTOM_CHROME: bool = cfg!(windows);
+
 enum Action {
     Move(isize),
     Toggle,
@@ -556,8 +561,13 @@ impl App {
         let mut stop_timer = false;
         egui::TopBottomPanel::top("titlebar")
             .exact_height(36.0)
-            // No right margin so the caption buttons sit flush with the window edge.
-            .frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(Margin { left: 12, right: 0, top: 0, bottom: 0 }))
+            // No right margin when the caption buttons sit flush with the window edge.
+            .frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(Margin {
+                left: 12,
+                right: if CUSTOM_CHROME { 0 } else { 12 },
+                top: 0,
+                bottom: 0,
+            }))
             .show(ctx, |ui| {
                 // Created first so the buttons drawn after it win the hit test.
                 theme::drag_region(ui, ui.max_rect().expand2(vec2(12.0, 0.0)));
@@ -568,20 +578,23 @@ impl App {
                     ui.label(RichText::new("Vector").size(13.0).color(theme::TEXT_2));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        if caption_button(ui, Caption::Close).clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                        let kind = if maxed { Caption::Restore } else { Caption::Maximize };
-                        if caption_button(ui, kind).clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
-                        }
-                        if caption_button(ui, Caption::Minimize).clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                        }
-                        let pin_tip = if self.pinned { "Unpin from background" } else { "Pin to background" };
-                        if caption_button(ui, Caption::Pin(self.pinned)).on_hover_text(pin_tip).clicked() {
-                            toggle_pin = true;
+                        if CUSTOM_CHROME {
+                            if caption_button(ui, Caption::Close).clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                            let kind = if maxed { Caption::Restore } else { Caption::Maximize };
+                            if caption_button(ui, kind).clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
+                            }
+                            if caption_button(ui, Caption::Minimize).clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                            }
+                            // Pin-to-background is only verified on Windows.
+                            let pin_tip = if self.pinned { "Unpin from background" } else { "Pin to background" };
+                            if caption_button(ui, Caption::Pin(self.pinned)).on_hover_text(pin_tip).clicked() {
+                                toggle_pin = true;
+                            }
                         }
                         if let Some(t) = &self.cache.timer {
                             let secs = timer::elapsed_secs(t.started, Local::now().naive_local());
@@ -627,7 +640,7 @@ impl App {
         // Hints follow the screen so every key shown does something here.
         let hints: &[(&str, &str)] = match self.screen {
             Screen::Goals => &[("J K", "Move"), ("Enter", "Open"), ("N", "New goal"), ("L", "Log metric")],
-            Screen::Data => &[("1-4", "Switch screen"), ("Ctrl K", "Search")],
+            Screen::Data => &[("1-4", "Switch screen"), (theme::CTRL_K, "Search")],
             Screen::Inbox | Screen::Today => &[
                 ("N", "New"),
                 ("Space", "Toggle"),
@@ -654,7 +667,7 @@ impl App {
                             ui.label(RichText::new(err).size(12.0).color(theme::DANGER));
                         } else {
                             ui.label(RichText::new("Search").size(12.0).color(theme::MUTED));
-                            theme::keycap(ui, "Ctrl K");
+                            theme::keycap(ui, theme::CTRL_K);
                         }
                     });
                 });
@@ -759,7 +772,9 @@ impl eframe::App for App {
         }
         self.sync_window_level(ctx);
         self.handle_keys(ctx);
-        resize_edges(ctx);
+        if CUSTOM_CHROME {
+            resize_edges(ctx);
+        }
 
         self.titlebar(ctx);
         self.footer(ctx);
@@ -927,7 +942,7 @@ fn search_pill(ui: &mut Ui, rect: egui::Rect) -> egui::Response {
             .id_salt("search_pill_key")
             .max_rect(rect.shrink2(vec2(4.0, 0.0)))
             .layout(Layout::right_to_left(Align::Center)),
-        |ui| theme::keycap(ui, "Ctrl K"),
+        |ui| theme::keycap(ui, theme::CTRL_K),
     );
     resp
 }

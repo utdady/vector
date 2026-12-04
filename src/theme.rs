@@ -147,6 +147,11 @@ pub fn check_box(ui: &mut Ui, checked: &mut bool) -> egui::Response {
     resp
 }
 
+// Shortcut labels as written on keycaps. egui's "command" modifier is Cmd on macOS, Ctrl elsewhere.
+pub const CTRL_K: &str = if cfg!(target_os = "macos") { "Cmd K" } else { "Ctrl K" };
+pub const CTRL_L: &str = if cfg!(target_os = "macos") { "Cmd L" } else { "Ctrl L" };
+pub const CTRL_G: &str = if cfg!(target_os = "macos") { "Cmd G" } else { "Ctrl G" };
+
 /// Keycap hint pill, e.g. keycap(ui, "Ctrl K").
 pub fn keycap(ui: &mut Ui, text: &str) {
     egui::Frame::new()

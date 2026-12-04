@@ -111,13 +111,29 @@ pub fn ensure_area(conn: &Connection, name: &str) -> rusqlite::Result<String> {
     conn.query_row("SELECT name FROM areas WHERE name=?1", [name], |r| r.get(0))
 }
 
+/// The per-user data folder, created if needed:
+/// `%APPDATA%\Vector` (Windows), `~/Library/Application Support/Vector` (macOS) or
+/// `$XDG_DATA_HOME/vector` (`~/.local/share/vector`, Linux).
+pub fn data_dir() -> Result<PathBuf, String> {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let dir = if cfg!(windows) {
+        env("APPDATA").ok_or("APPDATA is not set")?.join("Vector")
+    } else {
+        let home = env("HOME").ok_or("HOME is not set")?;
+        if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/Vector")
+        } else {
+            env("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")).join("vector")
+        }
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
 impl Db {
-    /// `%APPDATA%\Vector\vector.db`, creating the folder if needed.
+    /// `vector.db` inside [`data_dir`].
     pub fn default_path() -> Result<PathBuf, String> {
-        let base = std::env::var_os("APPDATA").ok_or("APPDATA is not set")?;
-        let dir = PathBuf::from(base).join("Vector");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        Ok(dir.join("vector.db"))
+        Ok(data_dir()?.join("vector.db"))
     }
 
     pub fn open(path: &Path) -> rusqlite::Result<Db> {

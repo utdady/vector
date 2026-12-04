@@ -41,7 +41,26 @@ pub fn acquire() -> bool {
     }
 }
 
+/// Elsewhere an exclusive lock on a file in the data folder does the same job (the OS drops it
+/// when the process exits). The running window isn't brought forward.
 #[cfg(not(windows))]
 pub fn acquire() -> bool {
-    true
+    use std::fs::{File, OpenOptions, TryLockError};
+    use std::sync::OnceLock;
+
+    // Kept for the life of the process so the lock stays held.
+    static LOCK: OnceLock<File> = OnceLock::new();
+
+    let Ok(dir) = crate::db::data_dir() else { return true };
+    let Ok(file) = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("vector.lock")) else {
+        return true; // can't take a lock: don't block startup
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = LOCK.set(file);
+            true
+        }
+        Err(TryLockError::WouldBlock) => false,
+        Err(TryLockError::Error(_)) => true,
+    }
 }

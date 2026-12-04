@@ -1,0 +1,88 @@
+name: Release
+
+# Push a tag like v0.1.0 to build all three platforms and publish a pre-release.
+# "Run workflow" on the Actions page builds the same files without publishing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - shell: bash
+        run: |
+          mkdir dist
+          cp target/release/vector.exe dist/vector-windows-x86_64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          mkdir dist
+          bash packaging/macos/make_app.sh target/aarch64-apple-darwin/release/vector target/x86_64-apple-darwin/release/vector dist "$VERSION"
+          ditto -c -k --keepParent dist/Vector.app dist/vector-macos-universal.zip
+          rm -rf dist/Vector.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - run: |
+          cargo build --release
+          mkdir -p dist/vector-linux-x86_64
+          cp target/release/vector dist/vector-linux-x86_64/vector
+          strip dist/vector-linux-x86_64/vector
+          cp packaging/linux/vector.desktop dist/vector-linux-x86_64/
+          cp assets/icon_256.png dist/vector-linux-x86_64/vector.png
+          tar -czf dist/vector-linux-x86_64.tar.gz -C dist vector-linux-x86_64
+          rm -rf dist/vector-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  release:
+    needs: [windows, macos, linux]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --repo "$GITHUB_REPOSITORY"
+          --title "Vector $GITHUB_REF_NAME"
+          --generate-notes
+          --prerelease

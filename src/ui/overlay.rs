@@ -305,10 +305,10 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
             run = Some(0);
         }
         if !editing {
-            if action_row(ui, "Log metric", "Ctrl L", st.action == 1).clicked() {
+            if action_row(ui, "Log metric", theme::CTRL_L, st.action == 1).clicked() {
                 run = Some(1);
             }
-            if action_row(ui, "Go to Goals", "Ctrl G", st.action == 2).clicked() {
+            if action_row(ui, "Go to Goals", theme::CTRL_G, st.action == 2).clicked() {
                 run = Some(2);
             }
         }
