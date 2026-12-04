@@ -10,9 +10,9 @@ Pre-releases are on the [Releases](../../releases) page:
 |---|---|---|
 | Windows | `vector-windows-x86_64.exe` | Single file, no installer. |
 | macOS | `vector-macos-universal.zip` | `Vector.app` for Apple Silicon and Intel. Not notarized: right-click the app and choose Open the first time, or run `xattr -dr com.apple.quarantine Vector.app`. |
-| Linux | `vector-linux-x86_64.tar.gz` | Binary, `vector.desktop` and icon. Needs OpenGL and X11 or Wayland, plus `xdg-desktop-portal` for the import/export file dialogs. |
+| Linux | `vector-linux-x86_64.tar.gz` | Binary, `vector.desktop` and icon. Needs OpenGL, X11 or Wayland, `libxkbcommon-x11` (package `libxkbcommon-x11-0` on Debian/Ubuntu), plus `xdg-desktop-portal` for the import/export file dialogs. |
 
-The macOS and Linux builds are built and unit-tested by CI but have had little testing on real machines. On those systems the window keeps its native frame, and the pin-to-background button is Windows-only for now.
+The macOS and Linux builds are built, unit-tested and launched on CI runners (macOS, and Linux under Xvfb) but have had little testing on real machines. On those systems the window keeps its native frame, and the pin-to-background button is Windows-only for now.
 
 ## Run and test
 
