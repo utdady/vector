@@ -101,9 +101,12 @@ fn apply(app: &mut App, acts: Vec<Act>) {
                     (!s.is_empty()).then(|| s.to_string())
                 };
                 let (p, r, ds) = (text(&d.problem), text(&d.root_cause), text(&d.design));
-                let unchanged = app.cache.goals.iter().find(|g| g.goal.id == id).is_some_and(|g| {
-                    g.goal.problem == p && g.goal.root_cause == r && g.goal.design == ds
-                });
+                let unchanged = app
+                    .cache
+                    .goals
+                    .iter()
+                    .find(|g| g.goal.id == id)
+                    .is_some_and(|g| g.goal.problem == p && g.goal.root_cause == r && g.goal.design == ds);
                 if !unchanged {
                     app.run(|db| db.update_goal_text(id, p.as_deref(), r.as_deref(), ds.as_deref()));
                 }
@@ -125,7 +128,10 @@ fn list(ui: &mut Ui, cache: &Cache, filter: Option<&str>, selected: Option<usize
             ui.label(RichText::new(area.to_uppercase()).size(11.0).color(theme::MUTED));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
-                if ui.add(egui::Button::new(RichText::new("Show all").size(11.5).color(theme::TEXT_2)).small()).clicked() {
+                if ui
+                    .add(egui::Button::new(RichText::new("Show all").size(11.5).color(theme::TEXT_2)).small())
+                    .clicked()
+                {
                     acts.push(Act::ClearFilter);
                 }
             });
@@ -149,8 +155,20 @@ fn list(ui: &mut Ui, cache: &Cache, filter: Option<&str>, selected: Option<usize
             }
             let inner = rect.shrink2(vec2(12.0, 0.0));
             let p = ui.painter();
-            p.text(inner.left_top() + vec2(0.0, 10.0), Align2::LEFT_TOP, ellipsize(&g.goal.title, 32), FontId::proportional(14.0), theme::TEXT);
-            p.text(inner.left_top() + vec2(0.0, 31.0), Align2::LEFT_TOP, &g.goal.category, FontId::proportional(12.0), theme::MUTED);
+            p.text(
+                inner.left_top() + vec2(0.0, 10.0),
+                Align2::LEFT_TOP,
+                ellipsize(&g.goal.title, 32),
+                FontId::proportional(14.0),
+                theme::TEXT,
+            );
+            p.text(
+                inner.left_top() + vec2(0.0, 31.0),
+                Align2::LEFT_TOP,
+                &g.goal.category,
+                FontId::proportional(12.0),
+                theme::MUTED,
+            );
             let pct = g.progress.map_or("—".to_string(), |v| format!("{:.0}%", v * 100.0));
             p.text(inner.right_top() + vec2(0.0, 31.0), Align2::RIGHT_TOP, pct, FontId::monospace(12.0), theme::TEXT_2);
             if is_sel && scroll {
@@ -181,7 +199,12 @@ fn detail(ui: &mut Ui, cache: &Cache, g: &GoalView, d: &mut GoalDraft, metric_se
                 ui.label(RichText::new(line).monospace().size(11.5).color(theme::ACCENT_TEXT));
                 if g.goal.start_date.is_none() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("Start today").size(12.0).color(theme::TEXT_2)).small()).clicked() {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Start today").size(12.0).color(theme::TEXT_2)).small(),
+                            )
+                            .clicked()
+                        {
                             acts.push(Act::StartToday(g.goal.id));
                         }
                     });
@@ -223,13 +246,16 @@ fn framework(ui: &mut Ui, cache: &Cache, g: &GoalView, d: &mut GoalDraft, acts: 
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Area").size(12.0).color(theme::TEXT_2));
-            egui::ComboBox::from_id_salt(("area_pick", goal_id)).selected_text(g.goal.category.as_str()).show_ui(ui, |ui| {
-                for a in &cache.areas {
-                    if ui.selectable_label(*a == g.goal.category, a).clicked() && *a != g.goal.category {
-                        acts.push(Act::SetArea(goal_id, a.clone()));
+            egui::ComboBox::from_id_salt(("area_pick", goal_id)).selected_text(g.goal.category.as_str()).show_ui(
+                ui,
+                |ui| {
+                    for a in &cache.areas {
+                        if ui.selectable_label(*a == g.goal.category, a).clicked() && *a != g.goal.category {
+                            acts.push(Act::SetArea(goal_id, a.clone()));
+                        }
                     }
-                }
-            });
+                },
+            );
             ui.add_space(14.0);
             ui.label(RichText::new("Start date").size(12.0).color(theme::TEXT_2));
             let r = ui.add(egui::TextEdit::singleline(&mut d.start).hint_text("YYYY-MM-DD").desired_width(110.0));
@@ -257,7 +283,8 @@ fn framework(ui: &mut Ui, cache: &Cache, g: &GoalView, d: &mut GoalDraft, acts: 
         .enumerate()
         {
             ui.label(RichText::new(label).size(12.0).color(theme::TEXT_2));
-            let r = ui.add(egui::TextEdit::multiline(text).hint_text(hint).desired_rows(2).desired_width(f32::INFINITY));
+            let r =
+                ui.add(egui::TextEdit::multiline(text).hint_text(hint).desired_rows(2).desired_width(f32::INFINITY));
             if force_open && i == 0 {
                 r.request_focus();
             }
@@ -310,7 +337,13 @@ fn milestones(ui: &mut Ui, cache: &Cache, g: &GoalView, acts: &mut Vec<Act>) {
                 let h = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.10);
                 let p = ui.painter();
                 p.rect_filled(rect, CornerRadius::same(8), theme::ELEVATED.gamma_multiply(h));
-                p.text(rect.min + vec2(10.0, 9.0), Align2::LEFT_TOP, format!("D{}", m.day), FontId::monospace(11.5), badge);
+                p.text(
+                    rect.min + vec2(10.0, 9.0),
+                    Align2::LEFT_TOP,
+                    format!("D{}", m.day),
+                    FontId::monospace(11.5),
+                    badge,
+                );
                 p.galley(rect.min + vec2(48.0, 8.0), galley, theme::TEXT);
                 if m.done {
                     let o = rect.right_top() + vec2(-22.0, 10.0);
@@ -319,7 +352,8 @@ fn milestones(ui: &mut Ui, cache: &Cache, g: &GoalView, acts: &mut Vec<Act>) {
                         Stroke::new(1.75_f32, theme::ACCENT),
                     ));
                 }
-                let when = date.map_or("Set a start date to see dates".to_string(), |d| d.format("%a %b %-d").to_string());
+                let when =
+                    date.map_or("Set a start date to see dates".to_string(), |d| d.format("%a %b %-d").to_string());
                 let tip = format!("{when}  ·  click to mark {}", if m.done { "not done" } else { "done" });
                 if resp.on_hover_text(tip).clicked() {
                     acts.push(Act::Milestone(m.id, !m.done));
@@ -372,7 +406,8 @@ fn metric_row(ui: &mut Ui, m: &MetricView, selected: bool) -> egui::Response {
     let left = rect.left() + 10.0 + 230.0;
     let right = rect.right() - 10.0 - values_w - 10.0;
     if right > left + 30.0 {
-        let bar = egui::Rect::from_min_max(egui::pos2(left, rect.center().y - 2.0), egui::pos2(right, rect.center().y + 2.0));
+        let bar =
+            egui::Rect::from_min_max(egui::pos2(left, rect.center().y - 2.0), egui::pos2(right, rect.center().y + 2.0));
         let r = CornerRadius::same(2);
         p.rect_filled(bar, r, theme::HAIRLINE);
         let mut fill = bar;
@@ -454,7 +489,9 @@ fn habits(ui: &mut Ui, cache: &Cache, g: &GoalView) {
                     ui.label(RichText::new(format!("{}d", h.streak)).monospace().size(12.0).color(color));
                 });
                 theme::pips(ui, h.week_count.min(target) as usize, target as usize);
-                ui.label(RichText::new(format!("{}/{}", h.week_count, target)).monospace().size(12.0).color(theme::TEXT_2));
+                ui.label(
+                    RichText::new(format!("{}/{}", h.week_count, target)).monospace().size(12.0).color(theme::TEXT_2),
+                );
             });
         });
     }
@@ -500,7 +537,11 @@ fn num(v: f64) -> String {
 
 /// "8 /10" reads badly; units that start with '/' attach to the number.
 pub fn with_unit(value: &str, unit: &str) -> String {
-    if unit.starts_with('/') { format!("{value}{unit}") } else { format!("{value} {unit}").trim_end().to_string() }
+    if unit.starts_with('/') {
+        format!("{value}{unit}")
+    } else {
+        format!("{value} {unit}").trim_end().to_string()
+    }
 }
 
 /// Where the goal sits in its plan window, as shown in the detail header.

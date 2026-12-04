@@ -2,8 +2,8 @@
 //! dimmed backdrop closes it. While open, global shortcuts are disabled (see `App::handle_keys`).
 
 use eframe::egui::{
-    self, text::LayoutJob, vec2, Align2, Color32, CornerRadius, FontId, Frame, Key, Margin, Modifiers, Order,
-    RichText, Sense, TextEdit, TextFormat,
+    self, text::LayoutJob, vec2, Align2, Color32, CornerRadius, FontId, Frame, Key, Margin, Modifiers, Order, RichText,
+    Sense, TextEdit, TextFormat,
 };
 
 use crate::app::{App, Screen};
@@ -237,7 +237,11 @@ pub fn footer_hints(ui: &mut egui::Ui, hints: &[(&str, &str)]) {
 fn action_row(ui: &mut egui::Ui, text: &str, key: &str, selected: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     if selected || resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), theme::ACCENT.gamma_multiply(if selected { 0.16 } else { 0.08 }));
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(6),
+            theme::ACCENT.gamma_multiply(if selected { 0.16 } else { 0.08 }),
+        );
     }
     if selected {
         let bar = egui::Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(2.0, rect.height() - 12.0));
@@ -273,7 +277,11 @@ fn task_goal(
 ) -> Option<i64> {
     quickadd::resolve_goal(tags, goals).or_else(|| {
         let linked_by_tag = current.is_some() && quickadd::resolve_goal(original_tags, goals) == current;
-        if linked_by_tag { None } else { current }
+        if linked_by_tag {
+            None
+        } else {
+            current
+        }
     })
 }
 
@@ -353,7 +361,9 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let goal_title = goal.and_then(|id| goals.iter().find(|g| g.0 == id)).map(|g| g.1);
             if parsed.priority.is_none() && parsed.due.is_none() && parsed.tags.is_empty() && goal_title.is_none() {
-                ui.label(RichText::new("Add !high, #tag or @tomorrow anywhere in the title").size(12.0).color(theme::MUTED));
+                ui.label(
+                    RichText::new("Add !high, #tag or @tomorrow anywhere in the title").size(12.0).color(theme::MUTED),
+                );
             }
             if let Some(p) = parsed.priority {
                 labelled_chip(ui, "Priority", p, theme::AMBER);
@@ -463,9 +473,8 @@ fn search(app: &mut App, ctx: &egui::Context, mut st: SearchState) -> Overlay {
         let (down, up) = ui.input_mut(|i| {
             (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp))
         });
-        let input = ui.add(
-            TextEdit::singleline(&mut st.query).hint_text("Goals and tasks").desired_width(f32::INFINITY),
-        );
+        let input =
+            ui.add(TextEdit::singleline(&mut st.query).hint_text("Goals and tasks").desired_width(f32::INFINITY));
         if st.focus {
             input.request_focus();
             st.focus = false;
@@ -494,9 +503,21 @@ fn search(app: &mut App, ctx: &egui::Context, mut st: SearchState) -> Overlay {
                 ui.painter().rect_filled(rect, CornerRadius::same(6), theme::ACCENT.gamma_multiply(0.18));
             }
             let kind = if hit.is_task { "Task" } else { "Goal" };
-            ui.painter().text(rect.left_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, &hit.title, FontId::proportional(14.0), theme::TEXT);
+            ui.painter().text(
+                rect.left_center() + vec2(10.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                &hit.title,
+                FontId::proportional(14.0),
+                theme::TEXT,
+            );
             let detail = if hit.detail.is_empty() { kind.to_string() } else { format!("{kind}  ·  {}", hit.detail) };
-            ui.painter().text(rect.right_center() - vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, detail, FontId::proportional(12.0), theme::MUTED);
+            ui.painter().text(
+                rect.right_center() - vec2(10.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                detail,
+                FontId::proportional(12.0),
+                theme::MUTED,
+            );
             if resp.clicked() {
                 open = Some(hit.clone());
             }
@@ -604,23 +625,22 @@ fn log_metric(app: &mut App, ctx: &egui::Context, mut st: LogMetricState) -> Opt
         let opt = &options[st.metric_idx];
         let latest = opt.latest.map_or("none yet".to_string(), |v| format!("{v}"));
         ui.label(
-            RichText::new(format!("Latest {latest}  ·  Target {}", crate::ui::goals::with_unit(&opt.target.to_string(), &opt.unit)))
-                .size(12.0)
-                .color(theme::MUTED),
+            RichText::new(format!(
+                "Latest {latest}  ·  Target {}",
+                crate::ui::goals::with_unit(&opt.target.to_string(), &opt.unit)
+            ))
+            .size(12.0)
+            .color(theme::MUTED),
         );
         ui.add_space(4.0);
         let value = ui.add(
-            TextEdit::singleline(&mut st.value)
-                .hint_text(format!("Value ({})", opt.unit))
-                .desired_width(f32::INFINITY),
+            TextEdit::singleline(&mut st.value).hint_text(format!("Value ({})", opt.unit)).desired_width(f32::INFINITY),
         );
         if st.focus {
             value.request_focus();
             st.focus = false;
         }
-        let note = ui.add(
-            TextEdit::singleline(&mut st.note).hint_text("Note (optional)").desired_width(f32::INFINITY),
-        );
+        let note = ui.add(TextEdit::singleline(&mut st.note).hint_text("Note (optional)").desired_width(f32::INFINITY));
         let enter = (value.lost_focus() || note.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
         if let Some(msg) = &st.msg {
             ui.label(RichText::new(msg).size(12.0).color(theme::DANGER));

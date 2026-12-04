@@ -112,10 +112,13 @@ fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
     ui.add_space(20.0);
     ui.label(RichText::new(title).size(11.0).color(theme::MUTED));
     ui.add_space(6.0);
-    Frame::new().fill(theme::ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        body(ui);
-    });
+    Frame::new().fill(theme::ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(
+        ui,
+        |ui| {
+            ui.set_min_width(ui.available_width());
+            body(ui);
+        },
+    );
 }
 
 fn pick(app: &mut App) {
@@ -154,10 +157,8 @@ fn import(app: &mut App) {
 }
 
 fn export(app: &mut App) {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter("Template", &["json"])
-        .set_file_name("vector_template.json")
-        .save_file()
+    let Some(path) =
+        rfd::FileDialog::new().add_filter("Template", &["json"]).set_file_name("vector_template.json").save_file()
     else {
         return;
     };

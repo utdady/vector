@@ -66,10 +66,7 @@ pub fn validate(t: &Template) -> Result<(), String> {
                 return Err(format!("Goal \"{name}\": a milestone has an empty title"));
             }
             if m.day < 0 || m.day > g.plan_days {
-                return Err(format!(
-                    "Goal \"{name}\": milestone day {} is outside 0..={}",
-                    m.day, g.plan_days
-                ));
+                return Err(format!("Goal \"{name}\": milestone day {} is outside 0..={}", m.day, g.plan_days));
             }
         }
         for m in &g.metrics {
@@ -77,10 +74,7 @@ pub fn validate(t: &Template) -> Result<(), String> {
                 return Err(format!("Goal \"{name}\": a metric has an empty name"));
             }
             if m.direction != "up" && m.direction != "down" {
-                return Err(format!(
-                    "Goal \"{name}\": metric \"{}\" direction must be \"up\" or \"down\"",
-                    m.name
-                ));
+                return Err(format!("Goal \"{name}\": metric \"{}\" direction must be \"up\" or \"down\"", m.name));
             }
             if !m.target.is_finite() || m.baseline.is_some_and(|b| !b.is_finite()) {
                 return Err(format!("Goal \"{name}\": metric \"{}\" has a non-finite number", m.name));
@@ -91,10 +85,7 @@ pub fn validate(t: &Template) -> Result<(), String> {
                 return Err(format!("Goal \"{name}\": a habit has an empty name"));
             }
             if !(1..=7).contains(&h.target_per_week) {
-                return Err(format!(
-                    "Goal \"{name}\": habit \"{}\" target_per_week must be 1..=7",
-                    h.name
-                ));
+                return Err(format!("Goal \"{name}\": habit \"{}\" target_per_week must be 1..=7", h.name));
             }
         }
         for task in &g.tasks {
@@ -102,10 +93,7 @@ pub fn validate(t: &Template) -> Result<(), String> {
                 return Err(format!("Goal \"{name}\": a task has an empty title"));
             }
             if !["high", "medium", "low"].contains(&task.priority.as_str()) {
-                return Err(format!(
-                    "Goal \"{name}\": task \"{}\" priority must be high, medium or low",
-                    task.title
-                ));
+                return Err(format!("Goal \"{name}\": task \"{}\" priority must be high, medium or low", task.title));
             }
             check_date(name, "task due_date", &task.due_date)?;
         }

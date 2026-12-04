@@ -15,9 +15,8 @@
 use std::sync::Arc;
 
 use egui::{
-    vec2, Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Layout,
-    Margin, Rect, RichText, Sense, Shadow, Shape, Stroke, StrokeKind, TextStyle, Ui, UiBuilder,
-    Visuals,
+    vec2, Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Layout, Margin, Rect, RichText,
+    Sense, Shadow, Shape, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Visuals,
 };
 
 // ---------- Tokens (dark "Obsidian") ----------
@@ -42,15 +41,12 @@ pub const TEAL: Color32 = Color32::from_rgb(0x4F, 0xC3, 0xB5); // quick-add date
 // Put Inter-Regular.ttf and JetBrainsMono-Regular.ttf in assets/fonts/.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert(
-        "inter".into(),
-        Arc::new(FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.ttf"))),
-    );
+    fonts
+        .font_data
+        .insert("inter".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.ttf"))));
     fonts.font_data.insert(
         "jbmono".into(),
-        Arc::new(FontData::from_static(include_bytes!(
-            "../assets/fonts/JetBrainsMono-Regular.ttf"
-        ))),
+        Arc::new(FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"))),
     );
     fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "inter".into());
     fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "jbmono".into());
@@ -102,12 +98,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     v.widgets.active.bg_stroke = Stroke::new(1.5_f32, ACCENT);
     v.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT);
     let r = CornerRadius::same(6);
-    for w in [
-        &mut v.widgets.noninteractive,
-        &mut v.widgets.inactive,
-        &mut v.widgets.hovered,
-        &mut v.widgets.active,
-    ] {
+    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
         w.corner_radius = r;
     }
     v.selection.bg_fill = Color32::from_rgba_unmultiplied(0x5E, 0x6A, 0xD2, 45);
@@ -141,9 +132,7 @@ pub fn check_box(ui: &mut Ui, checked: &mut bool) -> egui::Response {
             Stroke::new(2.0_f32, Color32::WHITE.gamma_multiply(on)),
         ));
     }
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *checked, "")
-    });
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *checked, ""));
     resp
 }
 
@@ -242,7 +231,12 @@ pub fn logo(ui: &mut Ui, size: f32) {
     let at = |x: f32, y: f32| rect.min + vec2(x, y) * k;
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same((14.0 * k).round() as u8), Color32::from_rgb(0x15, 0x17, 0x1D));
-    p.rect_stroke(rect.shrink(0.5), CornerRadius::same((14.0 * k).round() as u8), Stroke::new(1.0_f32, KEY_BORDER), StrokeKind::Inside);
+    p.rect_stroke(
+        rect.shrink(0.5),
+        CornerRadius::same((14.0 * k).round() as u8),
+        Stroke::new(1.0_f32, KEY_BORDER),
+        StrokeKind::Inside,
+    );
     let (a, b, tip) = ((12.0_f32, 20.0_f32), (27.0_f32, 50.0_f32), (51.0_f32, 11.0_f32));
     let (dx, dy) = (tip.0 - b.0, tip.1 - b.1);
     let n = dx.hypot(dy);

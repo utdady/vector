@@ -30,10 +30,8 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], selected: Option<usize>
         let was_done = t.done_at.is_some();
         let mut done = was_done;
         let timing = cache.timer.as_ref().is_some_and(|a| a.task_id == Some(t.id));
-        let area = t
-            .goal_id
-            .and_then(|gid| cache.goals.iter().find(|g| g.goal.id == gid))
-            .map(|g| g.goal.category.as_str());
+        let area =
+            t.goal_id.and_then(|gid| cache.goals.iter().find(|g| g.goal.id == gid)).map(|g| g.goal.category.as_str());
 
         let resp = theme::task_row(ui, id, &t.title, &mut done, is_sel, |ui| {
             // Right to left: the area pill sits at the edge, hover actions furthest in.

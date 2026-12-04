@@ -4,8 +4,7 @@
 
 use chrono::{Local, NaiveDate};
 use eframe::egui::{
-    self, vec2, Align, Align2, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke, Ui,
-    UiBuilder,
+    self, vec2, Align, Align2, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke, Ui, UiBuilder,
 };
 
 use crate::db::Db;
@@ -128,9 +127,7 @@ impl Cache {
             goals,
             tasks,
             habits,
-            daily: db
-                .get_daily_log(today)?
-                .unwrap_or_else(|| DailyLog { date: today_s, ..Default::default() }),
+            daily: db.get_daily_log(today)?.unwrap_or_else(|| DailyLog { date: today_s, ..Default::default() }),
             weekly_effort: db.weekly_effort(today)?,
             timer: db.active_timer()?,
             focus_secs: db.focus_seconds(today)?,
@@ -856,13 +853,11 @@ impl eframe::App for App {
         self.warning_banner(ctx);
         self.footer(ctx);
         self.sidebar(ctx);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::CANVAS)).show(ctx, |ui| {
-            match self.screen {
-                Screen::Inbox => ui::inbox::show(self, ui),
-                Screen::Today => ui::today::show(self, ui),
-                Screen::Goals => ui::goals::show(self, ui),
-                Screen::Data => ui::data::show(self, ui),
-            }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::CANVAS)).show(ctx, |ui| match self.screen {
+            Screen::Inbox => ui::inbox::show(self, ui),
+            Screen::Today => ui::today::show(self, ui),
+            Screen::Goals => ui::goals::show(self, ui),
+            Screen::Data => ui::data::show(self, ui),
         });
         ui::overlay::show(self, ctx);
     }
@@ -905,12 +900,7 @@ fn edge_direction(pos: egui::Pos2, rect: egui::Rect) -> Option<Dir> {
 
 fn resize_edges(ctx: &egui::Context) {
     let (pos, pressed, maximized, rect) = ctx.input(|i| {
-        (
-            i.pointer.hover_pos(),
-            i.pointer.primary_pressed(),
-            i.viewport().maximized.unwrap_or(false),
-            i.screen_rect(),
-        )
+        (i.pointer.hover_pos(), i.pointer.primary_pressed(), i.viewport().maximized.unwrap_or(false), i.screen_rect())
     });
     if maximized {
         return;
@@ -967,11 +957,21 @@ fn caption_button(ui: &mut Ui, kind: Caption) -> egui::Response {
             p.line_segment([c + vec2(-5.0, 0.0), c + vec2(5.0, 0.0)], stroke);
         }
         Caption::Maximize => {
-            p.rect_stroke(egui::Rect::from_center_size(c, vec2(10.0, 10.0)), CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+            p.rect_stroke(
+                egui::Rect::from_center_size(c, vec2(10.0, 10.0)),
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
         }
         Caption::Restore => {
             // Two overlapping squares: the front one, and the corner of the one behind it.
-            p.rect_stroke(egui::Rect::from_center_size(c + vec2(-1.0, 1.0), vec2(8.0, 8.0)), CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+            p.rect_stroke(
+                egui::Rect::from_center_size(c + vec2(-1.0, 1.0), vec2(8.0, 8.0)),
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
             p.line_segment([c + vec2(-1.0, -4.5), c + vec2(4.5, -4.5)], stroke);
             p.line_segment([c + vec2(4.5, -4.5), c + vec2(4.5, 2.0)], stroke);
         }
@@ -1025,7 +1025,13 @@ fn search_pill(ui: &mut Ui, rect: egui::Rect) -> egui::Response {
 }
 
 /// 32px sidebar row: label on the left, a mono count on the right.
-fn nav_item(ui: &mut Ui, label: &str, count: Option<String>, dot: Option<egui::Color32>, selected: bool) -> egui::Response {
+fn nav_item(
+    ui: &mut Ui,
+    label: &str,
+    count: Option<String>,
+    dot: Option<egui::Color32>,
+    selected: bool,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let h = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || selected, 0.10);
     ui.painter().rect_filled(rect, CornerRadius::same(6), theme::ELEVATED.gamma_multiply(h));
@@ -1101,11 +1107,11 @@ mod tests {
         let today: NaiveDate = "2026-12-02".parse().unwrap();
         let mut c = Cache::empty(today);
         c.tasks = vec![
-            task(1, None, None, None),                          // inbox
-            task(2, Some(1), None, None),                       // goal task without a date -> Today
-            task(3, None, Some("2026-12-01"), None),            // overdue -> Today
-            task(4, None, Some("2026-12-03"), None),            // future -> neither
-            task(5, None, None, Some("2026-12-02T09:00:00")),   // done today -> Today
+            task(1, None, None, None),                        // inbox
+            task(2, Some(1), None, None),                     // goal task without a date -> Today
+            task(3, None, Some("2026-12-01"), None),          // overdue -> Today
+            task(4, None, Some("2026-12-03"), None),          // future -> neither
+            task(5, None, None, Some("2026-12-02T09:00:00")), // done today -> Today
         ];
         let ids = |v: Vec<&Task>| v.iter().map(|t| t.id).collect::<Vec<_>>();
         assert_eq!(ids(c.inbox_tasks()), [1]);
@@ -1117,7 +1123,8 @@ mod tests {
     #[test]
     fn reload_keeps_unsaved_draft_text() {
         let mut app = App::new(Db::open_in_memory().unwrap(), None);
-        let rows = |app: &App| -> i64 { app.db.conn.query_row("SELECT COUNT(*) FROM daily_logs", [], |r| r.get(0)).unwrap() };
+        let rows =
+            |app: &App| -> i64 { app.db.conn.query_row("SELECT COUNT(*) FROM daily_logs", [], |r| r.get(0)).unwrap() };
         app.reload(); // an untouched draft writes nothing
         assert_eq!(rows(&app), 0);
 

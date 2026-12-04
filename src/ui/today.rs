@@ -133,7 +133,13 @@ fn habits_section(ui: &mut Ui, habits: &[HabitView], acts: &mut Vec<Act>) {
     p.text(label_rect.left_center(), Align2::LEFT_CENTER, "HABITS", FontId::proportional(11.0), theme::MUTED);
     // Right-aligned over the pips column (row margin 12 + streak column + gap).
     let pips_right = label_rect.right() - 12.0 - STREAK_W - COL_GAP;
-    p.text(egui::pos2(pips_right, label_rect.center().y), Align2::RIGHT_CENTER, "THIS WEEK", FontId::proportional(11.0), theme::MUTED);
+    p.text(
+        egui::pos2(pips_right, label_rect.center().y),
+        Align2::RIGHT_CENTER,
+        "THIS WEEK",
+        FontId::proportional(11.0),
+        theme::MUTED,
+    );
     ui.add_space(6.0);
 
     ui.spacing_mut().item_spacing.y = 2.0;

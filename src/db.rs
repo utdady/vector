@@ -164,9 +164,7 @@ impl Db {
     }
 
     fn init(conn: Connection) -> rusqlite::Result<Db> {
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
-        )?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > LATEST_VERSION {
             return Err(rusqlite::Error::SqliteFailure(
@@ -261,10 +259,8 @@ impl Db {
     }
 
     pub fn set_goal_start(&self, goal_id: i64, start: Option<NaiveDate>) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE goals SET start_date=?1 WHERE id=?2",
-            params![start.map(|d| d.to_string()), goal_id],
-        )?;
+        self.conn
+            .execute("UPDATE goals SET start_date=?1 WHERE id=?2", params![start.map(|d| d.to_string()), goal_id])?;
         Ok(())
     }
 
@@ -293,9 +289,7 @@ impl Db {
              FROM metrics m WHERE m.goal_id=?1",
         )?;
         let fractions: Vec<f64> = st
-            .query_map([goal_id], |r| {
-                Ok(metric_fraction(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?
+            .query_map([goal_id], |r| Ok(metric_fraction(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .flatten()
@@ -303,20 +297,18 @@ impl Db {
         if !fractions.is_empty() {
             return Ok(Some(fractions.iter().sum::<f64>() / fractions.len() as f64));
         }
-        let (total, done): (i64, Option<i64>) = self.conn.query_row(
-            "SELECT COUNT(*), SUM(done) FROM milestones WHERE goal_id=?1",
-            [goal_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let (total, done): (i64, Option<i64>) =
+            self.conn.query_row("SELECT COUNT(*), SUM(done) FROM milestones WHERE goal_id=?1", [goal_id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
         Ok(if total == 0 { None } else { Some(done.unwrap_or(0) as f64 / total as f64) })
     }
 
     // ---------- Milestones ----------
 
     pub fn list_milestones(&self, goal_id: i64) -> rusqlite::Result<Vec<Milestone>> {
-        let mut st = self.conn.prepare(
-            "SELECT id,goal_id,day,title,done FROM milestones WHERE goal_id=?1 ORDER BY day, id",
-        )?;
+        let mut st =
+            self.conn.prepare("SELECT id,goal_id,day,title,done FROM milestones WHERE goal_id=?1 ORDER BY day, id")?;
         let rows = st.query_map([goal_id], |r| {
             Ok(Milestone {
                 id: r.get(0)?,
@@ -361,24 +353,12 @@ impl Db {
              WHERE metric_id=?1 ORDER BY date, id",
         )?;
         let rows = st.query_map([metric_id], |r| {
-            Ok(MetricEntry {
-                id: r.get(0)?,
-                metric_id: r.get(1)?,
-                date: r.get(2)?,
-                value: r.get(3)?,
-                note: r.get(4)?,
-            })
+            Ok(MetricEntry { id: r.get(0)?, metric_id: r.get(1)?, date: r.get(2)?, value: r.get(3)?, note: r.get(4)? })
         })?;
         rows.collect()
     }
 
-    pub fn add_entry(
-        &self,
-        metric_id: i64,
-        date: NaiveDate,
-        value: f64,
-        note: Option<&str>,
-    ) -> rusqlite::Result<()> {
+    pub fn add_entry(&self, metric_id: i64, date: NaiveDate, value: f64, note: Option<&str>) -> rusqlite::Result<()> {
         self.conn.execute(
             "INSERT INTO metric_entries (metric_id,date,value,note) VALUES (?1,?2,?3,?4)",
             params![metric_id, date.to_string(), value, note],
@@ -399,8 +379,7 @@ impl Db {
     // ---------- Habits ----------
 
     pub fn list_habits(&self) -> rusqlite::Result<Vec<Habit>> {
-        let mut st =
-            self.conn.prepare("SELECT id,goal_id,name,target_per_week FROM habits ORDER BY id")?;
+        let mut st = self.conn.prepare("SELECT id,goal_id,name,target_per_week FROM habits ORDER BY id")?;
         let rows = st.query_map([], |r| {
             Ok(Habit { id: r.get(0)?, goal_id: r.get(1)?, name: r.get(2)?, target_per_week: r.get(3)? })
         })?;
@@ -422,16 +401,10 @@ impl Db {
     pub fn toggle_habit(&self, habit_id: i64, date: NaiveDate) -> rusqlite::Result<bool> {
         let d = date.to_string();
         if self.habit_logged(habit_id, date)? {
-            self.conn.execute(
-                "DELETE FROM habit_logs WHERE habit_id=?1 AND date=?2",
-                params![habit_id, d],
-            )?;
+            self.conn.execute("DELETE FROM habit_logs WHERE habit_id=?1 AND date=?2", params![habit_id, d])?;
             Ok(false)
         } else {
-            self.conn.execute(
-                "INSERT INTO habit_logs (habit_id,date) VALUES (?1,?2)",
-                params![habit_id, d],
-            )?;
+            self.conn.execute("INSERT INTO habit_logs (habit_id,date) VALUES (?1,?2)", params![habit_id, d])?;
             Ok(true)
         }
     }
@@ -448,9 +421,8 @@ impl Db {
 
     /// Consecutive days with a check-in, ending today (or yesterday if today isn't logged yet).
     pub fn habit_streak(&self, habit_id: i64, today: NaiveDate) -> rusqlite::Result<u32> {
-        let mut st = self.conn.prepare(
-            "SELECT date FROM habit_logs WHERE habit_id=?1 AND date<=?2 ORDER BY date DESC",
-        )?;
+        let mut st =
+            self.conn.prepare("SELECT date FROM habit_logs WHERE habit_id=?1 AND date<=?2 ORDER BY date DESC")?;
         let dates: Vec<NaiveDate> = st
             .query_map(params![habit_id, today.to_string()], |r| r.get::<_, String>(0))?
             .filter_map(|s| s.ok()?.parse().ok())
@@ -503,10 +475,7 @@ impl Db {
     }
 
     pub fn set_task_due(&self, id: i64, due: Option<NaiveDate>) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE tasks SET due_date=?1 WHERE id=?2",
-            params![due.map(|d| d.to_string()), id],
-        )?;
+        self.conn.execute("UPDATE tasks SET due_date=?1 WHERE id=?2", params![due.map(|d| d.to_string()), id])?;
         Ok(())
     }
 
@@ -557,26 +526,23 @@ impl Db {
 
     pub fn active_timer(&self) -> rusqlite::Result<Option<ActiveTimer>> {
         self.conn
-            .query_row(
-                "SELECT id,task_id,title,started_at FROM focus_sessions WHERE seconds IS NULL",
-                [],
-                |r| {
-                    let started: String = r.get(3)?;
-                    Ok(ActiveTimer {
-                        id: r.get(0)?,
-                        task_id: r.get(1)?,
-                        title: r.get(2)?,
-                        started: chrono::NaiveDateTime::parse_from_str(&started, "%Y-%m-%dT%H:%M:%S")
-                            .unwrap_or_else(|_| chrono::Local::now().naive_local()),
-                    })
-                },
-            )
+            .query_row("SELECT id,task_id,title,started_at FROM focus_sessions WHERE seconds IS NULL", [], |r| {
+                let started: String = r.get(3)?;
+                Ok(ActiveTimer {
+                    id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    title: r.get(2)?,
+                    started: chrono::NaiveDateTime::parse_from_str(&started, "%Y-%m-%dT%H:%M:%S")
+                        .unwrap_or_else(|_| chrono::Local::now().naive_local()),
+                })
+            })
             .optional()
     }
 
     /// Ends the running timer, recording `seconds` of focus.
     pub fn finish_timer(&self, id: i64, seconds: i64) -> rusqlite::Result<()> {
-        self.conn.execute("UPDATE focus_sessions SET seconds=?1 WHERE id=?2 AND seconds IS NULL", params![seconds, id])?;
+        self.conn
+            .execute("UPDATE focus_sessions SET seconds=?1 WHERE id=?2 AND seconds IS NULL", params![seconds, id])?;
         Ok(())
     }
 
@@ -642,12 +608,7 @@ impl Db {
 
 /// Progress 0..=1 for one metric. A missing baseline falls back to the first logged value.
 /// The sign of (target - baseline) handles "down" metrics, so no direction argument is needed.
-pub fn metric_fraction(
-    baseline: Option<f64>,
-    target: f64,
-    first: Option<f64>,
-    latest: Option<f64>,
-) -> Option<f64> {
+pub fn metric_fraction(baseline: Option<f64>, target: f64, first: Option<f64>, latest: Option<f64>) -> Option<f64> {
     let base = baseline.or(first)?;
     let span = target - base;
     if span.abs() < f64::EPSILON {
@@ -692,9 +653,7 @@ mod tests {
     }
 
     fn seed_goal(db: &Db) -> i64 {
-        db.conn
-            .execute("INSERT INTO goals (title,category,plan_days) VALUES ('G','Career',90)", [])
-            .unwrap();
+        db.conn.execute("INSERT INTO goals (title,category,plan_days) VALUES ('G','Career',90)", []).unwrap();
         db.conn.last_insert_rowid()
     }
 
@@ -703,11 +662,20 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(v, 3);
-        for t in ["areas", "goals", "milestones", "metrics", "metric_entries", "habits", "habit_logs", "tasks", "daily_logs", "focus_sessions"] {
-            let n: i64 = db
-                .conn
-                .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name=?1", [t], |r| r.get(0))
-                .unwrap();
+        for t in [
+            "areas",
+            "goals",
+            "milestones",
+            "metrics",
+            "metric_entries",
+            "habits",
+            "habit_logs",
+            "tasks",
+            "daily_logs",
+            "focus_sessions",
+        ] {
+            let n: i64 =
+                db.conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name=?1", [t], |r| r.get(0)).unwrap();
             assert_eq!(n, 1, "missing table {t}");
         }
     }
@@ -790,10 +758,14 @@ mod tests {
         let g = seed_goal(&db);
         assert_eq!(db.goal_progress(g).unwrap(), None);
 
-        db.conn.execute("INSERT INTO milestones (goal_id,day,title,done) VALUES (?1,15,'a',1),(?1,30,'b',0)", [g]).unwrap();
+        db.conn
+            .execute("INSERT INTO milestones (goal_id,day,title,done) VALUES (?1,15,'a',1),(?1,30,'b',0)", [g])
+            .unwrap();
         assert_eq!(db.goal_progress(g).unwrap(), Some(0.5));
 
-        db.conn.execute("INSERT INTO metrics (goal_id,name,baseline,target,direction) VALUES (?1,'m',0,10,'up')", [g]).unwrap();
+        db.conn
+            .execute("INSERT INTO metrics (goal_id,name,baseline,target,direction) VALUES (?1,'m',0,10,'up')", [g])
+            .unwrap();
         let m = db.conn.last_insert_rowid();
         assert_eq!(db.goal_progress(g).unwrap(), Some(0.0)); // metric takes over; no entries yet
         db.add_entry(m, date("2026-12-01"), 2.0, None).unwrap();
@@ -901,8 +873,11 @@ mod tests {
         assert_eq!((hits[0].is_task, hits[0].id), (true, t));
         assert!(db.search("  ", 10).unwrap().is_empty());
 
-        db.update_task(t, &NewTask { title: "Renamed".into(), priority: "high".into(), goal_id: Some(g), ..Default::default() })
-            .unwrap();
+        db.update_task(
+            t,
+            &NewTask { title: "Renamed".into(), priority: "high".into(), goal_id: Some(g), ..Default::default() },
+        )
+        .unwrap();
         let task = db.list_tasks(false).unwrap().into_iter().find(|x| x.id == t).unwrap();
         assert_eq!((task.title.as_str(), task.priority.as_str(), task.goal_id), ("Renamed", "high", Some(g)));
     }

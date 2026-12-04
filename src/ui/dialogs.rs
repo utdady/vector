@@ -8,8 +8,8 @@ use crate::app::{App, Screen};
 use crate::models::{ActiveTimer, Task};
 use crate::quickadd;
 use crate::template::MAX_PLAN_DAYS;
-use crate::{theme, timer};
 use crate::ui::overlay::{footer_hints, modal, modal_label};
+use crate::{theme, timer};
 
 // ---------- Schedule ----------
 
@@ -112,13 +112,7 @@ pub struct NewGoalState {
 
 impl NewGoalState {
     pub fn new(default_area: &str) -> Self {
-        NewGoalState {
-            title: String::new(),
-            area: default_area.to_string(),
-            days: "90".into(),
-            focus: true,
-            msg: None,
-        }
+        NewGoalState { title: String::new(), area: default_area.to_string(), days: "90".into(), focus: true, msg: None }
     }
 
     /// True once a title has been typed (the other fields have defaults).
