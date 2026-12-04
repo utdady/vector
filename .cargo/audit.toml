@@ -1,0 +1,11 @@
+# Read by `cargo audit` (and the audit job in CI).
+
+[advisories]
+ignore = [
+    # quick-xml 0.30 (denial of service on crafted XML). It is only pulled in on Linux, through
+    # eframe 0.31's accessibility library (accesskit_unix -> zbus_xml), where it reads D-Bus
+    # introspection XML from the local session bus; Vector never passes it a file or network data.
+    # The fix needs an eframe upgrade; remove these two lines once that lands.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+]
