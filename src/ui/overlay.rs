@@ -32,6 +32,8 @@ pub struct QuickAddState {
     edit: Option<(i64, Option<i64>)>,
     /// The tags the task had when editing started, to tell whether its goal came from a `#tag`.
     original_tags: Vec<String>,
+    /// The user dropped the stored goal link with the chip's ×.
+    unlinked: bool,
     msg: Option<String>,
     /// Highlighted row of the action list (0 = add or save).
     action: usize,
@@ -45,6 +47,7 @@ impl QuickAddState {
             focus: true,
             edit: None,
             original_tags: Vec::new(),
+            unlinked: false,
             msg: None,
             action: 0,
         }
@@ -68,6 +71,7 @@ impl QuickAddState {
             focus: true,
             edit: Some((t.id, t.goal_id)),
             original_tags: t.tags.split_whitespace().map(str::to_lowercase).collect(),
+            unlinked: false,
             msg: None,
             action: 0,
         }
@@ -342,7 +346,8 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         ui.separator();
 
         let parsed = quickadd::parse(&st.text, today);
-        let goal = task_goal(&parsed.tags, st.edit.and_then(|e| e.1), &st.original_tags, &goals);
+        let current = if st.unlinked { None } else { st.edit.and_then(|e| e.1) };
+        let goal = task_goal(&parsed.tags, current, &st.original_tags, &goals);
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -361,6 +366,13 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
             }
             if let Some(title) = goal_title {
                 labelled_chip(ui, "Goal", title, theme::TEXT_2);
+                // A goal set by a #tag goes away with the tag; this drops a stored link (e.g. from an import).
+                if editing
+                    && quickadd::resolve_goal(&parsed.tags, &goals).is_none()
+                    && ui.small_button("×").on_hover_text("Unlink from goal").clicked()
+                {
+                    st.unlinked = true;
+                }
             }
         });
         if let Some(msg) = &st.msg {

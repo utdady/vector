@@ -150,6 +150,11 @@ impl Db {
         Ok(data_dir()?.join("vector.db"))
     }
 
+    /// Opens the database in the per-user data folder.
+    pub fn open_default() -> Result<Db, String> {
+        Self::open(&Self::default_path()?).map_err(|e| e.to_string())
+    }
+
     pub fn open(path: &Path) -> rusqlite::Result<Db> {
         Self::init(Connection::open(path)?)
     }

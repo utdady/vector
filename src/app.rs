@@ -269,6 +269,9 @@ pub struct App {
     pub error: Option<String>,
     /// Problem found at startup (e.g. running on an in-memory database); stays for the session.
     pub warning: Option<String>,
+    /// The database couldn't be opened: a blocking screen replaces the app until the user retries,
+    /// quits, or chooses to continue on a scratch database.
+    blocked: bool,
     /// Pinned windows sink behind other windows whenever they lose focus.
     pub pinned: bool,
     was_focused: bool,
@@ -310,6 +313,7 @@ impl App {
             data: ui::data::DataState::default(),
             overlay: Overlay::None,
             error: None,
+            blocked: startup_warning.is_some(),
             warning: startup_warning,
             pinned: false,
             was_focused: true,
@@ -536,10 +540,11 @@ impl App {
                     }
                 }
             }
-            if i.modifiers.command && !i.modifiers.alt && i.key_pressed(Key::K) {
-                actions.push(Action::Search);
-            }
         });
+        // Consumed, so a focused text field doesn't also handle it (Ctrl+K deletes to end of line).
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+            actions.push(Action::Search);
+        }
         for a in actions {
             match a {
                 Action::Move(d) => self.move_selection(d),
@@ -647,6 +652,57 @@ impl App {
             .show(ctx, |ui| {
                 ui.label(RichText::new(warning).size(13.0).color(theme::TEXT));
             });
+    }
+
+    /// Shown instead of the app when the database failed to open, so nobody types into a scratch
+    /// database by accident. The real file is untouched.
+    fn blocked_screen(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::CANVAS)).show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.25).max(24.0));
+                ui.label(RichText::new("Vector can't open its database").size(20.0).color(theme::TEXT));
+                ui.add_space(12.0);
+                if let Some(w) = &self.warning {
+                    ui.add(egui::Label::new(RichText::new(w).size(13.0).color(theme::DANGER)).wrap());
+                }
+                if let Ok(p) = Db::default_path() {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(p.display().to_string()).size(12.0).monospace().color(theme::MUTED));
+                }
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Your data file has not been changed. Fix the problem, then retry.")
+                        .size(13.0)
+                        .color(theme::MUTED),
+                );
+                ui.add_space(20.0);
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() / 2.0 - 150.0).max(0.0));
+                    if ui.button("Retry").clicked() {
+                        match Db::open_default() {
+                            Ok(db) => {
+                                self.db = db;
+                                self.warning = None;
+                                self.blocked = false;
+                                self.reload();
+                            }
+                            Err(e) => {
+                                self.warning = Some(format!("Vector could not open its database: {e}."));
+                            }
+                        }
+                    }
+                    if ui.button("Quit").clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if ui.button("Continue without saving").clicked() {
+                        self.blocked = false;
+                        self.warning = self.warning.as_ref().map(|w| {
+                            format!("{w} Everything you enter in this session will be lost when you close the app.")
+                        });
+                    }
+                });
+            });
+        });
     }
 
     fn footer(&mut self, ctx: &egui::Context) {
@@ -784,12 +840,19 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(wait));
         }
         self.sync_window_level(ctx);
-        self.handle_keys(ctx);
+        if !self.blocked {
+            self.handle_keys(ctx);
+        }
         if CUSTOM_CHROME {
             resize_edges(ctx);
         }
 
         self.titlebar(ctx);
+        if self.blocked {
+            self.overlay = Overlay::None;
+            self.blocked_screen(ctx);
+            return;
+        }
         self.warning_banner(ctx);
         self.footer(ctx);
         self.sidebar(ctx);
@@ -1074,6 +1137,33 @@ mod tests {
         app.run(|_| Ok(()));
         assert!(app.error.is_none());
         assert_eq!(app.warning.as_deref(), Some("in memory"));
+    }
+
+    #[test]
+    fn a_startup_warning_blocks_the_app_until_dismissed() {
+        assert!(App::new(Db::open_in_memory().unwrap(), Some("x".into())).blocked);
+        assert!(!App::new(Db::open_in_memory().unwrap(), None).blocked);
+    }
+
+    #[test]
+    fn ctrl_k_opens_search_and_is_not_left_for_text_fields() {
+        let mut app = App::new(Db::open_in_memory().unwrap(), None);
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key {
+            key: egui::Key::K,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        ctx.begin_pass(raw);
+        app.handle_keys(&ctx);
+        // A text field handles Ctrl+K as "delete to end of line" unless the chord was consumed.
+        let left_over = ctx.input(|i| i.key_pressed(egui::Key::K));
+        let _ = ctx.end_pass();
+        assert!(matches!(app.overlay, Overlay::Search(_)));
+        assert!(!left_over);
     }
 
     #[test]
