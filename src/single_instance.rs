@@ -29,8 +29,11 @@ pub fn acquire() -> bool {
         if handle.is_null() || GetLastError() != ERROR_ALREADY_EXISTS {
             return true; // first copy (or the mutex is unavailable: don't block startup)
         }
+        // Match winit's window class as well as the title, so an Explorer window for a folder
+        // called "Vector" is never mistaken for the app.
+        let class = wide("Window Class");
         let title = wide("Vector");
-        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        let hwnd = FindWindowW(class.as_ptr(), title.as_ptr());
         if !hwnd.is_null() {
             if IsIconic(hwnd) != 0 {
                 ShowWindow(hwnd, SW_RESTORE);

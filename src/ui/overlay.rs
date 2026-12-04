@@ -25,9 +25,13 @@ pub enum Overlay {
 
 pub struct QuickAddState {
     text: String,
+    /// The text the dialog opened with (empty for a new task); anything else is unsaved input.
+    original: String,
     focus: bool,
     /// `(task id, its current goal)` when editing an existing task.
     edit: Option<(i64, Option<i64>)>,
+    /// The tags the task had when editing started, to tell whether its goal came from a `#tag`.
+    original_tags: Vec<String>,
     msg: Option<String>,
     /// Highlighted row of the action list (0 = add or save).
     action: usize,
@@ -35,7 +39,15 @@ pub struct QuickAddState {
 
 impl QuickAddState {
     pub fn new() -> Self {
-        QuickAddState { text: String::new(), focus: true, edit: None, msg: None, action: 0 }
+        QuickAddState {
+            text: String::new(),
+            original: String::new(),
+            focus: true,
+            edit: None,
+            original_tags: Vec::new(),
+            msg: None,
+            action: 0,
+        }
     }
 
     /// Prefills the input with the task written back in quick-add syntax.
@@ -50,7 +62,15 @@ impl QuickAddState {
         if let Some(d) = &t.due_date {
             text.push_str(&format!(" @{d}"));
         }
-        QuickAddState { text, focus: true, edit: Some((t.id, t.goal_id)), msg: None, action: 0 }
+        QuickAddState {
+            original: text.clone(),
+            text,
+            focus: true,
+            edit: Some((t.id, t.goal_id)),
+            original_tags: t.tags.split_whitespace().map(str::to_lowercase).collect(),
+            msg: None,
+            action: 0,
+        }
     }
 }
 
@@ -81,11 +101,49 @@ impl LogMetricState {
     }
 }
 
+impl Overlay {
+    /// True when closing now would throw away something the user typed.
+    fn has_unsaved_input(&self) -> bool {
+        match self {
+            Overlay::QuickAdd(st) => st.text != st.original,
+            Overlay::LogMetric(st) => !st.value.trim().is_empty() || !st.note.trim().is_empty(),
+            Overlay::NewGoal(st) => st.has_input(),
+            _ => false,
+        }
+    }
+
+    /// Resets the typed input (to what the dialog opened with) and keeps the dialog open.
+    fn discard_input(&mut self) {
+        match self {
+            Overlay::QuickAdd(st) => {
+                st.text = st.original.clone();
+                st.msg = None;
+                st.focus = true;
+            }
+            Overlay::LogMetric(st) => {
+                st.value.clear();
+                st.note.clear();
+                st.msg = None;
+                st.focus = true;
+            }
+            Overlay::NewGoal(st) => st.clear_input(),
+            _ => {}
+        }
+    }
+}
+
 pub fn show(app: &mut App, ctx: &egui::Context) {
     if matches!(app.overlay, Overlay::None) {
         return;
     }
-    if ctx.input(|i| i.key_pressed(Key::Escape)) || backdrop(ctx) {
+    // With unsaved input, Esc clears it first (a second Esc closes) and a backdrop click is ignored.
+    let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+    let outside = backdrop(ctx);
+    if app.overlay.has_unsaved_input() {
+        if esc {
+            app.overlay.discard_input();
+        }
+    } else if esc || outside {
         app.overlay = Overlay::None;
         return;
     }
@@ -188,14 +246,31 @@ fn action_row(ui: &mut egui::Ui, text: &str, key: &str, selected: bool) -> egui:
         FontId::proportional(14.0),
         if selected { theme::TEXT } else { theme::TEXT_2 },
     );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .id_salt(("action_key", text))
-            .max_rect(rect.shrink2(vec2(8.0, 0.0)))
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        |ui| theme::keycap(ui, key),
-    );
+    if !key.is_empty() {
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .id_salt(("action_key", text))
+                .max_rect(rect.shrink2(vec2(8.0, 0.0)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| theme::keycap(ui, key),
+        );
+    }
     resp
+}
+
+/// The goal a task ends up with. A `#tag` that names a goal decides it. With no such tag, an
+/// edited task keeps its `current` goal, unless that link came from a tag the user has removed
+/// (`original_tags` resolved to it) -- then the task is unlinked.
+fn task_goal(
+    tags: &[String],
+    current: Option<i64>,
+    original_tags: &[String],
+    goals: &[(i64, &str, &str)],
+) -> Option<i64> {
+    quickadd::resolve_goal(tags, goals).or_else(|| {
+        let linked_by_tag = current.is_some() && quickadd::resolve_goal(original_tags, goals) == current;
+        if linked_by_tag { None } else { current }
+    })
 }
 
 fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Option<QuickAddState> {
@@ -261,12 +336,13 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         }
         if input.changed() {
             st.msg = None;
+            st.action = 0; // typing means "add this task", wherever Tab left the highlight
         }
         ui.add_space(4.0);
         ui.separator();
 
         let parsed = quickadd::parse(&st.text, today);
-        let goal = quickadd::resolve_goal(&parsed.tags, &goals).or(st.edit.and_then(|e| e.1));
+        let goal = task_goal(&parsed.tags, st.edit.and_then(|e| e.1), &st.original_tags, &goals);
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -301,14 +377,16 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         };
         ui.spacing_mut().item_spacing.y = 2.0;
         let mut run: Option<usize> = None;
-        if action_row(ui, &first, "Enter", st.action == 0).clicked() {
+        // The Enter keycap sits on the highlighted row; the others show their own shortcut.
+        let key = |row: usize, shortcut: &'static str| if st.action == row { "Enter" } else { shortcut };
+        if action_row(ui, &first, key(0, ""), st.action == 0).clicked() {
             run = Some(0);
         }
         if !editing {
-            if action_row(ui, "Log metric", theme::CTRL_L, st.action == 1).clicked() {
+            if action_row(ui, "Log metric", key(1, theme::CTRL_L), st.action == 1).clicked() {
                 run = Some(1);
             }
-            if action_row(ui, "Go to Goals", theme::CTRL_G, st.action == 2).clicked() {
+            if action_row(ui, "Go to Goals", key(2, theme::CTRL_G), st.action == 2).clicked() {
                 run = Some(2);
             }
         }
@@ -556,4 +634,54 @@ fn log_metric(app: &mut App, ctx: &egui::Context, mut st: LogMetricState) -> Opt
         return None;
     }
     Some(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tags(t: &[&str]) -> Vec<String> {
+        t.iter().map(|s| s.to_string()).collect()
+    }
+
+    const GOALS: [(i64, &str, &str); 2] = [(1, "Run a marathon", "Fitness"), (2, "Learn Rust", "Career")];
+
+    #[test]
+    fn editing_keeps_a_goal_that_was_not_linked_by_tag() {
+        // e.g. a task from an imported plan: goal 2, no tags at all.
+        assert_eq!(task_goal(&[], Some(2), &[], &GOALS), Some(2));
+    }
+
+    #[test]
+    fn removing_the_goal_tag_unlinks_the_task() {
+        assert_eq!(task_goal(&[], Some(1), &tags(&["fitness"]), &GOALS), None);
+    }
+
+    #[test]
+    fn a_tag_decides_the_goal() {
+        assert_eq!(task_goal(&tags(&["career"]), Some(1), &tags(&["fitness"]), &GOALS), Some(2));
+        assert_eq!(task_goal(&tags(&["fitness"]), None, &[], &GOALS), Some(1));
+    }
+
+    #[test]
+    fn esc_clears_typed_input_before_closing() {
+        let mut quick = Overlay::QuickAdd(QuickAddState::new());
+        assert!(!quick.has_unsaved_input());
+        if let Overlay::QuickAdd(st) = &mut quick {
+            st.text = "Buy milk".into();
+        }
+        assert!(quick.has_unsaved_input());
+        quick.discard_input();
+        assert!(!quick.has_unsaved_input());
+
+        let mut metric = Overlay::LogMetric(LogMetricState::new());
+        if let Overlay::LogMetric(st) = &mut metric {
+            st.value = "7".into();
+        }
+        assert!(metric.has_unsaved_input());
+        metric.discard_input();
+        assert!(!metric.has_unsaved_input());
+
+        assert!(!Overlay::Search(SearchState::new()).has_unsaved_input());
+    }
 }

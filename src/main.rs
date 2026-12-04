@@ -15,13 +15,17 @@ use eframe::egui;
 
 use crate::db::Db;
 
+/// Opens the database. If that fails the app still starts on a scratch in-memory database, so the
+/// returned warning must stay on screen: nothing entered then survives closing the app.
 fn open_db() -> (Db, Option<String>) {
     let opened = Db::default_path().and_then(|p| Db::open(&p).map_err(|e| e.to_string()));
     match opened {
         Ok(db) => (db, None),
         Err(e) => (
             Db::open_in_memory().expect("in-memory SQLite should always open"),
-            Some(format!("Could not open database ({e}); changes will not be saved")),
+            Some(format!(
+                "Vector could not open its database: {e}. Everything you enter in this session will be lost when you close the app."
+            )),
         ),
     }
 }

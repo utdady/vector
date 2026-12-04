@@ -2,7 +2,7 @@
 //! selected metric's trend), habits and linked tasks. The framework (problem, root cause, design)
 //! sits in a collapsed section that Enter expands.
 
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{Datelike, NaiveDate};
 use eframe::egui::{
     self, vec2, Align, Align2, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, Ui,
@@ -509,7 +509,8 @@ pub fn plan_phase(g: &Goal, today: NaiveDate) -> String {
         return "NOT STARTED".into();
     };
     let day = (today - start).num_days();
-    let end = (start + Duration::days(g.plan_days)).format("%b %-d").to_string().to_uppercase();
+    let end = crate::db::add_days(start, g.plan_days)
+        .map_or("?".to_string(), |d| d.format("%b %-d").to_string().to_uppercase());
     if day < 0 {
         format!("STARTS {}", start.format("%b %-d").to_string().to_uppercase())
     } else if day <= g.plan_days {
@@ -545,6 +546,14 @@ mod tests {
         assert_eq!(plan_phase(&goal(Some("2026-12-12"), 90), today), "STARTS DEC 12");
         assert_eq!(plan_phase(&goal(Some("2026-11-20"), 90), today), "DAY 12 / 90  ·  D-DAY FEB 18");
         assert_eq!(plan_phase(&goal(Some("2026-08-01"), 30), today), "DAY 123 / 30  ·  ENDED AUG 31");
+    }
+
+    #[test]
+    fn plan_phase_survives_dates_at_the_calendar_limit() {
+        let today: NaiveDate = "2026-12-02".parse().unwrap();
+        let last = NaiveDate::MAX.to_string();
+        assert!(plan_phase(&goal(Some(&last), 90), today).starts_with("STARTS"));
+        assert!(plan_phase(&goal(Some("2026-11-20"), i64::MAX), today).contains("D-DAY ?"));
     }
 
     #[test]

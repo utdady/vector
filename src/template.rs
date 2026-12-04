@@ -12,6 +12,9 @@ use crate::models::*;
 
 const VERSION: u32 = 2;
 
+/// Longest plan a goal may have (about ten years); keeps date arithmetic far from the calendar limit.
+pub const MAX_PLAN_DAYS: i64 = 3650;
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Preview {
     pub goals: usize,
@@ -54,8 +57,8 @@ pub fn validate(t: &Template) -> Result<(), String> {
         if g.category.trim().is_empty() {
             return Err(format!("Goal \"{name}\": category is empty"));
         }
-        if g.plan_days <= 0 {
-            return Err(format!("Goal \"{name}\": plan_days must be greater than 0"));
+        if !(1..=MAX_PLAN_DAYS).contains(&g.plan_days) {
+            return Err(format!("Goal \"{name}\": plan_days must be between 1 and {MAX_PLAN_DAYS}"));
         }
         check_date(name, "start_date", &g.start_date)?;
         for m in &g.milestones {
@@ -326,6 +329,12 @@ mod tests {
         assert!(parse(r#"{"version": 2, "goals": [], "extra": 1}"#).unwrap_err().contains("extra"));
         assert!(with(|t| t.goals[0].title = "  ".into()).is_err());
         assert!(with(|t| t.goals[0].plan_days = 0).is_err());
+        assert!(with(|t| t.goals[0].plan_days = MAX_PLAN_DAYS + 1).is_err());
+        assert!(with(|t| {
+            t.goals[0].plan_days = i64::MAX;
+            t.goals[0].milestones.clear();
+        })
+        .is_err());
         assert!(with(|t| t.goals[0].start_date = Some("12/01/2026".into())).is_err());
         assert!(with(|t| t.goals[0].milestones[0].day = 31).is_err());
         assert!(with(|t| t.goals[0].milestones[0].day = -1).is_err());

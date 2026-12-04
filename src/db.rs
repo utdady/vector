@@ -100,8 +100,22 @@ CREATE INDEX idx_focus_started ON focus_sessions(started_at);
 CREATE UNIQUE INDEX one_running_timer ON focus_sessions((1)) WHERE seconds IS NULL;
 ";
 
+/// The newest schema version this build can open.
+const LATEST_VERSION: i64 = 3;
+
 pub struct Db {
     pub conn: Connection,
+}
+
+/// Copies an on-disk database to `<file>.bak-v<version>` before a schema upgrade touches it.
+/// An existing backup for that version is kept, and in-memory databases are skipped.
+fn backup_before_migrating(conn: &Connection, version: i64) -> rusqlite::Result<()> {
+    let Some(path) = conn.path().filter(|p| !p.is_empty()) else { return Ok(()) };
+    let backup = format!("{path}.bak-v{version}");
+    if Path::new(&backup).exists() {
+        return Ok(());
+    }
+    conn.execute("VACUUM INTO ?1", [backup]).map(|_| ())
 }
 
 /// Makes sure an area exists and returns its stored spelling (names compare case-insensitively).
@@ -149,6 +163,17 @@ impl Db {
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
         )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > LATEST_VERSION {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_SCHEMA),
+                Some(format!(
+                    "this database was made by a newer Vector (schema v{version}; this build understands up to v{LATEST_VERSION})"
+                )),
+            ));
+        }
+        if (1..LATEST_VERSION).contains(&version) {
+            backup_before_migrating(&conn, version)?;
+        }
         if version < 1 {
             conn.execute_batch(&format!("BEGIN; {SCHEMA_V1} PRAGMA user_version=1; COMMIT;"))?;
         }
@@ -644,8 +669,13 @@ pub fn streak_from(dates_desc: &[NaiveDate], today: NaiveDate) -> u32 {
 
 /// Calendar date of a milestone: `start_date + day`. `None` until a start date is set.
 pub fn milestone_date(start: Option<&str>, day: i64) -> Option<NaiveDate> {
-    let start: NaiveDate = start?.parse().ok()?;
-    Some(start + Duration::days(day))
+    add_days(start?.parse().ok()?, day)
+}
+
+/// `start + days`, or `None` when the result falls outside the calendar range (a hand-edited
+/// or imported date near the limit must not panic the UI).
+pub fn add_days(start: NaiveDate, days: i64) -> Option<NaiveDate> {
+    start.checked_add_signed(Duration::try_days(days)?)
 }
 
 #[cfg(test)]
@@ -691,6 +721,51 @@ mod tests {
         for ext in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
         }
+    }
+
+    #[test]
+    fn newer_schema_is_refused() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA user_version=99;").unwrap();
+        let err = Db::init(conn).err().expect("a newer schema must not open").to_string();
+        assert!(err.contains("newer Vector"), "{err}");
+    }
+
+    #[test]
+    fn upgrading_a_file_keeps_a_backup_of_the_old_version() {
+        let path = std::env::temp_dir().join(format!("vector_backup_test_{}.db", std::process::id()));
+        let backup = format!("{}.bak-v2", path.display());
+        let cleanup = || {
+            for ext in ["", "-wal", "-shm", ".bak-v2"] {
+                let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+            }
+        };
+        cleanup();
+        {
+            let db = Db::open(&path).unwrap();
+            seed_goal(&db);
+            db.conn.execute_batch("DROP TABLE focus_sessions; PRAGMA user_version=2;").unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, LATEST_VERSION);
+        let old = Connection::open(&backup).unwrap();
+        let (v, goals): (i64, i64) = old
+            .query_row("SELECT (SELECT user_version FROM pragma_user_version), (SELECT COUNT(*) FROM goals)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((v, goals), (2, 1));
+        drop((old, db));
+        cleanup();
+    }
+
+    #[test]
+    fn dates_near_the_calendar_limit_do_not_panic() {
+        assert_eq!(add_days(NaiveDate::MAX, 1), None);
+        assert_eq!(add_days(date("2026-12-02"), i64::MAX), None);
+        assert_eq!(milestone_date(Some(&NaiveDate::MAX.to_string()), 30), None);
+        assert_eq!(milestone_date(Some("2026-12-02"), 3), Some(date("2026-12-05")));
     }
 
     #[test]

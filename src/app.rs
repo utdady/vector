@@ -489,15 +489,17 @@ impl App {
         };
     }
 
-    /// Shortcuts only fire when no text field has focus, so typing never triggers them.
+    /// Single-key shortcuts only fire when no text field has focus, so typing never triggers
+    /// them. Ctrl/Cmd+K is a chord, so it works from inside a text field too.
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if ctx.wants_keyboard_input() || !matches!(self.overlay, Overlay::None) {
+        if !matches!(self.overlay, Overlay::None) {
             return;
         }
+        let typing = ctx.wants_keyboard_input();
         let mut actions = Vec::new();
         ctx.input(|i| {
             use egui::Key;
-            let plain = !i.modifiers.command && !i.modifiers.alt;
+            let plain = !typing && !i.modifiers.command && !i.modifiers.alt;
             if plain {
                 if i.key_pressed(Key::J) || i.key_pressed(Key::ArrowDown) {
                     actions.push(Action::Move(1));
@@ -636,6 +638,17 @@ impl App {
         self.was_focused = focused;
     }
 
+    /// A startup problem (the database couldn't be opened) stays on screen for the whole session,
+    /// apart from the footer's one-line error slot that the next error would overwrite.
+    fn warning_banner(&self, ctx: &egui::Context) {
+        let Some(warning) = &self.warning else { return };
+        egui::TopBottomPanel::top("warning_banner")
+            .frame(egui::Frame::new().fill(theme::DANGER.gamma_multiply(0.2)).inner_margin(Margin::symmetric(16, 8)))
+            .show(ctx, |ui| {
+                ui.label(RichText::new(warning).size(13.0).color(theme::TEXT));
+            });
+    }
+
     fn footer(&mut self, ctx: &egui::Context) {
         // Hints follow the screen so every key shown does something here.
         let hints: &[(&str, &str)] = match self.screen {
@@ -663,7 +676,7 @@ impl App {
                         ui.add_space(10.0);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(err) = self.error.as_ref().or(self.warning.as_ref()) {
+                        if let Some(err) = &self.error {
                             ui.label(RichText::new(err).size(12.0).color(theme::DANGER));
                         } else {
                             ui.label(RichText::new("Search").size(12.0).color(theme::MUTED));
@@ -777,6 +790,7 @@ impl eframe::App for App {
         }
 
         self.titlebar(ctx);
+        self.warning_banner(ctx);
         self.footer(ctx);
         self.sidebar(ctx);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::CANVAS)).show(ctx, |ui| {

@@ -7,6 +7,7 @@ use eframe::egui::{self, Key, RichText, TextEdit};
 use crate::app::{App, Screen};
 use crate::models::{ActiveTimer, Task};
 use crate::quickadd;
+use crate::template::MAX_PLAN_DAYS;
 use crate::{theme, timer};
 use crate::ui::overlay::{footer_hints, modal, modal_label};
 
@@ -119,6 +120,17 @@ impl NewGoalState {
             msg: None,
         }
     }
+
+    /// True once a title has been typed (the other fields have defaults).
+    pub fn has_input(&self) -> bool {
+        !self.title.trim().is_empty()
+    }
+
+    pub fn clear_input(&mut self) {
+        self.title.clear();
+        self.msg = None;
+        self.focus = true;
+    }
 }
 
 /// Trimmed `(title, area, plan_days)` or the message to show.
@@ -134,8 +146,8 @@ fn validate_goal(title: &str, area: &str, days: &str, existing: &[&str]) -> Resu
         return Err("Pick or type an area".into());
     }
     match days.trim().parse::<i64>() {
-        Ok(d) if (1..=3650).contains(&d) => Ok((title.to_string(), area.to_string(), d)),
-        _ => Err("Plan length must be a whole number of days (1 to 3650)".into()),
+        Ok(d) if (1..=MAX_PLAN_DAYS).contains(&d) => Ok((title.to_string(), area.to_string(), d)),
+        _ => Err(format!("Plan length must be a whole number of days (1 to {MAX_PLAN_DAYS})")),
     }
 }
 
