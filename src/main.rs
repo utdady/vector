@@ -5,6 +5,7 @@ mod app;
 mod db;
 mod models;
 mod quickadd;
+mod single_instance;
 mod template;
 mod theme;
 mod timer;
@@ -31,6 +32,9 @@ fn window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    if !single_instance::acquire() {
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Vector")
@@ -45,8 +49,8 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             theme::apply_theme(&cc.egui_ctx);
-            let (db, error) = open_db();
-            let mut app = app::App::new(db, error);
+            let (db, warning) = open_db();
+            let mut app = app::App::new(db, warning);
             app.pinned = cc.storage.is_some_and(|s| s.get_string(app::PINNED_KEY).as_deref() == Some("true"));
             Ok(Box::new(app))
         }),

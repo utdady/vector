@@ -6,7 +6,6 @@ use eframe::egui::{
 };
 
 use crate::app::{App, Cache, Draft, HabitView};
-use crate::models::DailyLog;
 use crate::theme;
 use crate::ui::tasklist;
 
@@ -30,8 +29,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(Margin::symmetric(56, 28)).show(ui, |ui| {
                 let tasks = cache.today_tasks();
+                let upcoming = cache.upcoming_tasks();
                 header(ui, cache);
-                if cache.goals.is_empty() && tasks.is_empty() {
+                if cache.goals.is_empty() && tasks.is_empty() && upcoming.is_empty() {
                     ui.add_space(24.0);
                     ui.label(
                         RichText::new("Nothing here yet. Import your plan on the Data screen (press 4).")
@@ -46,6 +46,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     let mut task_acts = Vec::new();
                     tasklist::rows(ui, cache, &tasks, selected, scroll, &mut task_acts);
                     acts.extend(task_acts.into_iter().map(Act::Task));
+                }
+                if !upcoming.is_empty() {
+                    // Selection indexes continue after today's tasks.
+                    let offset = tasks.len();
+                    section(ui, "UPCOMING", &upcoming.len().to_string());
+                    let mut up_acts = Vec::new();
+                    let sel = selected.and_then(|s| s.checked_sub(offset));
+                    tasklist::rows(ui, cache, &upcoming, sel, scroll, &mut up_acts);
+                    acts.extend(up_acts.into_iter().map(|a| match a {
+                        tasklist::Act::Select(i) => Act::Task(tasklist::Act::Select(i + offset)),
+                        a => Act::Task(a),
+                    }));
                 }
                 habits_section(ui, &cache.habits, &mut acts);
                 effort_section(ui, cache, draft, &mut acts);
@@ -72,22 +84,9 @@ fn apply(app: &mut App, acts: Vec<Act>) {
 }
 
 fn save_daily(app: &mut App) {
-    let (d, stored) = (&app.draft, &app.cache.daily);
-    let text = |s: &str| {
-        let s = s.trim();
-        (!s.is_empty()).then(|| s.to_string())
-    };
-    let log = DailyLog {
-        date: stored.date.clone(),
-        // Don't record an effort of 0 just because a text field was edited.
-        effort_pct: (d.effort_touched || stored.effort_pct.is_some()).then_some(d.effort),
-        high_point: text(&d.high),
-        low_point: text(&d.low),
-        stress: stored.stress.clone(),
-        action: stored.action.clone(),
-    };
-    if log != *stored {
-        app.run(|db| db.save_daily_log(&log));
+    // Reload afterwards so the 7-day average reflects the new effort.
+    if app.flush_draft() {
+        app.reload();
     }
 }
 

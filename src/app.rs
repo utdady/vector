@@ -120,7 +120,7 @@ impl Cache {
         let tasks = db
             .list_tasks(true)?
             .into_iter()
-            .filter(|t| t.done_at.as_deref().map_or(true, |d| d.starts_with(&today_s)))
+            .filter(|t| t.done_at.as_deref().is_none_or(|d| d.starts_with(&today_s)))
             .collect();
         Ok(Cache {
             today,
@@ -151,6 +151,16 @@ impl Cache {
             .collect()
     }
 
+    /// Open tasks due after today, soonest first (goal-linked or not). Shown under Today so
+    /// a dated task never drops out of sight until it falls due.
+    pub fn upcoming_tasks(&self) -> Vec<&Task> {
+        let today = self.today.to_string();
+        self.tasks
+            .iter()
+            .filter(|t| t.done_at.is_none() && t.due_date.as_deref().is_some_and(|d| d > today.as_str()))
+            .collect()
+    }
+
     /// Open tasks with no goal and no due date.
     pub fn inbox_tasks(&self) -> Vec<&Task> {
         self.tasks.iter().filter(|t| t.done_at.is_none() && t.goal_id.is_none() && t.due_date.is_none()).collect()
@@ -166,7 +176,7 @@ impl Cache {
 
     /// Goal indices (into `goals`) matching the area filter.
     pub fn goal_indices(&self, area: Option<&str>) -> Vec<usize> {
-        (0..self.goals.len()).filter(|&i| area.map_or(true, |a| self.goals[i].goal.category == a)).collect()
+        (0..self.goals.len()).filter(|&i| area.is_none_or(|a| self.goals[i].goal.category == a)).collect()
     }
 }
 
@@ -188,6 +198,23 @@ impl Draft {
             effort_touched: false,
             high: log.high_point.clone().unwrap_or_default(),
             low: log.low_point.clone().unwrap_or_default(),
+        }
+    }
+
+    /// The log this draft would store over `stored`. An effort of 0 isn't recorded just
+    /// because a text field was edited.
+    pub fn to_log(&self, stored: &DailyLog) -> DailyLog {
+        let text = |s: &str| {
+            let s = s.trim();
+            (!s.is_empty()).then(|| s.to_string())
+        };
+        DailyLog {
+            date: stored.date.clone(),
+            effort_pct: (self.effort_touched || stored.effort_pct.is_some()).then_some(self.effort),
+            high_point: text(&self.high),
+            low_point: text(&self.low),
+            stress: stored.stress.clone(),
+            action: stored.action.clone(),
         }
     }
 }
@@ -238,7 +265,10 @@ pub struct App {
     pub metric_sel: Option<i64>,
     pub data: ui::data::DataState,
     pub overlay: Overlay,
+    /// The last failed operation; cleared by the next successful one.
     pub error: Option<String>,
+    /// Problem found at startup (e.g. running on an in-memory database); stays for the session.
+    pub warning: Option<String>,
     /// Pinned windows sink behind other windows whenever they lose focus.
     pub pinned: bool,
     was_focused: bool,
@@ -260,7 +290,7 @@ enum Action {
 }
 
 impl App {
-    pub fn new(db: Db, startup_error: Option<String>) -> App {
+    pub fn new(db: Db, startup_warning: Option<String>) -> App {
         let today = Local::now().date_naive();
         let mut app = App {
             cache: Cache::empty(today),
@@ -274,7 +304,8 @@ impl App {
             metric_sel: None,
             data: ui::data::DataState::default(),
             overlay: Overlay::None,
-            error: startup_error,
+            error: None,
+            warning: startup_warning,
             pinned: false,
             was_focused: true,
         };
@@ -282,7 +313,28 @@ impl App {
         app
     }
 
+    /// Saves today's typed-but-unsaved text and effort before the cache replaces the draft.
+    /// Returns whether anything was written.
+    pub fn flush_draft(&mut self) -> bool {
+        let log = self.draft.to_log(&self.cache.daily);
+        if log == self.cache.daily {
+            return false;
+        }
+        match self.db.save_daily_log(&log) {
+            Ok(()) => {
+                self.cache.daily = log;
+                true
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                false
+            }
+        }
+    }
+
     pub fn reload(&mut self) {
+        // Every reload (a mutation, midnight, ...) rebuilds the draft, so keep what was typed.
+        self.flush_draft();
         let today = Local::now().date_naive();
         match Cache::load(&self.db, today) {
             Ok(c) => {
@@ -311,9 +363,7 @@ impl App {
 
     /// Runs a mutation, surfaces any error, and refreshes the cache.
     pub fn run(&mut self, f: impl FnOnce(&Db) -> rusqlite::Result<()>) {
-        if let Err(e) = f(&self.db) {
-            self.error = Some(e.to_string());
-        }
+        self.error = f(&self.db).err().map(|e| e.to_string());
         self.reload();
     }
 
@@ -321,7 +371,8 @@ impl App {
     fn list_len(&self) -> usize {
         match self.screen {
             Screen::Inbox => self.cache.inbox_tasks().len(),
-            Screen::Today => self.cache.today_tasks().len(),
+            // Today's keyboard list is its tasks followed by the upcoming ones.
+            Screen::Today => self.cache.today_tasks().len() + self.cache.upcoming_tasks().len(),
             Screen::Goals => self.cache.goal_indices(self.area_filter.as_deref()).len(),
             Screen::Data => 0,
         }
@@ -363,7 +414,13 @@ impl App {
     fn selected_task(&self) -> Option<&Task> {
         let sel = self.selected?;
         match self.screen {
-            Screen::Today => self.cache.today_tasks().get(sel).copied(),
+            Screen::Today => {
+                let today = self.cache.today_tasks();
+                match sel.checked_sub(today.len()) {
+                    None => today.get(sel).copied(),
+                    Some(i) => self.cache.upcoming_tasks().get(i).copied(),
+                }
+            }
             Screen::Inbox => self.cache.inbox_tasks().get(sel).copied(),
             _ => None,
         }
@@ -593,7 +650,7 @@ impl App {
                         ui.add_space(10.0);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(err) = &self.error {
+                        if let Some(err) = self.error.as_ref().or(self.warning.as_ref()) {
                             ui.label(RichText::new(err).size(12.0).color(theme::DANGER));
                         } else {
                             ui.label(RichText::new("Search").size(12.0).color(theme::MUTED));
@@ -961,7 +1018,33 @@ mod tests {
         let ids = |v: Vec<&Task>| v.iter().map(|t| t.id).collect::<Vec<_>>();
         assert_eq!(ids(c.inbox_tasks()), [1]);
         assert_eq!(ids(c.today_tasks()), [2, 3, 5]);
+        assert_eq!(ids(c.upcoming_tasks()), [4]); // dated for later: not lost, shown as upcoming
         assert_eq!(c.today_progress(), (1, 3));
+    }
+
+    #[test]
+    fn reload_keeps_unsaved_draft_text() {
+        let mut app = App::new(Db::open_in_memory().unwrap(), None);
+        let rows = |app: &App| -> i64 { app.db.conn.query_row("SELECT COUNT(*) FROM daily_logs", [], |r| r.get(0)).unwrap() };
+        app.reload(); // an untouched draft writes nothing
+        assert_eq!(rows(&app), 0);
+
+        // Typed but never tabbed out of, then something else reloads (a habit toggle, midnight).
+        app.draft.high = "  shipped it ".into();
+        app.reload();
+        assert_eq!(app.cache.daily.high_point.as_deref(), Some("shipped it"));
+        assert_eq!(app.draft.high, "shipped it");
+        assert_eq!(rows(&app), 1);
+    }
+
+    #[test]
+    fn error_clears_on_success_but_startup_warning_stays() {
+        let mut app = App::new(Db::open_in_memory().unwrap(), Some("in memory".into()));
+        app.run(|db| db.conn.execute_batch("SELECT * FROM no_such_table"));
+        assert!(app.error.is_some());
+        app.run(|_| Ok(()));
+        assert!(app.error.is_none());
+        assert_eq!(app.warning.as_deref(), Some("in memory"));
     }
 
     #[test]
