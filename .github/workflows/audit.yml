@@ -1,0 +1,25 @@
+name: Audit
+
+# A new advisory in any dependency would fail every pull request, so this runs on a schedule and on
+# changes to the lockfile instead of in CI. Advisories we have decided to live with are listed, with
+# reasons, in .cargo/audit.toml.
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  push:
+    branches: [main]
+    paths: [Cargo.lock]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit

@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# Two releases never publish at once, and a running one is never cancelled halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 env:
   # Releases are built with this exact compiler (the same one CI tests). Bump on purpose.
   RUST_VERSION: 1.97.1
