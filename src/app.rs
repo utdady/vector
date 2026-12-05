@@ -523,9 +523,6 @@ impl App {
                 if i.key_pressed(Key::T) {
                     actions.push(Action::Timer);
                 }
-                if i.key_pressed(Key::Enter) {
-                    actions.push(Action::Enter);
-                }
                 for (key, screen) in [
                     (Key::Num1, Screen::Inbox),
                     (Key::Num2, Screen::Today),
@@ -538,6 +535,10 @@ impl App {
                 }
             }
         });
+        // Consumed so the overlay opened this frame doesn't also see Enter and close itself.
+        if !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+            actions.push(Action::Enter);
+        }
         // Consumed, so a focused text field doesn't also handle it (Ctrl+K deletes to end of line).
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
             actions.push(Action::Search);
@@ -679,13 +680,10 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space((ui.available_width() / 2.0 - 150.0).max(0.0));
                     if ui.button("Retry").clicked() {
-                        // Lock first: a startup that couldn't create the data folder never took
-                        // the single-instance lock, and opening the DB without it would let a
-                        // second copy write the same file.
-                        if !crate::single_instance::ensure() {
-                            self.warning = Some(
-                                "Another Vector is already running. Close it, then retry.".into(),
-                            );
+                        // Lock first. Contended means another copy is open. Unavailable (e.g. the
+                        // data folder still missing) does not set HELD, so a later Retry can try again.
+                        if crate::single_instance::ensure() == crate::single_instance::LockOutcome::Contended {
+                            self.warning = Some("Another Vector is already running. Close it, then retry.".into());
                         } else {
                             match Db::open_default() {
                                 Ok(db) => {
@@ -695,8 +693,7 @@ impl App {
                                     self.reload();
                                 }
                                 Err(e) => {
-                                    self.warning =
-                                        Some(format!("Vector could not open its database: {e}."));
+                                    self.warning = Some(format!("Vector could not open its database: {e}."));
                                 }
                             }
                         }
@@ -705,10 +702,8 @@ impl App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     if ui.button("Continue without saving").clicked() {
-                        if !crate::single_instance::ensure() {
-                            self.warning = Some(
-                                "Another Vector is already running. Close it, then continue.".into(),
-                            );
+                        if crate::single_instance::ensure() == crate::single_instance::LockOutcome::Contended {
+                            self.warning = Some("Another Vector is already running. Close it, then continue.".into());
                         } else {
                             self.blocked = false;
                             self.warning = self.warning.as_ref().map(|w| {

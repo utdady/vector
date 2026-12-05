@@ -35,8 +35,25 @@ jobs:
             exit 1
           fi
 
-  windows:
+  # Tag pushes don't run the CI workflow (that only watches main). Catch fmt/clippy/test
+  # failures here so a red commit cannot publish.
+  verify:
     needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  windows:
+    needs: verify
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -55,7 +72,7 @@ jobs:
           path: dist/*
 
   macos:
-    needs: version
+    needs: verify
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -78,7 +95,7 @@ jobs:
           path: dist/*
 
   linux:
-    needs: version
+    needs: verify
     # The oldest runner image on offer, so the binary needs an older glibc and runs on more distros.
     runs-on: ubuntu-22.04
     steps:

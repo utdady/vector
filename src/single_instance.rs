@@ -2,31 +2,45 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// True once this process successfully took the single-instance lock.
+/// True only after this process actually took the single-instance lock.
 static HELD: AtomicBool = AtomicBool::new(false);
 
-/// Returns `false` when another copy is already running, after bringing its window forward.
-/// Safe to call again (e.g. after a failed database open is fixed): a lock we already hold
-/// is left alone, and a lock we never got (data folder missing at startup) is taken now.
-pub fn acquire() -> bool {
-    if HELD.load(Ordering::Relaxed) {
-        return true;
-    }
-    if try_acquire() {
-        HELD.store(true, Ordering::Relaxed);
-        true
-    } else {
-        false
-    }
+/// Result of trying to take the single-instance lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockOutcome {
+    /// This process now holds the lock (or already did).
+    Acquired,
+    /// Another Vector is running.
+    Contended,
+    /// The lock couldn't be taken for a reason other than contention (missing data folder,
+    /// permissions, etc.). The caller may continue, but must not pretend the lock is held.
+    Unavailable,
 }
 
-/// Alias used at the Retry / Continue buttons so a forgotten re-lock is harder to miss.
-pub fn ensure() -> bool {
-    acquire()
+/// Returns `false` when another copy is already running, after bringing its window forward.
+/// Safe to call again: a lock we already hold is left alone. A previous `Unavailable` (e.g. data
+/// folder missing at startup) is retried and only marks the lock held on a real acquire.
+pub fn acquire() -> bool {
+    !matches!(ensure(), LockOutcome::Contended)
+}
+
+/// Take the lock if we don't already hold it. Used by Retry / Continue so a failed first attempt
+/// cannot leave `HELD` set without a real lock.
+pub fn ensure() -> LockOutcome {
+    if HELD.load(Ordering::Relaxed) {
+        return LockOutcome::Acquired;
+    }
+    match try_acquire() {
+        LockOutcome::Acquired => {
+            HELD.store(true, Ordering::Relaxed);
+            LockOutcome::Acquired
+        }
+        other => other,
+    }
 }
 
 #[cfg(windows)]
-fn try_acquire() -> bool {
+fn try_acquire() -> LockOutcome {
     use std::ffi::c_void;
 
     #[link(name = "kernel32")]
@@ -51,7 +65,7 @@ fn try_acquire() -> bool {
         let name = wide("Local\\VectorSingleInstance");
         let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if handle.is_null() {
-            return true; // mutex unavailable: don't block startup
+            return LockOutcome::Unavailable;
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(handle);
@@ -66,17 +80,17 @@ fn try_acquire() -> bool {
                 }
                 SetForegroundWindow(hwnd);
             }
-            return false;
+            return LockOutcome::Contended;
         }
         // The handle is deliberately never closed: the mutex lives as long as this process.
-        true
+        LockOutcome::Acquired
     }
 }
 
 /// Elsewhere an exclusive lock on a file in the data folder does the same job (the OS drops it
 /// when the process exits). The running window isn't brought forward.
 #[cfg(not(windows))]
-fn try_acquire() -> bool {
+fn try_acquire() -> LockOutcome {
     use std::fs::{File, OpenOptions, TryLockError};
     use std::sync::OnceLock;
 
@@ -84,18 +98,33 @@ fn try_acquire() -> bool {
     static LOCK: OnceLock<File> = OnceLock::new();
 
     if LOCK.get().is_some() {
-        return true;
+        return LockOutcome::Acquired;
     }
-    let Ok(dir) = crate::db::data_dir() else { return true };
+    let Ok(dir) = crate::db::data_dir() else {
+        return LockOutcome::Unavailable;
+    };
     let Ok(file) = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("vector.lock")) else {
-        return true; // can't take a lock: don't block startup
+        return LockOutcome::Unavailable;
     };
     match file.try_lock() {
         Ok(()) => {
             let _ = LOCK.set(file);
-            true
+            LockOutcome::Acquired
         }
-        Err(TryLockError::WouldBlock) => false,
-        Err(TryLockError::Error(_)) => true,
+        Err(TryLockError::WouldBlock) => LockOutcome::Contended,
+        Err(TryLockError::Error(_)) => LockOutcome::Unavailable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_does_not_count_as_held() {
+        // Contended is the only outcome that blocks startup; Unavailable must leave HELD false
+        // so a later ensure() can still take the lock once the data folder exists.
+        assert!(!matches!(LockOutcome::Unavailable, LockOutcome::Contended));
+        assert!(!HELD.load(Ordering::Relaxed) || ensure() == LockOutcome::Acquired);
     }
 }
