@@ -610,9 +610,12 @@ impl App {
                         }
                     });
                 });
-                // Centred search pill that opens the same overlay as Ctrl K.
-                let pill = egui::Rect::from_center_size(bar.center(), vec2(320.0, 24.0));
-                search = search_pill(ui, pill).clicked();
+                // Centred search pill that opens the same overlay as Ctrl K. Hidden while the
+                // database-failure screen is up: there is nothing to search.
+                if !self.blocked {
+                    let pill = egui::Rect::from_center_size(bar.center(), vec2(320.0, 24.0));
+                    search = search_pill(ui, pill).clicked();
+                }
             });
         if search {
             self.overlay = Overlay::Search(ui::overlay::SearchState::new());
@@ -676,15 +679,25 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space((ui.available_width() / 2.0 - 150.0).max(0.0));
                     if ui.button("Retry").clicked() {
-                        match Db::open_default() {
-                            Ok(db) => {
-                                self.db = db;
-                                self.warning = None;
-                                self.blocked = false;
-                                self.reload();
-                            }
-                            Err(e) => {
-                                self.warning = Some(format!("Vector could not open its database: {e}."));
+                        // Lock first: a startup that couldn't create the data folder never took
+                        // the single-instance lock, and opening the DB without it would let a
+                        // second copy write the same file.
+                        if !crate::single_instance::ensure() {
+                            self.warning = Some(
+                                "Another Vector is already running. Close it, then retry.".into(),
+                            );
+                        } else {
+                            match Db::open_default() {
+                                Ok(db) => {
+                                    self.db = db;
+                                    self.warning = None;
+                                    self.blocked = false;
+                                    self.reload();
+                                }
+                                Err(e) => {
+                                    self.warning =
+                                        Some(format!("Vector could not open its database: {e}."));
+                                }
                             }
                         }
                     }
@@ -692,10 +705,16 @@ impl App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     if ui.button("Continue without saving").clicked() {
-                        self.blocked = false;
-                        self.warning = self.warning.as_ref().map(|w| {
-                            format!("{w} Everything you enter in this session will be lost when you close the app.")
-                        });
+                        if !crate::single_instance::ensure() {
+                            self.warning = Some(
+                                "Another Vector is already running. Close it, then continue.".into(),
+                            );
+                        } else {
+                            self.blocked = false;
+                            self.warning = self.warning.as_ref().map(|w| {
+                                format!("{w} Everything you enter in this session will be lost when you close the app.")
+                            });
+                        }
                     }
                 });
             });

@@ -382,6 +382,7 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                     && ui.small_button("×").on_hover_text("Unlink from goal").clicked()
                 {
                     st.unlinked = true;
+                    st.focus = true; // the × stole focus; put it back so Enter still saves
                 }
             }
         });
@@ -418,7 +419,8 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         if ctrl_g && !editing {
             run = Some(2);
         }
-        if input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        // Enter saves even when no field has focus (e.g. after clicking the goal ×).
+        if ui.input(|i| i.key_pressed(Key::Enter)) {
             run = Some(st.action);
         }
         footer_hints(ui, &[("Tab", "Next action"), ("Esc", "Close")]);
