@@ -419,10 +419,11 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         if ctrl_g && !editing {
             run = Some(2);
         }
-        // Enter while the field has focus (lost_focus + key). The goal × restores focus, so
-        // Enter still saves after an unlink. A bare key_pressed(Enter) would also fire in the
-        // same frame handle_keys opens this dialog, and close it immediately.
-        if input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        // Consumed so egui doesn't activate its own focused action row (Tab moves that focus
+        // one behind st.action). handle_keys already ate the Enter that opened this dialog, so
+        // any Enter that reaches here is a real in-dialog press. The goal × restores focus, so
+        // Enter after an unlink still runs st.action (save).
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
             run = Some(st.action);
         }
         footer_hints(ui, &[("Tab", "Next action"), ("Esc", "Close")]);
