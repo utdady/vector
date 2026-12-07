@@ -942,6 +942,14 @@ mod tests {
         // Deleting the task keeps its recorded time.
         db.delete_task(t).unwrap();
         assert_eq!(db.focus_seconds(date("2026-12-03")).unwrap(), 35 * 60);
+
+        // A running timer survives delete (task_id SET NULL) so the UI can prompt to save it.
+        let t2 = db.add_task(&NewTask { title: "Live".into(), ..Default::default() }).unwrap();
+        db.start_timer(Some(t2), "Live", "2026-12-05T09:00:00").unwrap();
+        db.delete_task(t2).unwrap();
+        let orphan = db.active_timer().unwrap().unwrap();
+        assert_eq!((orphan.task_id, orphan.title.as_str()), (None, "Live"));
+        db.discard_timer(orphan.id).unwrap();
     }
 
     #[test]

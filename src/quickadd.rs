@@ -87,6 +87,8 @@ pub fn parse_date(s: &str, today: NaiveDate) -> Option<NaiveDate> {
     match s.as_str() {
         "today" => return Some(today),
         "tomorrow" => return Some(today + Duration::days(1)),
+        // Same meaning as the Schedule dialog's "Next week" chip: the coming Monday.
+        "nextweek" | "next-week" | "next week" => return parse_date("monday", today),
         _ => {}
     }
     if let Ok(d) = s.parse::<NaiveDate>() {
@@ -112,6 +114,25 @@ pub fn parse_date(s: &str, today: NaiveDate) -> Option<NaiveDate> {
     // Next such day, never today.
     let ahead = (wd.num_days_from_monday() + 7 - today.weekday().num_days_from_monday() - 1) % 7 + 1;
     Some(today + Duration::days(ahead as i64))
+}
+
+/// Replaces any `@date` tokens in `text` with `@token`, or strips them when `token` is `None`.
+/// Priority and tag tokens are left alone.
+pub fn set_due_token(text: &mut String, today: NaiveDate, token: Option<&str>) {
+    let parsed = parse(text, today);
+    let mut ranges: Vec<_> = parsed.tokens.iter().filter(|t| t.kind == Kind::Date).map(|t| t.range.clone()).collect();
+    ranges.sort_by_key(|r| std::cmp::Reverse(r.start));
+    for r in ranges {
+        text.replace_range(r, "");
+    }
+    *text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(tok) = token {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push('@');
+        text.push_str(tok);
+    }
 }
 
 /// Picks the goal a task belongs to: the first tag that equals a goal's category or starts a goal title.
@@ -164,7 +185,23 @@ mod tests {
         assert_eq!(parse_date("fri", t), Some(d("2026-12-04")));
         assert_eq!(parse_date("Wednesday", t), Some(d("2026-12-09"))); // never today
         assert_eq!(parse_date("monday", t), Some(d("2026-12-07")));
+        assert_eq!(parse_date("nextweek", t), Some(d("2026-12-07")));
+        assert_eq!(parse_date("next week", t), Some(d("2026-12-07")));
         assert_eq!(parse_date("nope", t), None);
+    }
+
+    #[test]
+    fn set_due_token_replaces_only_the_date() {
+        let t = d(TODAY);
+        let mut text = "Write report !high #Career @tomorrow".to_string();
+        set_due_token(&mut text, t, Some("nextweek"));
+        let p = parse(&text, t);
+        assert_eq!(p.title, "Write report");
+        assert_eq!(p.priority, Some("high"));
+        assert_eq!(p.tags, ["career"]);
+        assert_eq!(p.due, Some(d("2026-12-07")));
+        set_due_token(&mut text, t, None);
+        assert_eq!(parse(&text, t).due, None);
     }
 
     #[test]

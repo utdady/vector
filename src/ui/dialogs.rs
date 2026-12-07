@@ -68,7 +68,7 @@ pub fn schedule(app: &mut App, ctx: &egui::Context, mut st: ScheduleState) -> Op
                 save = Some(quickadd::parse_date("tomorrow", today));
             }
             if ui.button("Next week").clicked() {
-                save = Some(quickadd::parse_date("monday", today));
+                save = Some(quickadd::parse_date("nextweek", today));
             }
             if ui.button("No date").clicked() {
                 save = Some(None);
@@ -188,7 +188,10 @@ pub fn new_goal(app: &mut App, ctx: &egui::Context, mut st: NewGoalState) -> Opt
         if enter && ui.input(|i| i.key_pressed(Key::Enter)) {
             match validate_goal(&st.title, &st.area, &st.days, &titles) {
                 Ok(v) => create = Some(v),
-                Err(m) => st.msg = Some(m),
+                Err(m) => {
+                    st.msg = Some(m);
+                    st.focus = true; // same as quick-add: keep typing without a click
+                }
             }
         }
     });

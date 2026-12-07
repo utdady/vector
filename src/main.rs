@@ -53,6 +53,13 @@ fn main() -> eframe::Result {
             let (db, warning) = open_db();
             let mut app = app::App::new(db, warning);
             app.pinned = cc.storage.is_some_and(|s| s.get_string(app::PINNED_KEY).as_deref() == Some("true"));
+            // Focus mode is restored after the window exists so AlwaysOnTop and size apply.
+            let want_focus = cc.storage.is_some_and(|s| s.get_string(app::FOCUS_KEY).as_deref() == Some("true"));
+            if want_focus {
+                app.focus_mode = true;
+                cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(380.0, 560.0)));
+                cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            }
             Ok(Box::new(app))
         }),
     )

@@ -296,7 +296,7 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
     let rows = if editing { 1 } else { 3 };
 
     modal("quick_add").show(ctx, |ui| {
-        ui.set_min_width(584.0);
+        ui.set_min_width(if app.focus_mode { 340.0 } else { 584.0 });
 
         // Consumed before the text field sees them: Tab/arrows move through the action list.
         let (tab, down, up, ctrl_l, ctrl_g) = ui.input_mut(|i| {
@@ -353,10 +353,34 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         ui.add_space(4.0);
         ui.separator();
 
-        let parsed = quickadd::parse(&st.text, today);
         let current = if st.unlinked { None } else { st.edit.and_then(|e| e.1) };
-        let goal = task_goal(&parsed.tags, current, &st.original_tags, &goals);
         ui.add_space(4.0);
+        // Date chips mirror the Schedule dialog so N can set due without memorising @tokens.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let has_due = quickadd::parse(&st.text, today).due.is_some();
+            let mut due_chip: Option<Option<&str>> = None;
+            if ui.button("Today").clicked() {
+                due_chip = Some(Some("today"));
+            }
+            if ui.button("Tomorrow").clicked() {
+                due_chip = Some(Some("tomorrow"));
+            }
+            if ui.button("Next week").clicked() {
+                due_chip = Some(Some("nextweek"));
+            }
+            if has_due && ui.button("No date").clicked() {
+                due_chip = Some(None);
+            }
+            if let Some(token) = due_chip {
+                quickadd::set_due_token(&mut st.text, today, token);
+                st.msg = None;
+                st.focus = true;
+            }
+        });
+        ui.add_space(4.0);
+        let parsed = quickadd::parse(&st.text, today);
+        let goal = task_goal(&parsed.tags, current, &st.original_tags, &goals);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let goal_title = goal.and_then(|id| goals.iter().find(|g| g.0 == id)).map(|g| g.1);

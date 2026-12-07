@@ -86,7 +86,15 @@ pub fn apply(app: &mut App, acts: Vec<Act>) {
                 let now = now_iso();
                 app.run(|db| db.set_task_done(id, done_now.then_some(now.as_str())));
             }
-            Act::Delete(id) => app.run(|db| db.delete_task(id)),
+            Act::Delete(id) => {
+                // Deleting the timed task leaves the session running (task_id SET NULL). Prompt
+                // to save or discard so focus time isn't left ticking with no task.
+                let timing = app.cache.timer.as_ref().is_some_and(|t| t.task_id == Some(id));
+                app.run(|db| db.delete_task(id));
+                if timing {
+                    app.open_stop_timer();
+                }
+            }
             Act::Schedule(id) => {
                 if let Some(t) = app.cache.tasks.iter().find(|t| t.id == id) {
                     app.overlay = Overlay::Schedule(ScheduleState::new(t));

@@ -2,7 +2,7 @@
 name = "vector"
 version = "0.1.5"
 edition = "2021"
-rust-version = "1.92" # rfd 0.18 needs 1.92; CI builds on exactly this version
+rust-version = "1.92" # rfd 0.18 needs 1.92; the MSRV job builds on exactly this version
 
 [dependencies]
 # eframe and egui must stay on the identical version (default features = glow backend).

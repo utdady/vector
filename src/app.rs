@@ -271,11 +271,20 @@ pub struct App {
     blocked: bool,
     /// Pinned windows sink behind other windows whenever they lose focus.
     pub pinned: bool,
+    /// Compact "My Day" view: today's tasks only, always on top. Separate from pin-to-background.
+    pub focus_mode: bool,
+    /// Inner size before entering focus mode, restored on exit.
+    full_inner: Option<egui::Vec2>,
     was_focused: bool,
 }
 
 /// Storage key for `App::pinned`.
 pub const PINNED_KEY: &str = "pinned";
+
+/// Storage key for `App::focus_mode`.
+pub const FOCUS_KEY: &str = "focus_mode";
+
+const FOCUS_SIZE: [f32; 2] = [380.0, 560.0];
 
 /// Windows draws its own caption buttons and resize edges on a borderless window. macOS and
 /// Linux keep the native frame (winit can't start an edge-resize drag everywhere), so the
@@ -292,6 +301,7 @@ enum Action {
     Schedule,
     Search,
     Timer,
+    Focus,
 }
 
 impl App {
@@ -313,10 +323,37 @@ impl App {
             blocked: startup_warning.is_some(),
             warning: startup_warning,
             pinned: false,
+            focus_mode: false,
+            full_inner: None,
             was_focused: true,
         };
         app.reload();
         app
+    }
+
+    /// Compact My Day: narrow always-on-top window with today's list. Pin and focus are exclusive.
+    pub fn set_focus_mode(&mut self, ctx: &egui::Context, on: bool) {
+        if on == self.focus_mode {
+            return;
+        }
+        if on {
+            let size = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
+            self.full_inner = size;
+            if self.pinned {
+                self.pinned = false;
+            }
+            self.focus_mode = true;
+            self.goto(Screen::Today);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(FOCUS_SIZE[0], FOCUS_SIZE[1])));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        } else {
+            self.focus_mode = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            if let Some(size) = self.full_inner.take() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            }
+        }
     }
 
     /// Saves today's typed-but-unsaved text and effort before the cache replaces the draft.
@@ -523,6 +560,9 @@ impl App {
                 if i.key_pressed(Key::T) {
                     actions.push(Action::Timer);
                 }
+                if i.key_pressed(Key::F) {
+                    actions.push(Action::Focus);
+                }
                 for (key, screen) in [
                     (Key::Num1, Screen::Inbox),
                     (Key::Num2, Screen::Today),
@@ -547,13 +587,19 @@ impl App {
             match a {
                 Action::Move(d) => self.move_selection(d),
                 Action::Toggle => self.toggle_selected(),
-                Action::Goto(s) => self.goto(s),
+                Action::Goto(s) => {
+                    if self.focus_mode && s != Screen::Today {
+                        self.set_focus_mode(ctx, false);
+                    }
+                    self.goto(s);
+                }
                 Action::LogMetric => self.overlay = Overlay::LogMetric(ui::overlay::LogMetricState::new()),
                 Action::New => self.new_item(),
                 Action::Enter => self.enter_selected(),
                 Action::Schedule => self.schedule_selected(),
                 Action::Search => self.overlay = Overlay::Search(ui::overlay::SearchState::new()),
                 Action::Timer => self.toggle_timer(),
+                Action::Focus => self.set_focus_mode(ctx, !self.focus_mode),
             }
         }
     }
@@ -563,6 +609,7 @@ impl App {
     fn titlebar(&mut self, ctx: &egui::Context) {
         let mut search = false;
         let mut toggle_pin = false;
+        let mut toggle_focus = false;
         let mut stop_timer = false;
         egui::TopBottomPanel::top("titlebar")
             .exact_height(36.0)
@@ -580,7 +627,8 @@ impl App {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     theme::logo(ui, 20.0);
-                    ui.label(RichText::new("Vector").size(13.0).color(theme::TEXT_2));
+                    let title = if self.focus_mode { "My Day" } else { "Vector" };
+                    ui.label(RichText::new(title).size(13.0).color(theme::TEXT_2));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         if CUSTOM_CHROME {
@@ -601,6 +649,11 @@ impl App {
                                 toggle_pin = true;
                             }
                         }
+                        let focus_tip =
+                            if self.focus_mode { "Back to full view (F)" } else { "My Day compact view (F)" };
+                        if caption_button(ui, Caption::Focus(self.focus_mode)).on_hover_text(focus_tip).clicked() {
+                            toggle_focus = true;
+                        }
                         if let Some(t) = &self.cache.timer {
                             let secs = timer::elapsed_secs(t.started, Local::now().naive_local());
                             ui.add_space(8.0);
@@ -611,9 +664,8 @@ impl App {
                         }
                     });
                 });
-                // Centred search pill that opens the same overlay as Ctrl K. Hidden while the
-                // database-failure screen is up: there is nothing to search.
-                if !self.blocked {
+                // Centred search pill. Hidden while blocked or in compact My Day.
+                if !self.blocked && !self.focus_mode {
                     let pill = egui::Rect::from_center_size(bar.center(), vec2(320.0, 24.0));
                     search = search_pill(ui, pill).clicked();
                 }
@@ -621,7 +673,13 @@ impl App {
         if search {
             self.overlay = Overlay::Search(ui::overlay::SearchState::new());
         }
+        if toggle_focus {
+            self.set_focus_mode(ctx, !self.focus_mode);
+        }
         if toggle_pin {
+            if self.focus_mode {
+                self.set_focus_mode(ctx, false);
+            }
             self.pinned = !self.pinned;
             if !self.pinned {
                 ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
@@ -634,10 +692,10 @@ impl App {
 
     /// A pinned window drops behind other windows once it loses focus. Clicking it raises it
     /// again, so this repeats on every focus loss. winit ignores a level that is already set,
-    /// hence the trip through `Normal`.
+    /// hence the trip through `Normal`. Focus mode uses AlwaysOnTop instead and skips this.
     fn sync_window_level(&mut self, ctx: &egui::Context) {
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        if self.pinned && self.was_focused && !focused {
+        if self.pinned && !self.focus_mode && self.was_focused && !focused {
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnBottom));
         }
@@ -718,18 +776,22 @@ impl App {
 
     fn footer(&mut self, ctx: &egui::Context) {
         // Hints follow the screen so every key shown does something here.
-        let hints: &[(&str, &str)] = match self.screen {
-            Screen::Goals => &[("J K", "Move"), ("Enter", "Open"), ("N", "New goal"), ("L", "Log metric")],
-            Screen::Data => &[("1-4", "Switch screen"), (theme::CTRL_K, "Search")],
-            Screen::Inbox | Screen::Today => &[
-                ("N", "New"),
-                ("Space", "Toggle"),
-                ("J K", "Move"),
-                ("Enter", "Edit"),
-                ("S", "Schedule"),
-                ("T", "Timer"),
-                ("L", "Log metric"),
-            ],
+        let hints: &[(&str, &str)] = if self.focus_mode {
+            &[("N", "New"), ("Space", "Toggle"), ("J K", "Move"), ("Enter", "Edit"), ("F", "Full view")]
+        } else {
+            match self.screen {
+                Screen::Goals => &[("J K", "Move"), ("Enter", "Open"), ("N", "New goal"), ("L", "Log metric")],
+                Screen::Data => &[("1-4", "Switch screen"), (theme::CTRL_K, "Search")],
+                Screen::Inbox | Screen::Today => &[
+                    ("N", "New"),
+                    ("Space", "Toggle"),
+                    ("J K", "Move"),
+                    ("Enter", "Edit"),
+                    ("S", "Schedule"),
+                    ("T", "Timer"),
+                    ("L", "Log metric"),
+                ],
+            }
         };
         egui::TopBottomPanel::bottom("footer")
             .exact_height(38.0)
@@ -866,18 +928,27 @@ impl eframe::App for App {
         }
         self.warning_banner(ctx);
         self.footer(ctx);
-        self.sidebar(ctx);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::CANVAS)).show(ctx, |ui| match self.screen {
-            Screen::Inbox => ui::inbox::show(self, ui),
-            Screen::Today => ui::today::show(self, ui),
-            Screen::Goals => ui::goals::show(self, ui),
-            Screen::Data => ui::data::show(self, ui),
+        if !self.focus_mode {
+            self.sidebar(ctx);
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::CANVAS)).show(ctx, |ui| {
+            if self.focus_mode {
+                ui::today::show(self, ui);
+            } else {
+                match self.screen {
+                    Screen::Inbox => ui::inbox::show(self, ui),
+                    Screen::Today => ui::today::show(self, ui),
+                    Screen::Goals => ui::goals::show(self, ui),
+                    Screen::Data => ui::data::show(self, ui),
+                }
+            }
         });
         ui::overlay::show(self, ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(PINNED_KEY, self.pinned.to_string());
+        storage.set_string(FOCUS_KEY, self.focus_mode.to_string());
     }
 
     /// The window rect is restored by eframe; egui's own memory (scroll, open sections) is not.
@@ -941,6 +1012,8 @@ enum Caption {
     Close,
     /// Pin to background; the flag is whether the window is currently pinned.
     Pin(bool),
+    /// Compact My Day; the flag is whether focus mode is on.
+    Focus(bool),
 }
 
 fn caption_button(ui: &mut Ui, kind: Caption) -> egui::Response {
@@ -950,12 +1023,27 @@ fn caption_button(ui: &mut Ui, kind: Caption) -> egui::Response {
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::ZERO, fill.gamma_multiply(h));
     let mut col = theme::TEXT_2.lerp_to_gamma(theme::TEXT, h);
-    if kind == Caption::Pin(true) {
+    if matches!(kind, Caption::Pin(true) | Caption::Focus(true)) {
         col = theme::ACCENT_TEXT;
     }
     let stroke = Stroke::new(1.25_f32, col);
     let c = rect.center();
     match kind {
+        Caption::Focus(_) => {
+            // Outer frame with a smaller inset pane — "compact window".
+            p.rect_stroke(
+                egui::Rect::from_center_size(c, vec2(12.0, 10.0)),
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            p.rect_stroke(
+                egui::Rect::from_min_max(c + vec2(-2.0, -1.0), c + vec2(5.0, 4.0)),
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
         Caption::Pin(active) => {
             // A thumbtack: cap, body, flange and needle (body filled while pinned).
             let body = egui::Rect::from_min_max(c + vec2(-2.5, -6.0), c + vec2(2.5, -1.0));
