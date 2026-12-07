@@ -22,22 +22,34 @@ pub enum Act {
     StopTimer,
 }
 
-pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], selected: Option<usize>, scroll: bool, acts: &mut Vec<Act>) {
+/// Shared options for Today / Inbox task lists.
+pub struct RowsOpts {
+    pub selected: Option<usize>,
+    pub scroll: bool,
+    pub focus_mode: bool,
+    /// While a modal is open, skip the accent ring and hover actions so they don't poke through.
+    pub overlay_open: bool,
+}
+
+pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &mut Vec<Act>) {
     ui.spacing_mut().item_spacing.y = 2.0;
     for (i, t) in tasks.iter().enumerate() {
         let id = ui.id().with(("task", t.id));
         let hov_id = id.with("hover");
         // Hover state from the previous frame decides whether row actions are shown.
         let hovered_before = ui.data(|d| d.get_temp::<bool>(hov_id)).unwrap_or(false);
-        let is_sel = selected == Some(i);
+        let is_sel = opts.selected == Some(i) && !opts.overlay_open;
+        let show_actions = !opts.overlay_open && (hovered_before || is_sel);
         let was_done = t.done_at.is_some();
         let mut done = was_done;
         let timing = cache.timer.as_ref().is_some_and(|a| a.task_id == Some(t.id));
         let area =
             t.goal_id.and_then(|gid| cache.goals.iter().find(|g| g.goal.id == gid)).map(|g| g.goal.category.as_str());
+        // Full view always reserves the slot; My Day only while actions are visible.
+        let reserve_actions = show_actions || !opts.focus_mode;
 
         let resp = theme::task_row(ui, id, &t.title, &mut done, is_sel, |ui| {
-            // Right to left: area at the edge, then priority / due, then a fixed actions slot.
+            // Right to left: area at the edge, then priority / due, then the actions slot.
             if let Some(a) = area {
                 theme::pill(ui, a, theme::TEXT_2);
             }
@@ -53,33 +65,35 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], selected: Option<usize>
                 let (text, color) = due_label(due, cache.today);
                 ui.label(RichText::new(text).size(12.0).color(color));
             }
-            ui.allocate_ui_with_layout(vec2(ACTIONS_SLOT, 28.0), Layout::right_to_left(Align::Center), |ui| {
-                if !(hovered_before || is_sel) {
-                    return;
-                }
-                if small_button(ui, "Delete", theme::DANGER) {
-                    acts.push(Act::Delete(t.id));
-                }
-                if small_button(ui, "Schedule", theme::TEXT_2) {
-                    acts.push(Act::Schedule(t.id));
-                }
-                // One timer at a time: other rows offer nothing while one is running.
-                if timing {
-                    if small_button(ui, "Stop timer", theme::TEAL) {
-                        acts.push(Act::StopTimer);
+            if reserve_actions {
+                ui.allocate_ui_with_layout(vec2(ACTIONS_SLOT, 28.0), Layout::right_to_left(Align::Center), |ui| {
+                    if !show_actions {
+                        return;
                     }
-                } else if cache.timer.is_none() && !was_done && small_button(ui, "Timer", theme::TEXT_2) {
-                    acts.push(Act::StartTimer(t.id));
-                }
-            });
+                    if small_button(ui, "Delete", theme::DANGER) {
+                        acts.push(Act::Delete(t.id));
+                    }
+                    if small_button(ui, "Schedule", theme::TEXT_2) {
+                        acts.push(Act::Schedule(t.id));
+                    }
+                    // One timer at a time: other rows offer nothing while one is running.
+                    if timing {
+                        if small_button(ui, "Stop timer", theme::TEAL) {
+                            acts.push(Act::StopTimer);
+                        }
+                    } else if cache.timer.is_none() && !was_done && small_button(ui, "Timer", theme::TEXT_2) {
+                        acts.push(Act::StartTimer(t.id));
+                    }
+                });
+            }
         });
         ui.data_mut(|d| d.insert_temp(hov_id, resp.contains_pointer()));
-        if is_sel && scroll {
+        if is_sel && opts.scroll {
             resp.scroll_to_me(None);
         }
         if done != was_done {
             acts.push(Act::Toggle(t.id, done));
-        } else if resp.clicked() {
+        } else if resp.clicked() && !opts.overlay_open {
             acts.push(Act::Select(i));
         }
     }

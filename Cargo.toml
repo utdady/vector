@@ -1,6 +1,6 @@
 [package]
 name = "vector"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 rust-version = "1.92" # rfd 0.18 needs 1.92; the MSRV job builds on exactly this version
 

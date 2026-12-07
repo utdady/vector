@@ -167,8 +167,8 @@ pub fn keycap(ui: &mut Ui, text: &str) {
     p.galley(text_pos, galley, TEXT_2);
 }
 
-/// 44px interactive row: hover/selected background, checkbox, title, right-aligned slot
-/// (reveal actions there only when `resp.contains_pointer()` was true last frame).
+/// 44px interactive row: hover/selected background, checkbox, truncated title, right-aligned slot.
+/// Meta is laid out first (RTL) so the title truncates into whatever width is left.
 pub fn task_row(
     ui: &mut Ui,
     id: egui::Id,
@@ -193,12 +193,15 @@ pub fn task_row(
             .layout(Layout::left_to_right(Align::Center)),
     );
     check_box(&mut row, done);
-    let mut t = RichText::new(title).color(if *done { MUTED } else { TEXT });
-    if *done {
-        t = t.strikethrough();
-    }
-    row.label(t);
-    row.with_layout(Layout::right_to_left(Align::Center), right);
+    // Right cluster first, then a truncating title in the leftover space.
+    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        right(ui);
+        let mut t = RichText::new(title).color(if *done { MUTED } else { TEXT });
+        if *done {
+            t = t.strikethrough();
+        }
+        ui.add(egui::Label::new(t).truncate()).on_hover_text(title);
+    });
     resp
 }
 

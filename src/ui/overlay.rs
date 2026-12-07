@@ -378,44 +378,52 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                 st.focus = true;
             }
         });
-        ui.add_space(4.0);
         let parsed = quickadd::parse(&st.text, today);
         let goal = task_goal(&parsed.tags, current, &st.original_tags, &goals);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            let goal_title = goal.and_then(|id| goals.iter().find(|g| g.0 == id)).map(|g| g.1);
-            // New-task syntax lives in the placeholder; edit gets a short save hint instead.
-            if editing
-                && parsed.priority.is_none()
-                && parsed.due.is_none()
-                && parsed.tags.is_empty()
-                && goal_title.is_none()
-            {
-                ui.label(RichText::new("Edit title, or add !high / #goal / @date").size(12.0).color(theme::MUTED));
-            }
-            if let Some(p) = parsed.priority {
-                labelled_chip(ui, "Priority", p, theme::AMBER);
-            }
-            for t in &parsed.tags {
-                labelled_chip(ui, "Tag", t, theme::ACCENT_TEXT);
-            }
-            if let Some(d) = parsed.due {
-                labelled_chip(ui, "Due", &due_words(d, today), theme::TEAL);
-            }
-            if let Some(title) = goal_title {
-                labelled_chip(ui, "Goal", title, theme::TEXT_2);
-                // A goal set by a #tag goes away with the tag; this drops a stored link (e.g. from an import).
-                if editing
-                    && quickadd::resolve_goal(&parsed.tags, &goals).is_none()
-                    && ui.small_button("×").on_hover_text("Unlink from goal").clicked()
-                {
-                    st.unlinked = true;
-                    st.focus = true; // the × stole focus; put it back so Enter still saves
+        let goal_title = goal.and_then(|id| goals.iter().find(|g| g.0 == id)).map(|g| g.1);
+        let edit_hint = editing
+            && parsed.priority.is_none()
+            && parsed.due.is_none()
+            && parsed.tags.is_empty()
+            && goal_title.is_none();
+        let show_meta = edit_hint
+            || parsed.priority.is_some()
+            || parsed.due.is_some()
+            || !parsed.tags.is_empty()
+            || goal_title.is_some()
+            || editing; // edit always shows a Goal / No goal chip
+        if show_meta {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                // New-task syntax lives in the placeholder; edit gets a short save hint instead.
+                if edit_hint {
+                    ui.label(RichText::new("Edit title, or add !high / #goal / @date").size(12.0).color(theme::MUTED));
                 }
-            } else if editing {
-                labelled_chip(ui, "Goal", "No goal", theme::MUTED);
-            }
-        });
+                if let Some(p) = parsed.priority {
+                    labelled_chip(ui, "Priority", p, theme::AMBER);
+                }
+                for t in &parsed.tags {
+                    labelled_chip(ui, "Tag", t, theme::ACCENT_TEXT);
+                }
+                if let Some(d) = parsed.due {
+                    labelled_chip(ui, "Due", &due_words(d, today), theme::TEAL);
+                }
+                if let Some(title) = goal_title {
+                    labelled_chip(ui, "Goal", title, theme::TEXT_2);
+                    // A goal set by a #tag goes away with the tag; this drops a stored link (e.g. from an import).
+                    if editing
+                        && quickadd::resolve_goal(&parsed.tags, &goals).is_none()
+                        && ui.small_button("×").on_hover_text("Unlink from goal").clicked()
+                    {
+                        st.unlinked = true;
+                        st.focus = true; // the × stole focus; put it back so Enter still saves
+                    }
+                } else if editing {
+                    labelled_chip(ui, "Goal", "No goal", theme::MUTED);
+                }
+            });
+        }
         if let Some(msg) = &st.msg {
             ui.label(RichText::new(msg).size(12.0).color(theme::DANGER));
         }

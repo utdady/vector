@@ -9,6 +9,7 @@ use crate::ui::tasklist;
 pub fn show(app: &mut App, ui: &mut Ui) {
     let mut acts = Vec::new();
     {
+        let overlay_open = !matches!(app.overlay, crate::ui::overlay::Overlay::None);
         let cache = &app.cache;
         let (selected, scroll) = (app.selected, app.scroll_to_selected);
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -36,7 +37,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 if tasks.is_empty() {
                     ui.label(RichText::new("Inbox zero. Press N to capture something.").color(theme::TEXT_2));
                 } else {
-                    tasklist::rows(ui, cache, &tasks, selected, scroll, &mut acts);
+                    tasklist::rows(
+                        ui,
+                        cache,
+                        &tasks,
+                        tasklist::RowsOpts { selected, scroll, focus_mode: false, overlay_open },
+                        &mut acts,
+                    );
                 }
                 ui.add_space(48.0); // clear the 38px footer
             });

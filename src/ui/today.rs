@@ -25,6 +25,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let mut acts: Vec<Act> = Vec::new();
     {
         let focus = app.focus_mode;
+        let overlay_open = !matches!(app.overlay, crate::ui::overlay::Overlay::None);
         let margin_x = if focus { 20 } else { 56 };
         let cache = &app.cache;
         let draft = &mut app.draft;
@@ -44,12 +45,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.add_space(SCROLL_END_PAD);
                     return;
                 }
+                let opts = |sel| tasklist::RowsOpts { selected: sel, scroll, focus_mode: focus, overlay_open };
                 section(ui, "TASKS", "");
                 if tasks.is_empty() {
                     ui.label(RichText::new("No tasks for today.").color(theme::TEXT_2));
                 } else {
                     let mut task_acts = Vec::new();
-                    tasklist::rows(ui, cache, &tasks, selected, scroll, &mut task_acts);
+                    tasklist::rows(ui, cache, &tasks, opts(selected), &mut task_acts);
                     acts.extend(task_acts.into_iter().map(Act::Task));
                 }
                 if !upcoming.is_empty() {
@@ -58,7 +60,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     section(ui, "UPCOMING", &upcoming.len().to_string());
                     let mut up_acts = Vec::new();
                     let sel = selected.and_then(|s| s.checked_sub(offset));
-                    tasklist::rows(ui, cache, &upcoming, sel, scroll, &mut up_acts);
+                    tasklist::rows(ui, cache, &upcoming, opts(sel), &mut up_acts);
                     acts.extend(up_acts.into_iter().map(|a| match a {
                         tasklist::Act::Select(i) => Act::Task(tasklist::Act::Select(i + offset)),
                         a => Act::Task(a),
