@@ -9,10 +9,9 @@ Pre-releases are on the [Releases](../../releases) page:
 | Platform | File | Notes |
 |---|---|---|
 | Windows | `vector-windows-x86_64.exe` | Single file, no installer. |
-| macOS | `vector-macos-universal.zip` | `Vector.app` for Apple Silicon and Intel. Not notarized: right-click the app and choose Open the first time, or run `xattr -dr com.apple.quarantine Vector.app`. |
 | Linux | `vector-linux-x86_64.tar.gz` | Binary, `vector.desktop` and icon. Needs OpenGL, X11 or Wayland, `libxkbcommon-x11` (package `libxkbcommon-x11-0` on Debian/Ubuntu), plus `xdg-desktop-portal` for the import/export file dialogs. |
 
-The macOS and Linux builds are built, unit-tested and launched on CI runners (macOS, and Linux under Xvfb) but have had little testing on real machines. On those systems the window keeps its native frame, and the pin-to-background button is Windows-only for now. Each release also includes a `SHA256SUMS` file for checking a download.
+Release downloads are Windows and Linux for now. CI still compiles on macOS; a macOS app zip is not published until that build has more real-machine testing. On macOS and Linux the window keeps its native frame, and the pin-to-background button is Windows-only. Each release also includes a `SHA256SUMS` file for checking a download.
 
 ## Run and test
 
@@ -34,7 +33,11 @@ On Windows the result is a single file, `target\release\vector.exe` (no console 
 - On Linux, install `libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev` first.
 - The Windows SDK (`rc.exe`) embeds the icon in the exe. Without it the build still succeeds and prints a warning.
 - Every push to `main` is checked on all three platforms by CI.
-- Pushing a tag such as `v0.1.0` runs the Release workflow, which builds all three downloads and publishes a pre-release. "Run workflow" on the Actions page builds them without publishing.
+- Pushing a tag such as `v0.1.0` runs the Release workflow, which builds the Windows and Linux downloads and publishes a pre-release. "Run workflow" on the Actions page builds them without publishing.
+
+## Licenses
+
+Application code is yours to license as you like when you publish the repo. The UI embeds **Inter** and **JetBrains Mono** under the SIL Open Font License 1.1; see `assets/fonts/`.
 
 ## Data
 

@@ -6,7 +6,7 @@
 //!   let options = eframe::NativeOptions {
 //!       viewport: egui::ViewportBuilder::default()
 //!           .with_inner_size([1180.0, 700.0])
-//!           .with_min_inner_size([900.0, 560.0])
+//!           .with_min_inner_size(app::FULL_MIN)
 //!           .with_decorations(false), // custom 36px titlebar (see drag_region)
 //!       ..Default::default()
 //!   };
@@ -142,15 +142,19 @@ pub const CTRL_L: &str = if cfg!(target_os = "macos") { "Cmd L" } else { "Ctrl L
 pub const CTRL_G: &str = if cfg!(target_os = "macos") { "Cmd G" } else { "Ctrl G" };
 
 /// Keycap hint pill, e.g. keycap(ui, "Ctrl K").
+/// Keyboard hint chip. Single-letter keys are at least square; longer labels (`Enter`, `J K`) grow wider.
 pub fn keycap(ui: &mut Ui, text: &str) {
-    egui::Frame::new()
-        .fill(KEY_BG)
-        .stroke(Stroke::new(1.0_f32, KEY_BORDER))
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin::symmetric(6, 1))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).monospace().size(11.0).color(TEXT_2));
-        });
+    let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::monospace(11.0), TEXT_2);
+    const PAD_X: f32 = 6.0;
+    const PAD_Y: f32 = 3.0;
+    let h = (galley.size().y + PAD_Y * 2.0).max(18.0);
+    let w = (galley.size().x + PAD_X * 2.0).max(h);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(5), KEY_BG);
+    p.rect_stroke(rect.shrink(0.5), CornerRadius::same(5), Stroke::new(1.0_f32, KEY_BORDER), StrokeKind::Inside);
+    let text_pos = rect.center() - galley.size() / 2.0;
+    p.galley(text_pos, galley, TEXT_2);
 }
 
 /// 44px interactive row: hover/selected background, checkbox, title, right-aligned slot

@@ -284,6 +284,9 @@ pub const PINNED_KEY: &str = "pinned";
 /// Storage key for `App::focus_mode`.
 pub const FOCUS_KEY: &str = "focus_mode";
 
+/// Default minimum for the full app. Focus mode temporarily lowers this so 380px can stick.
+pub const FULL_MIN: [f32; 2] = [900.0, 560.0];
+const FOCUS_MIN: [f32; 2] = [320.0, 400.0];
 const FOCUS_SIZE: [f32; 2] = [380.0, 560.0];
 
 /// Windows draws its own caption buttons and resize edges on a borderless window. macOS and
@@ -345,14 +348,17 @@ impl App {
             self.focus_mode = true;
             self.goto(Screen::Today);
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+            // Min must drop before InnerSize, or the 900px full-app floor blocks compact width.
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(FOCUS_MIN[0], FOCUS_MIN[1])));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(FOCUS_SIZE[0], FOCUS_SIZE[1])));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         } else {
             self.focus_mode = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
-            if let Some(size) = self.full_inner.take() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(FULL_MIN[0], FULL_MIN[1])));
+            let size = self.full_inner.take().unwrap_or(egui::vec2(1180.0, 700.0));
+            let size = egui::vec2(size.x.max(FULL_MIN[0]), size.y.max(FULL_MIN[1]));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         }
     }
 
@@ -777,7 +783,8 @@ impl App {
     fn footer(&mut self, ctx: &egui::Context) {
         // Hints follow the screen so every key shown does something here.
         let hints: &[(&str, &str)] = if self.focus_mode {
-            &[("N", "New"), ("Space", "Toggle"), ("J K", "Move"), ("Enter", "Edit"), ("F", "Full view")]
+            // Short set so a ~380px My Day window does not clip the bar.
+            &[("N", "New"), ("Space", "Toggle"), ("J K", "Move"), ("F", "Full")]
         } else {
             match self.screen {
                 Screen::Goals => &[("J K", "Move"), ("Enter", "Open"), ("N", "New goal"), ("L", "Log metric")],
@@ -795,23 +802,33 @@ impl App {
         };
         egui::TopBottomPanel::bottom("footer")
             .exact_height(38.0)
-            .frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(Margin::symmetric(16, 0)))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::SIDEBAR)
+                    .inner_margin(Margin::symmetric(if self.focus_mode { 10 } else { 16 }, 0)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.x = if self.focus_mode { 4.0 } else { 6.0 };
                     for (key, label) in hints {
                         theme::keycap(ui, key);
                         ui.label(RichText::new(*label).size(12.0).color(theme::MUTED));
-                        ui.add_space(10.0);
+                        ui.add_space(if self.focus_mode { 6.0 } else { 10.0 });
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(err) = &self.error {
+                    if !self.focus_mode {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if let Some(err) = &self.error {
+                                ui.label(RichText::new(err).size(12.0).color(theme::DANGER));
+                            } else {
+                                ui.label(RichText::new("Search").size(12.0).color(theme::MUTED));
+                                theme::keycap(ui, theme::CTRL_K);
+                            }
+                        });
+                    } else if let Some(err) = &self.error {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(RichText::new(err).size(12.0).color(theme::DANGER));
-                        } else {
-                            ui.label(RichText::new("Search").size(12.0).color(theme::MUTED));
-                            theme::keycap(ui, theme::CTRL_K);
-                        }
-                    });
+                        });
+                    }
                 });
             });
     }

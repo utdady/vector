@@ -41,7 +41,7 @@ fn main() -> eframe::Result {
             .with_title("Vector")
             .with_icon(window_icon())
             .with_inner_size([1180.0, 700.0])
-            .with_min_inner_size([900.0, 560.0])
+            .with_min_inner_size(app::FULL_MIN)
             .with_decorations(!app::CUSTOM_CHROME), // Windows: custom 36px titlebar (see app.rs)
         ..Default::default()
     };
@@ -56,9 +56,7 @@ fn main() -> eframe::Result {
             // Focus mode is restored after the window exists so AlwaysOnTop and size apply.
             let want_focus = cc.storage.is_some_and(|s| s.get_string(app::FOCUS_KEY).as_deref() == Some("true"));
             if want_focus {
-                app.focus_mode = true;
-                cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(380.0, 560.0)));
-                cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+                app.set_focus_mode(&cc.egui_ctx, true);
             }
             Ok(Box::new(app))
         }),
