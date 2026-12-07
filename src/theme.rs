@@ -38,17 +38,27 @@ pub const AMBER: Color32 = Color32::from_rgb(0xE8, 0xB0, 0x4A); // priority
 pub const TEAL: Color32 = Color32::from_rgb(0x4F, 0xC3, 0xB5); // quick-add dates
 
 // ---------- Fonts ----------
-// Put Inter-Regular.ttf and JetBrainsMono-Regular.ttf in assets/fonts/.
+// Put Inter-*.ttf and JetBrainsMono-Regular.ttf in assets/fonts/.
+/// Proportional Medium weight (headings, buttons). Falls back to Regular if glyphs are missing.
+pub fn medium() -> FontFamily {
+    FontFamily::Name("medium".into())
+}
+
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     fonts
         .font_data
         .insert("inter".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.ttf"))));
     fonts.font_data.insert(
+        "inter_medium".into(),
+        Arc::new(FontData::from_static(include_bytes!("../assets/fonts/Inter-Medium.ttf"))),
+    );
+    fonts.font_data.insert(
         "jbmono".into(),
         Arc::new(FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"))),
     );
     fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "inter".into());
+    fonts.families.insert(medium(), vec!["inter_medium".into(), "inter".into()]);
     fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "jbmono".into());
     ctx.set_fonts(fonts);
 }
@@ -64,9 +74,9 @@ pub fn apply_theme(ctx: &egui::Context) {
     s.spacing.interact_size.y = 28.0;
 
     s.text_styles = [
-        (TextStyle::Heading, FontId::new(26.0, FontFamily::Proportional)),
+        (TextStyle::Heading, FontId::new(26.0, medium())),
         (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(13.0, FontFamily::Proportional)),
+        (TextStyle::Button, FontId::new(13.0, medium())),
         (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
         (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
     ]
@@ -210,7 +220,7 @@ pub fn pill(ui: &mut Ui, text: &str, color: Color32) {
     // Painted by hand: a Frame inside a centred row layout stretches to the full row height.
     let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(11.5), color);
     let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(14.0, 4.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(5), color.gamma_multiply(0.14));
+    ui.painter().rect_filled(rect, CornerRadius::same(5), color.gamma_multiply(0.22));
     ui.painter().galley(rect.min + vec2(7.0, 2.0), galley, color);
 }
 

@@ -295,7 +295,7 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
     let editing = st.edit.is_some();
     let rows = if editing { 1 } else { 3 };
 
-    modal("quick_add").show(ctx, |ui| {
+    modal("quick_add", modal_offset(app)).show(ctx, |ui| {
         ui.set_min_width(if app.focus_mode { 340.0 } else { 584.0 });
 
         // Consumed before the text field sees them: Tab/arrows move through the action list.
@@ -384,10 +384,14 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let goal_title = goal.and_then(|id| goals.iter().find(|g| g.0 == id)).map(|g| g.1);
-            if parsed.priority.is_none() && parsed.due.is_none() && parsed.tags.is_empty() && goal_title.is_none() {
-                ui.label(
-                    RichText::new("Add !high, #tag or @tomorrow anywhere in the title").size(12.0).color(theme::MUTED),
-                );
+            // New-task syntax lives in the placeholder; edit gets a short save hint instead.
+            if editing
+                && parsed.priority.is_none()
+                && parsed.due.is_none()
+                && parsed.tags.is_empty()
+                && goal_title.is_none()
+            {
+                ui.label(RichText::new("Edit title, or add !high / #goal / @date").size(12.0).color(theme::MUTED));
             }
             if let Some(p) = parsed.priority {
                 labelled_chip(ui, "Priority", p, theme::AMBER);
@@ -408,6 +412,8 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                     st.unlinked = true;
                     st.focus = true; // the × stole focus; put it back so Enter still saves
                 }
+            } else if editing {
+                labelled_chip(ui, "Goal", "No goal", theme::MUTED);
             }
         });
         if let Some(msg) = &st.msg {
@@ -496,7 +502,7 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
 
 fn search(app: &mut App, ctx: &egui::Context, mut st: SearchState) -> Overlay {
     let mut open: Option<SearchHit> = None;
-    modal("search").show(ctx, |ui| {
+    modal("search", modal_offset(app)).show(ctx, |ui| {
         ui.set_min_width(584.0);
         modal_label(ui, "SEARCH");
         let (down, up) = ui.input_mut(|i| {
@@ -586,26 +592,37 @@ fn backdrop(ctx: &egui::Context) -> bool {
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(130));
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(180));
             resp.clicked()
         })
         .inner
 }
 
-pub fn modal(id: &str) -> egui::Window<'static> {
+/// Horizontal shift so the sheet centres on the content pane, not the whole window.
+pub fn modal_offset(app: &App) -> f32 {
+    if app.focus_mode {
+        0.0
+    } else if app.screen == Screen::Goals {
+        250.0 // sidebar 200 + goal list 300, halved
+    } else {
+        100.0 // sidebar 200 / 2
+    }
+}
+
+pub fn modal(id: &str, offset_x: f32) -> egui::Window<'static> {
     egui::Window::new(id.to_owned())
         .title_bar(false)
         .order(Order::Foreground)
-        .anchor(Align2::CENTER_TOP, vec2(0.0, 120.0))
+        .anchor(Align2::CENTER_TOP, vec2(offset_x, 120.0))
         .resizable(false)
         .collapsible(false)
         .frame(
             Frame::new()
-                .fill(Color32::from_rgb(0x16, 0x18, 0x1D))
-                .stroke(egui::Stroke::new(1.0_f32, theme::KEY_BORDER))
+                .fill(theme::ELEVATED)
+                .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_STRONG))
                 .corner_radius(CornerRadius::same(14))
                 .inner_margin(Margin::symmetric(18, 14))
-                .shadow(egui::Shadow { offset: [0, 16], blur: 40, spread: 0, color: Color32::from_black_alpha(160) }),
+                .shadow(egui::Shadow { offset: [0, 16], blur: 40, spread: 0, color: Color32::from_black_alpha(180) }),
         )
 }
 
@@ -635,7 +652,7 @@ fn log_metric(app: &mut App, ctx: &egui::Context, mut st: LogMetricState) -> Opt
         .collect();
 
     let mut save: Option<(i64, f64, Option<String>)> = None;
-    modal("log_metric").show(ctx, |ui| {
+    modal("log_metric", modal_offset(app)).show(ctx, |ui| {
         ui.set_min_width(468.0);
         modal_label(ui, "LOG METRIC");
         if options.is_empty() {

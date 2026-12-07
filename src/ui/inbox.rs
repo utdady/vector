@@ -38,6 +38,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 } else {
                     tasklist::rows(ui, cache, &tasks, selected, scroll, &mut acts);
                 }
+                ui.add_space(48.0); // clear the 38px footer
             });
         });
     }

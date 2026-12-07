@@ -8,7 +8,7 @@ use crate::app::{App, Screen};
 use crate::models::{ActiveTimer, Task};
 use crate::quickadd;
 use crate::template::MAX_PLAN_DAYS;
-use crate::ui::overlay::{footer_hints, modal, modal_label};
+use crate::ui::overlay::{footer_hints, modal, modal_label, modal_offset};
 use crate::{theme, timer};
 
 // ---------- Schedule ----------
@@ -38,7 +38,7 @@ impl ScheduleState {
 pub fn schedule(app: &mut App, ctx: &egui::Context, mut st: ScheduleState) -> Option<ScheduleState> {
     let today = app.cache.today;
     let mut save: Option<Option<NaiveDate>> = None;
-    modal("schedule").show(ctx, |ui| {
+    modal("schedule", modal_offset(app)).show(ctx, |ui| {
         ui.set_min_width(468.0);
         modal_label(ui, "SCHEDULE");
         ui.label(RichText::new(&st.title).size(15.0).color(theme::TEXT));
@@ -105,6 +105,8 @@ pub fn schedule(app: &mut App, ctx: &egui::Context, mut st: ScheduleState) -> Op
 pub struct NewGoalState {
     title: String,
     area: String,
+    /// True while typing a custom area name (chips hide the free-text field otherwise).
+    custom_area: bool,
     days: String,
     focus: bool,
     msg: Option<String>,
@@ -112,7 +114,14 @@ pub struct NewGoalState {
 
 impl NewGoalState {
     pub fn new(default_area: &str) -> Self {
-        NewGoalState { title: String::new(), area: default_area.to_string(), days: "90".into(), focus: true, msg: None }
+        NewGoalState {
+            title: String::new(),
+            area: default_area.to_string(),
+            custom_area: default_area.is_empty(),
+            days: "90".into(),
+            focus: true,
+            msg: None,
+        }
     }
 
     /// True once a title has been typed (the other fields have defaults).
@@ -149,7 +158,7 @@ pub fn new_goal(app: &mut App, ctx: &egui::Context, mut st: NewGoalState) -> Opt
     let titles: Vec<&str> = app.cache.goals.iter().map(|g| g.goal.title.as_str()).collect();
     let areas = app.cache.areas.clone();
     let mut create: Option<(String, String, i64)> = None;
-    modal("new_goal").show(ctx, |ui| {
+    modal("new_goal", modal_offset(app)).show(ctx, |ui| {
         ui.set_min_width(468.0);
         modal_label(ui, "NEW GOAL");
         let title = ui.add(
@@ -162,24 +171,32 @@ pub fn new_goal(app: &mut App, ctx: &egui::Context, mut st: NewGoalState) -> Opt
         ui.add_space(6.0);
         let mut enter = title.lost_focus();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Area").size(12.0).color(theme::TEXT_2));
-            let r = ui.add(TextEdit::singleline(&mut st.area).hint_text("e.g. Career").desired_width(150.0));
-            enter |= r.lost_focus();
-            ui.add_space(10.0);
             ui.label(RichText::new("Plan").size(12.0).color(theme::TEXT_2));
             let r = ui.add(TextEdit::singleline(&mut st.days).desired_width(50.0));
             enter |= r.lost_focus();
             ui.label(RichText::new("days").size(12.0).color(theme::TEXT_2));
         });
-        if !areas.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                for a in &areas {
-                    if ui.selectable_label(st.area.eq_ignore_ascii_case(a), a).clicked() {
-                        st.area = a.clone();
-                    }
+        ui.add_space(4.0);
+        ui.label(RichText::new("Area").size(12.0).color(theme::TEXT_2));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+            for a in &areas {
+                let on = !st.custom_area && st.area.eq_ignore_ascii_case(a);
+                if ui.selectable_label(on, a).clicked() {
+                    st.area = a.clone();
+                    st.custom_area = false;
                 }
-            });
+            }
+            if ui.selectable_label(st.custom_area || areas.is_empty(), "New area…").clicked() {
+                st.custom_area = true;
+                if areas.iter().any(|a| a.eq_ignore_ascii_case(&st.area)) {
+                    st.area.clear();
+                }
+            }
+        });
+        if st.custom_area || areas.is_empty() {
+            let r = ui.add(TextEdit::singleline(&mut st.area).hint_text("e.g. Career").desired_width(f32::INFINITY));
+            enter |= r.lost_focus();
         }
         if let Some(msg) = &st.msg {
             ui.label(RichText::new(msg).size(12.0).color(theme::DANGER));
@@ -250,7 +267,7 @@ pub fn area(app: &mut App, ctx: &egui::Context, mut st: AreaState) -> Option<Are
     let others: Vec<&str> =
         app.cache.areas.iter().map(String::as_str).filter(|a| Some(*a) != st.old.as_deref()).collect();
     let mut act: Option<AreaAct> = None;
-    modal("area").show(ctx, |ui| {
+    modal("area", modal_offset(app)).show(ctx, |ui| {
         ui.set_min_width(368.0);
         modal_label(ui, if st.old.is_some() { "EDIT AREA" } else { "NEW AREA" });
         let input = ui.add(TextEdit::singleline(&mut st.name).hint_text("e.g. Fitness").desired_width(f32::INFINITY));
@@ -352,7 +369,7 @@ enum TimerAct {
 /// Esc or a click outside closes this dialog and leaves the timer running.
 pub fn stop_timer(app: &mut App, ctx: &egui::Context, mut st: StopTimerState) -> Option<StopTimerState> {
     let mut act: Option<TimerAct> = None;
-    modal("stop_timer").show(ctx, |ui| {
+    modal("stop_timer", modal_offset(app)).show(ctx, |ui| {
         ui.set_min_width(408.0);
         modal_label(ui, "STOP TIMER");
         ui.label(RichText::new(&st.title).size(15.0).color(theme::TEXT));

@@ -7,7 +7,7 @@ use eframe::egui::{
     self, vec2, Align, Align2, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, Ui,
 };
-use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoint, PlotPoints, Points, Text};
+use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, Points};
 
 use crate::app::{now_iso, App, Cache, GoalDraft, GoalView, MetricView};
 use crate::db::metric_fraction;
@@ -170,7 +170,17 @@ fn list(ui: &mut Ui, cache: &Cache, filter: Option<&str>, selected: Option<usize
                 theme::MUTED,
             );
             let pct = g.progress.map_or("—".to_string(), |v| format!("{:.0}%", v * 100.0));
-            p.text(inner.right_top() + vec2(0.0, 31.0), Align2::RIGHT_TOP, pct, FontId::monospace(12.0), theme::TEXT_2);
+            p.text(inner.right_top() + vec2(0.0, 28.0), Align2::RIGHT_TOP, pct, FontId::monospace(12.0), theme::TEXT_2);
+            if let Some(v) = g.progress {
+                let bar_w = 36.0;
+                let bar =
+                    egui::Rect::from_min_size(egui::pos2(inner.right() - bar_w, inner.top() + 44.0), vec2(bar_w, 3.0));
+                let r = CornerRadius::same(2);
+                p.rect_filled(bar, r, theme::HAIRLINE);
+                let mut fill = bar;
+                fill.set_width(bar.width() * (v as f32).clamp(0.0, 1.0));
+                p.rect_filled(fill, r, theme::ACCENT);
+            }
             if is_sel && scroll {
                 resp.scroll_to_me(None);
             }
@@ -220,13 +230,14 @@ fn detail(ui: &mut Ui, cache: &Cache, g: &GoalView, d: &mut GoalDraft, metric_se
             metrics(ui, g, metric_sel, acts);
             habits(ui, cache, g);
             tasks(ui, cache, g, acts);
+            ui.add_space(48.0); // clear the 38px footer
         });
     });
 }
 
 fn section(ui: &mut Ui, text: &str) {
-    ui.add_space(26.0);
-    ui.label(RichText::new(text).size(11.0).color(theme::MUTED));
+    ui.add_space(22.0);
+    ui.label(RichText::new(text).size(11.0).color(theme::TEXT_2));
     ui.add_space(6.0);
 }
 
@@ -447,20 +458,18 @@ fn chart(ui: &mut Ui, m: &MetricView) {
         plot = plot.include_y(b);
     }
     let target = m.metric.target;
-    // Leave room for the target label on the open side of the dashed line.
     let up = m.metric.direction == "up";
     let low = dated.iter().map(|d| d.1).fold(target, f64::min);
     let high = dated.iter().map(|d| d.1).fold(target, f64::max);
     let room = (high - low).abs().max(1.0) * 0.3;
     plot = plot.include_y(if up { target + room } else { target - room });
-    let label = format!("target {}", with_unit(&num(target), &m.metric.unit));
+    // Chip above the plot — not painted on the dashed target line.
+    ui.horizontal(|ui| {
+        theme::pill(ui, &format!("target {}", with_unit(&num(target), &m.metric.unit)), theme::ACCENT_TEXT);
+    });
+    ui.add_space(4.0);
     plot.show(ui, |p| {
         p.hline(HLine::new(target).color(theme::ACCENT).style(LineStyle::dashed_dense()).width(1.0_f32));
-        p.text(
-            // Left end: data usually starts away from the target, so the label stays clear of the line.
-            Text::new(PlotPoint::new(x_first, target), RichText::new(label).size(11.0).color(theme::ACCENT_TEXT))
-                .anchor(if up { Align2::LEFT_BOTTOM } else { Align2::LEFT_TOP }),
-        );
         p.line(Line::new(PlotPoints::from(pts.clone())).color(theme::ACCENT_TEXT).width(2.0_f32));
         p.points(Points::new(PlotPoints::from(pts)).color(theme::ACCENT_TEXT).radius(3.0_f32).filled(true));
     });
@@ -505,8 +514,14 @@ fn tasks(ui: &mut Ui, cache: &Cache, g: &GoalView, acts: &mut Vec<Act>) {
     section(ui, "TASKS");
     for t in tasks {
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
-            if let Some(due) = t.due_date.as_deref().and_then(|s| s.parse::<NaiveDate>().ok()) {
-                ui.label(RichText::new(due.format("%b %-d").to_string()).size(12.0).color(theme::MUTED));
+            match t.priority.as_str() {
+                "high" => theme::pill(ui, "high", theme::AMBER),
+                "low" => theme::pill(ui, "low", theme::TEXT_2),
+                _ => {}
+            }
+            if let Some(due) = &t.due_date {
+                let (text, color) = crate::ui::tasklist::due_label(due, cache.today);
+                ui.label(RichText::new(text).size(12.0).color(color));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let was = t.done_at.is_some();

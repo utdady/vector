@@ -18,16 +18,20 @@ enum Act {
 // Habit row columns, measured from the row's right edge (shared with the "THIS WEEK" label).
 const STREAK_W: f32 = 36.0;
 const COL_GAP: f32 = 10.0;
+/// Clears the 38px footer so Habits / Effort can scroll fully into view.
+const SCROLL_END_PAD: f32 = 48.0;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let mut acts: Vec<Act> = Vec::new();
     {
+        let focus = app.focus_mode;
+        let margin_x = if focus { 20 } else { 56 };
         let cache = &app.cache;
         let draft = &mut app.draft;
         let selected = app.selected;
         let scroll = app.scroll_to_selected;
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Frame::new().inner_margin(Margin::symmetric(56, 28)).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin::symmetric(margin_x, 28)).show(ui, |ui| {
                 let tasks = cache.today_tasks();
                 let upcoming = cache.upcoming_tasks();
                 header(ui, cache);
@@ -37,6 +41,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         RichText::new("Nothing here yet. Import your plan on the Data screen (press 4).")
                             .color(theme::TEXT_2),
                     );
+                    ui.add_space(SCROLL_END_PAD);
                     return;
                 }
                 section(ui, "TASKS", "");
@@ -61,6 +66,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 habits_section(ui, &cache.habits, &mut acts);
                 effort_section(ui, cache, draft, &mut acts);
+                ui.add_space(SCROLL_END_PAD);
             });
         });
     }
@@ -99,7 +105,7 @@ fn header(ui: &mut Ui, cache: &Cache) {
         ui.add_space(6.0);
         ui.label(RichText::new(cache.today.format("%a %-d %b").to_string()).monospace().size(12.0).color(theme::MUTED));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(format!("{done} / {total}")).monospace().size(13.0).color(theme::TEXT_2));
+            ui.label(RichText::new(format!("{done} of {total} done")).monospace().size(13.0).color(theme::TEXT_2));
             if cache.focus_secs >= 60 {
                 ui.add_space(10.0);
                 let focus = format!("{} focused", crate::timer::duration_label(cache.focus_secs));
@@ -111,12 +117,12 @@ fn header(ui: &mut Ui, cache: &Cache) {
 
 /// Section label with an optional right-aligned note.
 fn section(ui: &mut Ui, left: &str, right: &str) {
-    ui.add_space(22.0);
+    ui.add_space(16.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(left).size(11.0).color(theme::MUTED));
+        ui.label(RichText::new(left).size(11.0).color(theme::TEXT_2));
         if !right.is_empty() {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(right).size(11.0).color(theme::MUTED));
+                ui.label(RichText::new(right).size(11.0).color(theme::TEXT_2));
             });
         }
     });
@@ -127,10 +133,10 @@ fn habits_section(ui: &mut Ui, habits: &[HabitView], acts: &mut Vec<Act>) {
     if habits.is_empty() {
         return;
     }
-    ui.add_space(22.0);
+    ui.add_space(16.0);
     let (label_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
     let p = ui.painter();
-    p.text(label_rect.left_center(), Align2::LEFT_CENTER, "HABITS", FontId::proportional(11.0), theme::MUTED);
+    p.text(label_rect.left_center(), Align2::LEFT_CENTER, "HABITS", FontId::proportional(11.0), theme::TEXT_2);
     // Right-aligned over the pips column (row margin 12 + streak column + gap).
     let pips_right = label_rect.right() - 12.0 - STREAK_W - COL_GAP;
     p.text(
@@ -138,7 +144,7 @@ fn habits_section(ui: &mut Ui, habits: &[HabitView], acts: &mut Vec<Act>) {
         Align2::RIGHT_CENTER,
         "THIS WEEK",
         FontId::proportional(11.0),
-        theme::MUTED,
+        theme::TEXT_2,
     );
     ui.add_space(6.0);
 

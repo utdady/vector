@@ -632,9 +632,12 @@ impl App {
                 let bar = ui.max_rect();
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    theme::logo(ui, 20.0);
-                    let title = if self.focus_mode { "My Day" } else { "Vector" };
-                    ui.label(RichText::new(title).size(13.0).color(theme::TEXT_2));
+                    // Native decorations already name the window; skip the in-app wordmark there.
+                    if CUSTOM_CHROME {
+                        theme::logo(ui, 20.0);
+                        let title = if self.focus_mode { "My Day" } else { "Vector" };
+                        ui.label(RichText::new(title).size(13.0).color(theme::TEXT_2));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         if CUSTOM_CHROME {
@@ -670,8 +673,8 @@ impl App {
                         }
                     });
                 });
-                // Centred search pill. Hidden while blocked or in compact My Day.
-                if !self.blocked && !self.focus_mode {
+                // Centred search pill. Hidden while blocked, in My Day, or under an open overlay.
+                if !self.blocked && !self.focus_mode && matches!(self.overlay, Overlay::None) {
                     let pill = egui::Rect::from_center_size(bar.center(), vec2(320.0, 24.0));
                     search = search_pill(ui, pill).clicked();
                 }

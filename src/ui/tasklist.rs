@@ -2,13 +2,16 @@
 //! Drawing only records intended changes as `Act`s; `apply` runs them after the frame's UI.
 
 use chrono::{Duration, NaiveDate};
-use eframe::egui::{Color32, RichText, Ui};
+use eframe::egui::{vec2, Align, Color32, Layout, RichText, Ui};
 
 use crate::app::{now_iso, App, Cache};
 use crate::models::Task;
 use crate::theme;
 use crate::ui::dialogs::ScheduleState;
 use crate::ui::overlay::Overlay;
+
+/// Reserved width for Timer / Schedule / Delete so due labels and pills don't jump on hover.
+const ACTIONS_SLOT: f32 = 148.0;
 
 pub enum Act {
     Toggle(i64, bool),
@@ -34,13 +37,13 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], selected: Option<usize>
             t.goal_id.and_then(|gid| cache.goals.iter().find(|g| g.goal.id == gid)).map(|g| g.goal.category.as_str());
 
         let resp = theme::task_row(ui, id, &t.title, &mut done, is_sel, |ui| {
-            // Right to left: the area pill sits at the edge, hover actions furthest in.
+            // Right to left: area at the edge, then priority / due, then a fixed actions slot.
             if let Some(a) = area {
                 theme::pill(ui, a, theme::TEXT_2);
             }
             match t.priority.as_str() {
                 "high" => theme::pill(ui, "high", theme::AMBER),
-                "low" => theme::pill(ui, "low", theme::MUTED),
+                "low" => theme::pill(ui, "low", theme::TEXT_2),
                 _ => {}
             }
             if timing {
@@ -50,7 +53,10 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], selected: Option<usize>
                 let (text, color) = due_label(due, cache.today);
                 ui.label(RichText::new(text).size(12.0).color(color));
             }
-            if hovered_before || is_sel {
+            ui.allocate_ui_with_layout(vec2(ACTIONS_SLOT, 28.0), Layout::right_to_left(Align::Center), |ui| {
+                if !(hovered_before || is_sel) {
+                    return;
+                }
                 if small_button(ui, "Delete", theme::DANGER) {
                     acts.push(Act::Delete(t.id));
                 }
@@ -65,7 +71,7 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], selected: Option<usize>
                 } else if cache.timer.is_none() && !was_done && small_button(ui, "Timer", theme::TEXT_2) {
                     acts.push(Act::StartTimer(t.id));
                 }
-            }
+            });
         });
         ui.data_mut(|d| d.insert_temp(hov_id, resp.contains_pointer()));
         if is_sel && scroll {
@@ -111,7 +117,8 @@ fn small_button(ui: &mut Ui, text: &str, color: Color32) -> bool {
     ui.add(eframe::egui::Button::new(RichText::new(text).size(12.0).color(color)).small()).clicked()
 }
 
-fn due_label(due: &str, today: NaiveDate) -> (String, Color32) {
+/// Due text and colour shared by Today / Inbox rows and the Goals task list.
+pub fn due_label(due: &str, today: NaiveDate) -> (String, Color32) {
     let Ok(d) = due.parse::<NaiveDate>() else { return (due.to_string(), theme::MUTED) };
     if d < today {
         (format!("overdue · {}", d.format("%b %-d")), theme::DANGER)
