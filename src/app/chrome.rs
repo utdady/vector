@@ -195,8 +195,9 @@ impl App {
             &[("N", "New"), ("Space", "Toggle"), ("J K", "Move"), ("F", "Full")]
         } else {
             match self.screen {
+                Screen::Dashboard => &[("J K", "Move"), ("Space", "Toggle habit"), ("Enter", "Open goal")],
                 Screen::Goals => &[("J K", "Move"), ("Enter", "Open"), ("N", "New goal"), ("L", "Log metric")],
-                Screen::Data => &[("1-4", "Switch screen"), (theme::CTRL_K, "Search")],
+                Screen::Data => &[("1-5", "Switch screen"), (theme::CTRL_K, "Search")],
                 Screen::Inbox | Screen::Today => &[
                     ("N", "New"),
                     ("Space", "Toggle"),
@@ -262,7 +263,12 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.add_space(8.0);
                 let on_goals = self.screen == Screen::Goals;
-                for (screen, count) in [(Screen::Inbox, inbox), (Screen::Today, remaining), (Screen::Goals, goals)] {
+                for (screen, count) in [
+                    (Screen::Dashboard, 0usize),
+                    (Screen::Inbox, inbox),
+                    (Screen::Today, remaining),
+                    (Screen::Goals, goals),
+                ] {
                     let selected = self.screen == screen && !(on_goals && self.area_filter.is_some());
                     let count = (count > 0).then(|| count.to_string());
                     if nav_item(ui, screen.label(), count, None, selected).clicked() {

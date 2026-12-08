@@ -5,6 +5,7 @@ mod app;
 mod db;
 mod models;
 mod quickadd;
+mod recur;
 mod single_instance;
 mod template;
 mod theme;

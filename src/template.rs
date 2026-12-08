@@ -186,9 +186,19 @@ fn insert_goal(tx: &Connection, g: &TemplateGoal) -> Result<i64, String> {
 fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal) -> Result<(), String> {
     let area = crate::db::ensure_area(tx, &g.category).map_err(db_err)?;
     tx.execute(
-        "UPDATE goals SET category=?1, why=?2, start_date=?3, plan_days=?4, problem=?5, root_cause=?6, design=?7
-         WHERE id=?8",
-        rusqlite::params![area, g.why, g.start_date, g.plan_days, g.problem, g.root_cause, g.design, gid],
+        "UPDATE goals SET title=?1, category=?2, why=?3, start_date=?4, plan_days=?5, problem=?6, root_cause=?7, design=?8
+         WHERE id=?9",
+        rusqlite::params![
+            g.title.trim(),
+            area,
+            g.why,
+            g.start_date,
+            g.plan_days,
+            g.problem,
+            g.root_cause,
+            g.design,
+            gid
+        ],
     )
     .map_err(db_err)?;
     for m in &g.milestones {
@@ -301,8 +311,10 @@ pub fn preview(db: &Db, t: &Template) -> Result<Preview, String> {
 }
 
 /// Inserts new goals and updates existing ones (matched by title) in one transaction.
+/// Backs up an on-disk database first; fails if that backup cannot be written.
 pub fn import(db: &mut Db, t: &Template) -> Result<Preview, String> {
     validate(t)?;
+    crate::db::backup_before_import(&db.conn)?;
     let (new, updated, skipped) = split(&db.conn, t)?;
     let tx = db.conn.transaction().map_err(db_err)?;
     for g in &new {
@@ -429,6 +441,48 @@ mod tests {
         assert_eq!(g.plan_days, 45);
         assert_eq!(db.list_habits().unwrap()[0].target_per_week, 5);
         assert_eq!(db.list_tasks(false).unwrap()[0].priority, "low");
+    }
+
+    #[test]
+    fn reimport_updates_metric_target() {
+        let mut db = Db::open_in_memory().unwrap();
+        import(&mut db, &parse(SMALL).unwrap()).unwrap();
+        let mut edited = parse(SMALL).unwrap();
+        edited.goals[0].metrics[0].target = 42.0;
+        let again = import(&mut db, &edited).unwrap();
+        assert_eq!((again.goals, again.updated), (0, 1));
+        let m = &db.list_metrics(db.list_goals().unwrap()[0].id).unwrap()[0];
+        assert_eq!(m.target, 42.0);
+        assert_eq!(db.list_metrics(db.list_goals().unwrap()[0].id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn reimport_adds_new_habit_on_existing_goal() {
+        let mut db = Db::open_in_memory().unwrap();
+        import(&mut db, &parse(SMALL).unwrap()).unwrap();
+        let mut edited = parse(SMALL).unwrap();
+        edited.goals[0].habits.push(crate::models::TemplateHabit { name: "Stretch".into(), target_per_week: 3 });
+        let again = import(&mut db, &edited).unwrap();
+        assert_eq!(again.updated, 1);
+        let habits = db.list_habits().unwrap();
+        assert_eq!(habits.len(), 2);
+        assert!(habits.iter().any(|h| h.name == "Stretch" && h.target_per_week == 3));
+        assert!(habits.iter().any(|h| h.name == "Run"));
+    }
+
+    #[test]
+    fn case_only_title_match_updates_without_duplicate() {
+        let mut db = Db::open_in_memory().unwrap();
+        import(&mut db, &parse(SMALL).unwrap()).unwrap();
+        let mut edited = parse(SMALL).unwrap();
+        edited.goals[0].title = "RUN".into();
+        edited.goals[0].why = Some("case match".into());
+        let again = import(&mut db, &edited).unwrap();
+        assert_eq!((again.goals, again.updated), (0, 1));
+        assert_eq!(db.list_goals().unwrap().len(), 1);
+        let g = &db.list_goals().unwrap()[0];
+        assert_eq!(g.title, "RUN");
+        assert_eq!(g.why.as_deref(), Some("case match"));
     }
 
     #[test]

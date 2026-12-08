@@ -57,10 +57,11 @@ impl App {
                     actions.push(Action::Focus);
                 }
                 for (key, screen) in [
-                    (Key::Num1, Screen::Inbox),
-                    (Key::Num2, Screen::Today),
-                    (Key::Num3, Screen::Goals),
-                    (Key::Num4, Screen::Data),
+                    (Key::Num1, Screen::Dashboard),
+                    (Key::Num2, Screen::Inbox),
+                    (Key::Num3, Screen::Today),
+                    (Key::Num4, Screen::Goals),
+                    (Key::Num5, Screen::Data),
                 ] {
                     if i.key_pressed(key) {
                         actions.push(Action::Goto(screen));

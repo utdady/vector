@@ -100,8 +100,37 @@ CREATE INDEX idx_focus_started ON focus_sessions(started_at);
 CREATE UNIQUE INDEX one_running_timer ON focus_sessions((1)) WHERE seconds IS NULL;
 ";
 
+/// Recurring task series, occurrence links on tasks, and skip exceptions.
+const SCHEMA_V4: &str = "
+CREATE TABLE recurrences (
+    id                     INTEGER PRIMARY KEY,
+    title                  TEXT NOT NULL,
+    goal_id                INTEGER REFERENCES goals(id) ON DELETE SET NULL,
+    priority               TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('high','medium','low')),
+    tags                   TEXT NOT NULL DEFAULT '',
+    rule_json              TEXT NOT NULL,
+    start_date             TEXT NOT NULL,
+    end_date               TEXT,
+    lead_days              INTEGER NOT NULL DEFAULT 14 CHECK (lead_days >= 0),
+    missed_policy          TEXT NOT NULL DEFAULT 'keep_latest',
+    paused                 INTEGER NOT NULL DEFAULT 0,
+    last_generated_through TEXT
+);
+CREATE TABLE recurrence_exceptions (
+    recurrence_id INTEGER NOT NULL REFERENCES recurrences(id) ON DELETE CASCADE,
+    date          TEXT NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('skip')),
+    PRIMARY KEY (recurrence_id, date)
+) WITHOUT ROWID;
+ALTER TABLE tasks ADD COLUMN recurrence_id INTEGER REFERENCES recurrences(id) ON DELETE SET NULL;
+ALTER TABLE tasks ADD COLUMN occurrence_date TEXT;
+ALTER TABLE tasks ADD COLUMN detached INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX idx_tasks_occurrence ON tasks(recurrence_id, occurrence_date)
+    WHERE recurrence_id IS NOT NULL AND occurrence_date IS NOT NULL;
+";
+
 /// The newest schema version this build can open.
-const LATEST_VERSION: i64 = 3;
+const LATEST_VERSION: i64 = 4;
 
 pub struct Db {
     pub conn: Connection,
@@ -116,6 +145,16 @@ fn backup_before_migrating(conn: &Connection, version: i64) -> rusqlite::Result<
         return Ok(());
     }
     conn.execute("VACUUM INTO ?1", [backup]).map(|_| ())
+}
+
+/// Copies an on-disk database to `<file>.bak-import-<timestamp>` before an import.
+/// In-memory databases are skipped. Fails if the backup cannot be written.
+pub fn backup_before_import(conn: &Connection) -> Result<(), String> {
+    let Some(path) = conn.path().filter(|p| !p.is_empty()) else { return Ok(()) };
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let backup = format!("{path}.bak-import-{stamp}");
+    conn.execute("VACUUM INTO ?1", [&backup]).map_err(|e| format!("Could not back up database before import: {e}"))?;
+    Ok(())
 }
 
 /// Makes sure an area exists and returns its stored spelling (names compare case-insensitively).
@@ -185,6 +224,9 @@ impl Db {
         }
         if version < 3 {
             conn.execute_batch(&format!("BEGIN; {SCHEMA_V3} PRAGMA user_version=3; COMMIT;"))?;
+        }
+        if version < 4 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V4} PRAGMA user_version=4; COMMIT;"))?;
         }
         Ok(Db { conn })
     }
@@ -443,13 +485,17 @@ impl Db {
             priority: r.get(5)?,
             tags: r.get(6)?,
             done_at: r.get(7)?,
+            recurrence_id: r.get(8)?,
+            occurrence_date: r.get(9)?,
+            detached: r.get::<_, i64>(10)? != 0,
         })
     }
 
     /// Open tasks first (soonest due, then high priority), then done tasks if requested.
     pub fn list_tasks(&self, include_done: bool) -> rusqlite::Result<Vec<Task>> {
         let sql = format!(
-            "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at FROM tasks
+            "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
+                    recurrence_id,occurrence_date,detached FROM tasks
              {} ORDER BY done_at IS NOT NULL, due_date IS NULL, due_date,
              CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id",
             if include_done { "" } else { "WHERE done_at IS NULL" }
@@ -481,17 +527,160 @@ impl Db {
     }
 
     pub fn delete_task(&self, id: i64) -> rusqlite::Result<()> {
+        // Deleting a generated occurrence records a skip so it is not recreated.
+        let link: Option<(i64, String)> = self
+            .conn
+            .query_row(
+                "SELECT recurrence_id, occurrence_date FROM tasks
+                 WHERE id=?1 AND recurrence_id IS NOT NULL AND occurrence_date IS NOT NULL AND detached=0",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((rid, date)) = link {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO recurrence_exceptions (recurrence_id, date, kind) VALUES (?1,?2,'skip')",
+                params![rid, date],
+            )?;
+        }
         self.conn.execute("DELETE FROM tasks WHERE id=?1", [id])?;
         Ok(())
     }
 
     /// Replaces the editable fields of a task (done state is untouched).
+    /// Editing a generated occurrence marks it detached so the series no longer owns it.
     pub fn update_task(&self, id: i64, t: &NewTask) -> rusqlite::Result<()> {
         let priority = if t.priority.is_empty() { "medium" } else { t.priority.as_str() };
         self.conn.execute(
-            "UPDATE tasks SET goal_id=?1, title=?2, due_date=?3, priority=?4, tags=?5 WHERE id=?6",
+            "UPDATE tasks SET goal_id=?1, title=?2, due_date=?3, priority=?4, tags=?5,
+                 detached=CASE WHEN recurrence_id IS NOT NULL THEN 1 ELSE detached END
+             WHERE id=?6",
             params![t.goal_id, t.title, t.due_date, priority, t.tags, id],
         )?;
+        Ok(())
+    }
+
+    // ---------- Recurrences ----------
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_recurrence(
+        &self,
+        title: &str,
+        goal_id: Option<i64>,
+        priority: &str,
+        tags: &str,
+        rule_json: &str,
+        start_date: NaiveDate,
+        lead_days: i64,
+    ) -> rusqlite::Result<i64> {
+        let priority = if priority.is_empty() { "medium" } else { priority };
+        self.conn.execute(
+            "INSERT INTO recurrences (title,goal_id,priority,tags,rule_json,start_date,lead_days)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![title, goal_id, priority, tags, rule_json, start_date.to_string(), lead_days],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn get_recurrence(&self, id: i64) -> rusqlite::Result<Option<Recurrence>> {
+        self.conn
+            .query_row(
+                "SELECT id,title,goal_id,priority,tags,rule_json,start_date,end_date,lead_days,
+                        missed_policy,paused,last_generated_through
+                 FROM recurrences WHERE id=?1",
+                [id],
+                |r| {
+                    Ok(Recurrence {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        goal_id: r.get(2)?,
+                        priority: r.get(3)?,
+                        tags: r.get(4)?,
+                        rule_json: r.get(5)?,
+                        start_date: r.get(6)?,
+                        end_date: r.get(7)?,
+                        lead_days: r.get(8)?,
+                        missed_policy: r.get(9)?,
+                        paused: r.get::<_, i64>(10)? != 0,
+                        last_generated_through: r.get(11)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    pub fn update_recurrence_rule(&self, id: i64, rule_json: &str, start_date: NaiveDate) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE recurrences SET rule_json=?1, start_date=?2 WHERE id=?3",
+            params![rule_json, start_date.to_string(), id],
+        )?;
+        Ok(())
+    }
+
+    /// Materializes open occurrence tasks through `today + lead_days` for each active series.
+    /// Uses KeepLatest for past backlog; skips exception dates; INSERT OR IGNORE on unique key.
+    pub fn generate_recurrences(&self, today: NaiveDate) -> rusqlite::Result<()> {
+        let mut st = self.conn.prepare(
+            "SELECT id,title,goal_id,priority,tags,rule_json,start_date,end_date,lead_days,missed_policy,paused
+             FROM recurrences WHERE paused=0",
+        )?;
+        let rows: Vec<_> = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, String>(9)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(st);
+
+        for (id, title, goal_id, priority, tags, rule_json, start_s, end_s, lead_days, missed) in rows {
+            let Ok(rule) = serde_json::from_str::<crate::recur::Rule>(&rule_json) else { continue };
+            let Ok(start) = NaiveDate::parse_from_str(&start_s, "%Y-%m-%d") else { continue };
+            let to = today + Duration::days(lead_days.max(0));
+            let to = end_s
+                .as_deref()
+                .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+                .map(|e| e.min(to))
+                .unwrap_or(to);
+            // Generate from start so KeepLatest can pick the latest past instance.
+            let mut dates = crate::recur::occurrences(&rule, start, start, to);
+            match crate::recur::MissedPolicy::parse(&missed) {
+                crate::recur::MissedPolicy::KeepLatest => {
+                    dates = crate::recur::apply_keep_latest(&dates, today);
+                }
+            }
+
+            let skips: std::collections::HashSet<String> = self
+                .conn
+                .prepare("SELECT date FROM recurrence_exceptions WHERE recurrence_id=?1 AND kind='skip'")?
+                .query_map([id], |r| r.get(0))?
+                .filter_map(|r| r.ok())
+                .collect();
+
+            for date in dates {
+                let key = date.to_string();
+                if skips.contains(&key) {
+                    continue;
+                }
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO tasks
+                     (goal_id,title,due_date,priority,tags,recurrence_id,occurrence_date,detached)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,0)",
+                    params![goal_id, title, key, priority, tags, id, key],
+                )?;
+            }
+            self.conn
+                .execute("UPDATE recurrences SET last_generated_through=?1 WHERE id=?2", params![to.to_string(), id])?;
+        }
         Ok(())
     }
 
@@ -693,7 +882,7 @@ mod tests {
     fn migration_sets_version_and_tables() {
         let db = Db::open_in_memory().unwrap();
         let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         for t in [
             "areas",
             "goals",
@@ -705,6 +894,8 @@ mod tests {
             "tasks",
             "daily_logs",
             "focus_sessions",
+            "recurrences",
+            "recurrence_exceptions",
         ] {
             let n: i64 =
                 db.conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name=?1", [t], |r| r.get(0)).unwrap();
@@ -739,17 +930,21 @@ mod tests {
     #[test]
     fn upgrading_a_file_keeps_a_backup_of_the_old_version() {
         let path = std::env::temp_dir().join(format!("vector_backup_test_{}.db", std::process::id()));
-        let backup = format!("{}.bak-v2", path.display());
+        let backup = format!("{}.bak-v3", path.display());
         let cleanup = || {
-            for ext in ["", "-wal", "-shm", ".bak-v2"] {
+            for ext in ["", "-wal", "-shm", ".bak-v3"] {
                 let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
             }
         };
         cleanup();
         {
-            let db = Db::open(&path).unwrap();
-            seed_goal(&db);
-            db.conn.execute_batch("DROP TABLE focus_sessions; PRAGMA user_version=2;").unwrap();
+            // Build a real v3 file (no v4 tables/columns) so the upgrade path is clean.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;").unwrap();
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V1} PRAGMA user_version=1; COMMIT;")).unwrap();
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V2} PRAGMA user_version=2; COMMIT;")).unwrap();
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V3} PRAGMA user_version=3; COMMIT;")).unwrap();
+            conn.execute("INSERT INTO goals (title,category,plan_days) VALUES ('G','Career',90)", []).unwrap();
         }
         let db = Db::open(&path).unwrap();
         let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
@@ -760,7 +955,7 @@ mod tests {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .unwrap();
-        assert_eq!((v, goals), (2, 1));
+        assert_eq!((v, goals), (3, 1));
         drop((old, db));
         cleanup();
     }
@@ -883,6 +1078,28 @@ mod tests {
         assert_eq!(db.list_tasks(true).unwrap().last().unwrap().title, "undated");
         db.delete_task(undated).unwrap();
         assert_eq!(db.list_tasks(true).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn generate_recurrences_keep_latest_and_skip() {
+        let db = Db::open_in_memory().unwrap();
+        let rule = crate::recur::Rule::daily();
+        let json = serde_json::to_string(&rule).unwrap();
+        let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+        let rid = db.add_recurrence("Water plants", None, "medium", "", &json, start, 2).unwrap();
+        db.generate_recurrences(today).unwrap();
+        let tasks = db.list_tasks(false).unwrap();
+        // KeepLatest: one past (Jan 4) + today + lead (Jan 6, Jan 7)
+        let dates: Vec<_> = tasks.iter().filter_map(|t| t.occurrence_date.as_deref()).collect();
+        assert_eq!(dates, ["2026-01-04", "2026-01-05", "2026-01-06", "2026-01-07"]);
+        // Skip one and regenerate — should not recreate it.
+        let skip_id = tasks.iter().find(|t| t.occurrence_date.as_deref() == Some("2026-01-06")).unwrap().id;
+        db.delete_task(skip_id).unwrap();
+        db.generate_recurrences(today).unwrap();
+        let dates: Vec<_> = db.list_tasks(false).unwrap().into_iter().filter_map(|t| t.occurrence_date).collect();
+        assert!(!dates.iter().any(|d| d == "2026-01-06"));
+        assert_eq!(rid, tasks[0].recurrence_id.unwrap());
     }
 
     #[test]

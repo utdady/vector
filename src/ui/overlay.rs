@@ -6,11 +6,24 @@ use eframe::egui::{
     Sense, TextEdit, TextFormat,
 };
 
+use chrono::NaiveDate;
+
 use crate::app::{App, Screen};
 use crate::models::{NewTask, SearchHit, Task};
 use crate::quickadd::{self, Kind};
+use crate::recur::{self, Ends, Frequency, Rule};
 use crate::theme;
 use crate::ui::dialogs::{self, AreaState, NewGoalState, ScheduleState, StopTimerState};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RepeatPick {
+    None,
+    Daily,
+    Weekdays,
+    Weekly,
+    Monthly,
+    Custom,
+}
 
 pub enum Overlay {
     None,
@@ -30,6 +43,8 @@ pub struct QuickAddState {
     focus: bool,
     /// `(task id, its current goal)` when editing an existing task.
     edit: Option<(i64, Option<i64>)>,
+    /// Series id when editing a generated (or series-linked) task.
+    recurrence_id: Option<i64>,
     /// The tags the task had when editing started, to tell whether its goal came from a `#tag`.
     original_tags: Vec<String>,
     /// The user dropped the stored goal link with the chip's ×.
@@ -37,6 +52,15 @@ pub struct QuickAddState {
     msg: Option<String>,
     /// Highlighted row of the action list (0 = add or save).
     action: usize,
+    repeat: RepeatPick,
+    custom_interval: u32,
+    custom_freq: Frequency,
+    /// Mon…Sun selected for custom weekly.
+    custom_weekdays: [bool; 7],
+    /// `None` = never; `Some(n)` = after n occurrences.
+    custom_after_n: Option<u32>,
+    /// Set after seeding Repeat from an existing series (edit path).
+    repeat_seeded: bool,
 }
 
 impl QuickAddState {
@@ -46,10 +70,17 @@ impl QuickAddState {
             original: String::new(),
             focus: true,
             edit: None,
+            recurrence_id: None,
             original_tags: Vec::new(),
             unlinked: false,
             msg: None,
             action: 0,
+            repeat: RepeatPick::None,
+            custom_interval: 1,
+            custom_freq: Frequency::Weekly,
+            custom_weekdays: [false; 7],
+            custom_after_n: None,
+            repeat_seeded: true,
         }
     }
 
@@ -70,10 +101,59 @@ impl QuickAddState {
             text,
             focus: true,
             edit: Some((t.id, t.goal_id)),
+            recurrence_id: t.recurrence_id,
             original_tags: t.tags.split_whitespace().map(str::to_lowercase).collect(),
             unlinked: false,
             msg: None,
             action: 0,
+            repeat: RepeatPick::None,
+            custom_interval: 1,
+            custom_freq: Frequency::Weekly,
+            custom_weekdays: [false; 7],
+            custom_after_n: None,
+            repeat_seeded: t.recurrence_id.is_none(),
+        }
+    }
+
+    fn seed_repeat_from_rule(&mut self, rule: &Rule) {
+        self.custom_interval = rule.interval.max(1);
+        self.custom_freq = rule.frequency;
+        self.custom_weekdays = [false; 7];
+        for &d in &rule.weekdays {
+            if (d as usize) < 7 {
+                self.custom_weekdays[d as usize] = true;
+            }
+        }
+        self.custom_after_n = match &rule.ends {
+            Ends::AfterN { n } => Some(*n),
+            _ => None,
+        };
+        self.repeat = match rule.frequency {
+            Frequency::Daily if rule.interval == 1 && rule.weekdays.is_empty() => RepeatPick::Daily,
+            Frequency::Weekly if rule.interval == 1 && rule.weekdays == [0, 1, 2, 3, 4] => RepeatPick::Weekdays,
+            Frequency::Weekly if rule.interval == 1 && rule.weekdays.is_empty() => RepeatPick::Weekly,
+            Frequency::Monthly if rule.interval == 1 => RepeatPick::Monthly,
+            _ => RepeatPick::Custom,
+        };
+        self.repeat_seeded = true;
+    }
+
+    fn rule(&self) -> Option<Rule> {
+        let ends = match self.custom_after_n {
+            Some(n) if self.repeat == RepeatPick::Custom => Ends::AfterN { n },
+            _ => Ends::Never,
+        };
+        match self.repeat {
+            RepeatPick::None => None,
+            RepeatPick::Daily => Some(Rule::daily()),
+            RepeatPick::Weekdays => Some(Rule::weekdays_mon_fri()),
+            RepeatPick::Weekly => Some(Rule::weekly()),
+            RepeatPick::Monthly => Some(Rule::monthly()),
+            RepeatPick::Custom => {
+                let weekdays: Vec<u8> =
+                    self.custom_weekdays.iter().enumerate().filter_map(|(i, on)| on.then_some(i as u8)).collect();
+                Some(Rule { frequency: self.custom_freq, interval: self.custom_interval.max(1), weekdays, ends })
+            }
         }
     }
 }
@@ -287,9 +367,25 @@ fn task_goal(
 
 fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Option<QuickAddState> {
     let today = app.cache.today;
+    if !st.repeat_seeded {
+        if let Some(rid) = st.recurrence_id {
+            if let Ok(Some(r)) = app.db.get_recurrence(rid) {
+                if let Ok(rule) = serde_json::from_str::<Rule>(&r.rule_json) {
+                    st.seed_repeat_from_rule(&rule);
+                } else {
+                    st.repeat_seeded = true;
+                }
+            } else {
+                st.repeat_seeded = true;
+            }
+        } else {
+            st.repeat_seeded = true;
+        }
+    }
     let goals: Vec<(i64, &str, &str)> =
         app.cache.goals.iter().map(|g| (g.goal.id, g.goal.title.as_str(), g.goal.category.as_str())).collect();
     let mut save: Option<(Option<i64>, NewTask)> = None;
+    let mut save_series: Option<(Option<i64>, Option<i64>, NewTask, Rule)> = None;
     let mut goto: Option<Overlay> = None;
     let mut go_goals = false;
     let editing = st.edit.is_some();
@@ -378,6 +474,73 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                 st.focus = true;
             }
         });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.label(RichText::new("Repeat").size(12.0).color(theme::MUTED));
+            for (label, pick) in [
+                ("None", RepeatPick::None),
+                ("Daily", RepeatPick::Daily),
+                ("Weekdays", RepeatPick::Weekdays),
+                ("Weekly", RepeatPick::Weekly),
+                ("Monthly", RepeatPick::Monthly),
+                ("Custom", RepeatPick::Custom),
+            ] {
+                let selected = st.repeat == pick;
+                if ui.selectable_label(selected, label).clicked() {
+                    st.repeat = pick;
+                    st.msg = None;
+                }
+            }
+        });
+        if st.repeat == RepeatPick::Custom {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Every").size(12.0).color(theme::TEXT_2));
+                ui.add(egui::DragValue::new(&mut st.custom_interval).range(1..=99));
+                for (label, freq) in [
+                    ("days", Frequency::Daily),
+                    ("weeks", Frequency::Weekly),
+                    ("months", Frequency::Monthly),
+                    ("years", Frequency::Yearly),
+                ] {
+                    if ui.selectable_label(st.custom_freq == freq, label).clicked() {
+                        st.custom_freq = freq;
+                    }
+                }
+            });
+            if st.custom_freq == Frequency::Weekly {
+                ui.horizontal(|ui| {
+                    for (i, name) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
+                        if ui.selectable_label(st.custom_weekdays[i], *name).clicked() {
+                            st.custom_weekdays[i] = !st.custom_weekdays[i];
+                        }
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Ends").size(12.0).color(theme::TEXT_2));
+                let never = st.custom_after_n.is_none();
+                if ui.selectable_label(never, "Never").clicked() {
+                    st.custom_after_n = None;
+                }
+                let after = st.custom_after_n.is_some();
+                if ui.selectable_label(after, "After").clicked() {
+                    st.custom_after_n = Some(st.custom_after_n.unwrap_or(10));
+                }
+                if let Some(n) = &mut st.custom_after_n {
+                    ui.add(egui::DragValue::new(n).range(1..=999).suffix(" times"));
+                }
+            });
+        }
+        if let Some(rule) = st.rule() {
+            let parsed_due = quickadd::parse(&st.text, today).due.unwrap_or(today);
+            let next = recur::occurrences(&rule, parsed_due, parsed_due, parsed_due + chrono::Duration::days(400));
+            let preview: Vec<String> = next.iter().take(5).map(|d| d.format("%a %-d %b").to_string()).collect();
+            if !preview.is_empty() {
+                ui.label(RichText::new(format!("Next: {}", preview.join(" · "))).size(12.0).color(theme::TEAL));
+            }
+        }
         let parsed = quickadd::parse(&st.text, today);
         let goal = task_goal(&parsed.tags, current, &st.original_tags, &goals);
         let goal_title = goal.and_then(|id| goals.iter().find(|g| g.0 == id)).map(|g| g.1);
@@ -472,17 +635,19 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                 input.request_focus();
             }
             Some(0) => {
-                save = Some((
-                    st.edit.map(|e| e.0),
-                    NewTask {
-                        goal_id: goal,
-                        milestone_id: None,
-                        title: parsed.title.clone(),
-                        due_date: parsed.due.map(|d| d.to_string()),
-                        priority: parsed.priority.unwrap_or("medium").to_string(),
-                        tags: parsed.tags.join(" "),
-                    },
-                ));
+                let task = NewTask {
+                    goal_id: goal,
+                    milestone_id: None,
+                    title: parsed.title.clone(),
+                    due_date: parsed.due.map(|d| d.to_string()),
+                    priority: parsed.priority.unwrap_or("medium").to_string(),
+                    tags: parsed.tags.join(" "),
+                };
+                if let Some(rule) = st.rule() {
+                    save_series = Some((st.edit.map(|e| e.0), st.recurrence_id, task, rule));
+                } else {
+                    save = Some((st.edit.map(|e| e.0), task));
+                }
             }
             Some(1) => goto = Some(Overlay::LogMetric(LogMetricState::new())),
             Some(_) => go_goals = true,
@@ -494,6 +659,43 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         app.run(|db| match edit {
             Some(id) => db.update_task(id, &task),
             None => db.add_task(&task).map(|_| ()),
+        });
+        return None;
+    }
+    if let Some((edit, recurrence_id, task, rule)) = save_series {
+        let today = app.cache.today;
+        let start =
+            task.due_date.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()).unwrap_or(today);
+        let rule_json = match serde_json::to_string(&rule) {
+            Ok(j) => j,
+            Err(e) => {
+                app.error = Some(e.to_string());
+                return Some(st);
+            }
+        };
+        app.run(|db| {
+            match (edit, recurrence_id) {
+                (_, Some(rid)) => {
+                    db.update_recurrence_rule(rid, &rule_json, start)?;
+                    // Keep series title/priority in sync with this edit.
+                    db.conn.execute(
+                        "UPDATE recurrences SET title=?1, goal_id=?2, priority=?3, tags=?4 WHERE id=?5",
+                        rusqlite::params![task.title, task.goal_id, task.priority, task.tags, rid],
+                    )?;
+                    if let Some(id) = edit {
+                        db.update_task(id, &task)?;
+                    }
+                }
+                (Some(id), None) => {
+                    // Convert a one-off into a series: create series, drop the one-off, generate.
+                    db.add_recurrence(&task.title, task.goal_id, &task.priority, &task.tags, &rule_json, start, 14)?;
+                    db.delete_task(id)?;
+                }
+                (None, None) => {
+                    db.add_recurrence(&task.title, task.goal_id, &task.priority, &task.tags, &rule_json, start, 14)?;
+                }
+            }
+            db.generate_recurrences(today)
         });
         return None;
     }

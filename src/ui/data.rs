@@ -33,8 +33,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             card(ui, "IMPORT", |ui| {
                 ui.label(
                     RichText::new(
-                        "Matching titles update the existing goal. New titles are added. \
-                         Renaming a goal in the JSON creates a new one.",
+                        "Import never deletes. Matching titles/names update existing rows; new ones are added. \
+                         Rows removed from the JSON stay in the database. \
+                         Renaming a goal in the JSON creates a new one (no stable ids). \
+                         A timestamped backup of the database is made before each import.",
                     )
                     .size(12.0)
                     .color(theme::MUTED),

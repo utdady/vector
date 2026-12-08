@@ -135,6 +135,9 @@ pub struct Task {
     pub priority: String,
     pub tags: String,
     pub done_at: Option<String>,
+    pub recurrence_id: Option<i64>,
+    pub occurrence_date: Option<String>,
+    pub detached: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -145,6 +148,23 @@ pub struct NewTask {
     pub due_date: Option<String>,
     pub priority: String,
     pub tags: String,
+}
+
+/// A recurring task series (rule JSON lives in `rule_json`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Recurrence {
+    pub id: i64,
+    pub title: String,
+    pub goal_id: Option<i64>,
+    pub priority: String,
+    pub tags: String,
+    pub rule_json: String,
+    pub start_date: String,
+    pub end_date: Option<String>,
+    pub lead_days: i64,
+    pub missed_policy: String,
+    pub paused: bool,
+    pub last_generated_through: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

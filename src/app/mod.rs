@@ -20,6 +20,7 @@ pub fn now_iso() -> String {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
+    Dashboard,
     Inbox,
     Today,
     Goals,
@@ -29,6 +30,7 @@ pub enum Screen {
 impl Screen {
     fn label(self) -> &'static str {
         match self {
+            Screen::Dashboard => "Dashboard",
             Screen::Inbox => "Inbox",
             Screen::Today => "Today",
             Screen::Goals => "Goals",
@@ -165,8 +167,15 @@ impl Cache {
         self.tasks.iter().filter(|t| t.done_at.is_none() && t.goal_id.is_none() && t.due_date.is_none()).collect()
     }
 
-    /// `(done, total)` over today's tasks and habits.
+    /// `(done, total)` over today's tasks only.
     pub fn today_progress(&self) -> (usize, usize) {
+        let tasks = self.today_tasks();
+        let done = tasks.iter().filter(|t| t.done_at.is_some()).count();
+        (done, tasks.len())
+    }
+
+    /// `(done, total)` over today's tasks plus habits logged today.
+    pub fn day_completeness(&self) -> (usize, usize) {
         let tasks = self.today_tasks();
         let done = tasks.iter().filter(|t| t.done_at.is_some()).count()
             + self.habits.iter().filter(|h| h.logged_today).count();
@@ -376,6 +385,9 @@ impl App {
         // Every reload (a mutation, midnight, ...) rebuilds the draft, so keep what was typed.
         self.flush_draft();
         let today = Local::now().date_naive();
+        if let Err(e) = self.db.generate_recurrences(today) {
+            self.error = Some(format!("Could not generate recurring tasks: {e}"));
+        }
         match Cache::load(&self.db, today) {
             Ok(c) => {
                 self.draft = Draft::from_log(&c.daily);
@@ -410,6 +422,8 @@ impl App {
     /// Rows in the current screen's keyboard list (Goals is handled via `goal_indices`).
     fn list_len(&self) -> usize {
         match self.screen {
+            // Habits then goals.
+            Screen::Dashboard => self.cache.habits.len() + self.cache.goals.len(),
             Screen::Inbox => self.cache.inbox_tasks().len(),
             // Today's keyboard list is its tasks followed by the upcoming ones.
             Screen::Today => self.cache.today_tasks().len() + self.cache.upcoming_tasks().len(),
@@ -467,6 +481,15 @@ impl App {
     }
 
     fn toggle_selected(&mut self) {
+        if self.screen == Screen::Dashboard {
+            let Some(sel) = self.selected else { return };
+            if let Some(h) = self.cache.habits.get(sel) {
+                let id = h.habit.id;
+                let today = self.cache.today;
+                self.run(|db| db.toggle_habit(id, today).map(|_| ()));
+            }
+            return;
+        }
         let Some((id, done)) = self.selected_task().map(|t| (t.id, t.done_at.is_some())) else { return };
         let now = now_iso();
         self.run(|db| db.set_task_done(id, if done { None } else { Some(now.as_str()) }));
@@ -474,6 +497,18 @@ impl App {
 
     /// Enter: reopen the selected task in quick add, or expand the selected goal's framework.
     fn enter_selected(&mut self) {
+        if self.screen == Screen::Dashboard {
+            let Some(sel) = self.selected else { return };
+            let habit_n = self.cache.habits.len();
+            if let Some(gi) = sel.checked_sub(habit_n) {
+                if gi < self.cache.goals.len() {
+                    self.goto(Screen::Goals);
+                    self.selected = Some(gi);
+                    self.scroll_to_selected = true;
+                }
+            }
+            return;
+        }
         if self.screen == Screen::Goals {
             self.goal_draft.open_framework = self.selected.is_some();
         } else if let Some(t) = self.selected_task() {
@@ -561,6 +596,7 @@ impl eframe::App for App {
                 ui::today::show(self, ui);
             } else {
                 match self.screen {
+                    Screen::Dashboard => ui::dashboard::show(self, ui),
                     Screen::Inbox => ui::inbox::show(self, ui),
                     Screen::Today => ui::today::show(self, ui),
                     Screen::Goals => ui::goals::show(self, ui),
@@ -596,6 +632,9 @@ mod tests {
             priority: "medium".into(),
             tags: String::new(),
             done_at: done.map(Into::into),
+            recurrence_id: None,
+            occurrence_date: None,
+            detached: false,
         }
     }
 

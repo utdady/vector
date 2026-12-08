@@ -2,6 +2,10 @@
 
 A small native app for goals, tasks and daily effort. Rust + egui, local SQLite, no network. Runs on Windows, macOS and Linux.
 
+**Screens (1–5):** Dashboard (effort, habits, goals summary) · Inbox · Today / My Day (tasks + upcoming) · Goals · Data. Focus mode (`F`) is tasks-only on Today.
+
+**Habits vs recurring tasks:** Habits are check-ins with weekly targets and streaks on the Dashboard. Recurring tasks are a separate series (Repeat in quick-add) that materializes dated task rows; editing an instance detaches it, and deleting one skips that date.
+
 ## Download
 
 Pre-releases are on the [Releases](../../releases) page:
@@ -50,3 +54,5 @@ Everything is stored in one SQLite file, `vector.db`:
 | Linux | `$XDG_DATA_HOME/vector` (usually `~/.local/share/vector`) |
 
 Window size, position and the pin setting are saved by the app's UI framework in a `data/app.ron` file under the same folder. Only one copy of the app runs at a time; on Windows, starting a second one brings the first to the front.
+
+**Import** (Data screen) never deletes rows. Matching titles/names update existing goals and children; anything removed from the JSON stays in the database. Renaming a goal in the file creates a new goal (no stable ids). Before each import of an on-disk database, Vector writes a `vector.db.bak-import-<timestamp>` backup and aborts if that fails.

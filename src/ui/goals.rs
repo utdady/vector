@@ -47,7 +47,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 None => {
                     ui.add_space(28.0);
                     let text = if cache.goals.is_empty() {
-                        "No goals yet. Press N to add one, or import your plan on the Data screen (press 4)."
+                        "No goals yet. Press N to add one, or import your plan on the Data screen (press 5)."
                     } else {
                         "No goals in this area yet. Press N to add one."
                     };
