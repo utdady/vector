@@ -1,0 +1,672 @@
+//! App shell: state, cached view data and the keyboard model.
+//! Window chrome lives in chrome; shortcuts in keys.
+//! The database is only queried at startup, after a mutation, or when the date rolls over,
+//! so an idle frame does no I/O.
+
+mod chrome;
+mod keys;
+
+use chrono::{Local, NaiveDate};
+use eframe::egui;
+
+use crate::db::Db;
+use crate::models::*;
+use crate::ui::overlay::Overlay;
+use crate::{theme, timer, ui};
+
+pub fn now_iso() -> String {
+    Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Screen {
+    Inbox,
+    Today,
+    Goals,
+    Data,
+}
+
+impl Screen {
+    fn label(self) -> &'static str {
+        match self {
+            Screen::Inbox => "Inbox",
+            Screen::Today => "Today",
+            Screen::Goals => "Goals",
+            Screen::Data => "Data",
+        }
+    }
+}
+
+// ---------- Cached view data ----------
+
+pub struct MetricView {
+    pub metric: Metric,
+    pub entries: Vec<MetricEntry>,
+    pub latest: Option<f64>,
+}
+
+pub struct GoalView {
+    pub goal: Goal,
+    pub progress: Option<f64>,
+    pub milestones: Vec<Milestone>,
+    pub metrics: Vec<MetricView>,
+}
+
+pub struct HabitView {
+    pub habit: Habit,
+    pub logged_today: bool,
+    pub week_count: i64,
+    pub streak: u32,
+}
+
+pub struct Cache {
+    pub today: NaiveDate,
+    /// The user's areas in creation order.
+    pub areas: Vec<String>,
+    pub goals: Vec<GoalView>,
+    /// All open tasks plus tasks completed today.
+    pub tasks: Vec<Task>,
+    pub habits: Vec<HabitView>,
+    pub daily: DailyLog,
+    pub weekly_effort: Option<f64>,
+    /// The running task timer, if any.
+    pub timer: Option<ActiveTimer>,
+    /// Focus time recorded today, in seconds (excludes the running timer).
+    pub focus_secs: i64,
+}
+
+impl Cache {
+    fn empty(today: NaiveDate) -> Cache {
+        Cache {
+            today,
+            areas: Vec::new(),
+            goals: Vec::new(),
+            tasks: Vec::new(),
+            habits: Vec::new(),
+            daily: DailyLog { date: today.to_string(), ..Default::default() },
+            weekly_effort: None,
+            timer: None,
+            focus_secs: 0,
+        }
+    }
+
+    fn load(db: &Db, today: NaiveDate) -> rusqlite::Result<Cache> {
+        let mut goals = Vec::new();
+        for goal in db.list_goals()? {
+            let mut metrics = Vec::new();
+            for metric in db.list_metrics(goal.id)? {
+                metrics.push(MetricView {
+                    entries: db.list_entries(metric.id)?,
+                    latest: db.latest_value(metric.id)?,
+                    metric,
+                });
+            }
+            goals.push(GoalView {
+                progress: db.goal_progress(goal.id)?,
+                milestones: db.list_milestones(goal.id)?,
+                metrics,
+                goal,
+            });
+        }
+        let mut habits = Vec::new();
+        for habit in db.list_habits()? {
+            habits.push(HabitView {
+                logged_today: db.habit_logged(habit.id, today)?,
+                week_count: db.habit_week_count(habit.id, today)?,
+                streak: db.habit_streak(habit.id, today, habit.target_per_week)?,
+                habit,
+            });
+        }
+        let today_s = today.to_string();
+        let tasks = db
+            .list_tasks(true)?
+            .into_iter()
+            .filter(|t| t.done_at.as_deref().is_none_or(|d| d.starts_with(&today_s)))
+            .collect();
+        Ok(Cache {
+            today,
+            areas: db.list_areas()?,
+            goals,
+            tasks,
+            habits,
+            daily: db.get_daily_log(today)?.unwrap_or_else(|| DailyLog { date: today_s, ..Default::default() }),
+            weekly_effort: db.weekly_effort(today)?,
+            timer: db.active_timer()?,
+            focus_secs: db.focus_seconds(today)?,
+        })
+    }
+
+    /// Tasks shown on Today: open tasks due today or overdue, undated tasks that belong to a
+    /// goal, plus those done today. Undated tasks without a goal wait in the Inbox.
+    pub fn today_tasks(&self) -> Vec<&Task> {
+        let today = self.today.to_string();
+        self.tasks
+            .iter()
+            .filter(|t| match (&t.done_at, &t.due_date) {
+                (Some(_), _) => true,
+                (None, Some(d)) => d.as_str() <= today.as_str(),
+                (None, None) => t.goal_id.is_some(),
+            })
+            .collect()
+    }
+
+    /// Open tasks due after today, soonest first (goal-linked or not). Shown under Today so
+    /// a dated task never drops out of sight until it falls due.
+    pub fn upcoming_tasks(&self) -> Vec<&Task> {
+        let today = self.today.to_string();
+        self.tasks
+            .iter()
+            .filter(|t| t.done_at.is_none() && t.due_date.as_deref().is_some_and(|d| d > today.as_str()))
+            .collect()
+    }
+
+    /// Open tasks with no goal and no due date.
+    pub fn inbox_tasks(&self) -> Vec<&Task> {
+        self.tasks.iter().filter(|t| t.done_at.is_none() && t.goal_id.is_none() && t.due_date.is_none()).collect()
+    }
+
+    /// `(done, total)` over today's tasks and habits.
+    pub fn today_progress(&self) -> (usize, usize) {
+        let tasks = self.today_tasks();
+        let done = tasks.iter().filter(|t| t.done_at.is_some()).count()
+            + self.habits.iter().filter(|h| h.logged_today).count();
+        (done, tasks.len() + self.habits.len())
+    }
+
+    /// Goal indices (into `goals`) matching the area filter.
+    pub fn goal_indices(&self, area: Option<&str>) -> Vec<usize> {
+        (0..self.goals.len()).filter(|&i| area.is_none_or(|a| self.goals[i].goal.category == a)).collect()
+    }
+}
+
+// ---------- App ----------
+
+/// Editable copy of today's daily log, so text fields keep their content between frames.
+#[derive(Default)]
+pub struct Draft {
+    pub effort: i64,
+    pub effort_touched: bool,
+    pub high: String,
+    pub low: String,
+}
+
+impl Draft {
+    fn from_log(log: &DailyLog) -> Draft {
+        Draft {
+            effort: log.effort_pct.unwrap_or(0),
+            effort_touched: false,
+            high: log.high_point.clone().unwrap_or_default(),
+            low: log.low_point.clone().unwrap_or_default(),
+        }
+    }
+
+    /// The log this draft would store over `stored`. An effort of 0 isn't recorded just
+    /// because a text field was edited.
+    pub fn to_log(&self, stored: &DailyLog) -> DailyLog {
+        let text = |s: &str| {
+            let s = s.trim();
+            (!s.is_empty()).then(|| s.to_string())
+        };
+        DailyLog {
+            date: stored.date.clone(),
+            effort_pct: (self.effort_touched || stored.effort_pct.is_some()).then_some(self.effort),
+            high_point: text(&self.high),
+            low_point: text(&self.low),
+            stress: stored.stress.clone(),
+            action: stored.action.clone(),
+        }
+    }
+}
+
+/// Editable copy of the selected goal's text fields and start date (Goals screen).
+#[derive(Default)]
+pub struct GoalDraft {
+    pub goal_id: i64,
+    /// Set after every reload so the draft is rebuilt from the cache before the next draw.
+    pub stale: bool,
+    pub problem: String,
+    pub root_cause: String,
+    pub design: String,
+    pub start: String,
+    pub start_err: Option<String>,
+    /// Set by Enter on the Goals screen: expand the framework section and focus its first field.
+    pub open_framework: bool,
+}
+
+impl GoalDraft {
+    pub fn from_goal(g: &Goal) -> GoalDraft {
+        GoalDraft {
+            goal_id: g.id,
+            stale: false,
+            problem: g.problem.clone().unwrap_or_default(),
+            root_cause: g.root_cause.clone().unwrap_or_default(),
+            design: g.design.clone().unwrap_or_default(),
+            start: g.start_date.clone().unwrap_or_default(),
+            start_err: None,
+            open_framework: false,
+        }
+    }
+}
+
+pub struct App {
+    pub db: Db,
+    pub cache: Cache,
+    pub screen: Screen,
+    /// Index into the current screen's list (Today tasks, or goals on the Goals screen).
+    pub selected: Option<usize>,
+    /// Set by keyboard navigation so the selected row scrolls into view once.
+    pub scroll_to_selected: bool,
+    pub draft: Draft,
+    pub goal_draft: GoalDraft,
+    /// Goals screen shows only this area's goals when set.
+    pub area_filter: Option<String>,
+    /// Metric whose chart is shown on the Goals screen (by id; first metric when unset).
+    pub metric_sel: Option<i64>,
+    pub data: ui::data::DataState,
+    pub overlay: Overlay,
+    /// The last failed operation; cleared by the next successful one.
+    pub error: Option<String>,
+    /// Problem found at startup (e.g. running on an in-memory database); stays for the session.
+    pub warning: Option<String>,
+    /// The database couldn't be opened: a blocking screen replaces the app until the user retries,
+    /// quits, or chooses to continue on a scratch database.
+    blocked: bool,
+    /// Pinned windows sink behind other windows whenever they lose focus.
+    pub pinned: bool,
+    /// Compact "My Day" view: today's tasks only, always on top. Separate from pin-to-background.
+    pub focus_mode: bool,
+    /// Inner size before entering focus mode, restored on exit.
+    full_inner: Option<egui::Vec2>,
+    was_focused: bool,
+}
+
+/// Storage key for `App::pinned`.
+pub const PINNED_KEY: &str = "pinned";
+
+/// Storage key for `App::focus_mode`.
+pub const FOCUS_KEY: &str = "focus_mode";
+
+/// Default minimum for the full app. Focus mode temporarily lowers this so 380px can stick.
+pub const FULL_MIN: [f32; 2] = [900.0, 560.0];
+const FOCUS_MIN: [f32; 2] = [320.0, 400.0];
+const FOCUS_SIZE: [f32; 2] = [380.0, 560.0];
+
+/// Windows draws its own caption buttons and resize edges on a borderless window. macOS and
+/// Linux keep the native frame (winit can't start an edge-resize drag everywhere), so the
+/// in-app bar there only holds the logo, search and the app's own buttons.
+pub const CUSTOM_CHROME: bool = cfg!(windows);
+
+impl App {
+    pub fn new(db: Db, startup_warning: Option<String>) -> App {
+        let today = Local::now().date_naive();
+        let mut app = App {
+            cache: Cache::empty(today),
+            db,
+            screen: Screen::Today,
+            selected: None,
+            scroll_to_selected: false,
+            draft: Draft::default(),
+            goal_draft: GoalDraft { stale: true, ..Default::default() },
+            area_filter: None,
+            metric_sel: None,
+            data: ui::data::DataState::default(),
+            overlay: Overlay::None,
+            error: None,
+            blocked: startup_warning.is_some(),
+            warning: startup_warning,
+            pinned: false,
+            focus_mode: false,
+            full_inner: None,
+            was_focused: true,
+        };
+        app.reload();
+        app
+    }
+
+    /// Compact My Day: narrow always-on-top window with today's list. Pin and focus are exclusive.
+    pub fn set_focus_mode(&mut self, ctx: &egui::Context, on: bool) {
+        if on == self.focus_mode {
+            return;
+        }
+        if on {
+            let size = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
+            self.full_inner = size;
+            if self.pinned {
+                self.pinned = false;
+            }
+            self.focus_mode = true;
+            self.goto(Screen::Today);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+            // Min must drop before InnerSize, or the 900px full-app floor blocks compact width.
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(FOCUS_MIN[0], FOCUS_MIN[1])));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(FOCUS_SIZE[0], FOCUS_SIZE[1])));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title("My Day".into()));
+        } else {
+            self.focus_mode = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(FULL_MIN[0], FULL_MIN[1])));
+            let size = self.full_inner.take().unwrap_or(egui::vec2(1180.0, 700.0));
+            let size = egui::vec2(size.x.max(FULL_MIN[0]), size.y.max(FULL_MIN[1]));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title("Vector".into()));
+        }
+    }
+
+    /// Saves today's typed-but-unsaved text and effort before the cache replaces the draft.
+    /// Returns whether anything was written.
+    pub fn flush_draft(&mut self) -> bool {
+        let log = self.draft.to_log(&self.cache.daily);
+        if log == self.cache.daily {
+            return false;
+        }
+        match self.db.save_daily_log(&log) {
+            Ok(()) => {
+                self.cache.daily = log;
+                true
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn reload(&mut self) {
+        // Every reload (a mutation, midnight, ...) rebuilds the draft, so keep what was typed.
+        self.flush_draft();
+        let today = Local::now().date_naive();
+        match Cache::load(&self.db, today) {
+            Ok(c) => {
+                self.draft = Draft::from_log(&c.daily);
+                self.goal_draft.stale = true;
+                self.cache = c;
+            }
+            Err(e) => self.error = Some(format!("Could not load data: {e}")),
+        }
+        // An area can disappear (deleted or renamed elsewhere); fall back to all goals.
+        if self.area_filter.as_ref().is_some_and(|a| !self.cache.areas.contains(a)) {
+            self.area_filter = None;
+        }
+        if self.screen == Screen::Goals {
+            let visible = self.cache.goal_indices(self.area_filter.as_deref());
+            if !self.selected.is_some_and(|s| visible.contains(&s)) {
+                self.selected = visible.first().copied();
+            }
+        } else {
+            let n = self.list_len();
+            if self.selected.is_some_and(|s| s >= n) {
+                self.selected = n.checked_sub(1);
+            }
+        }
+    }
+
+    /// Runs a mutation, surfaces any error, and refreshes the cache.
+    pub fn run(&mut self, f: impl FnOnce(&Db) -> rusqlite::Result<()>) {
+        self.error = f(&self.db).err().map(|e| e.to_string());
+        self.reload();
+    }
+
+    /// Rows in the current screen's keyboard list (Goals is handled via `goal_indices`).
+    fn list_len(&self) -> usize {
+        match self.screen {
+            Screen::Inbox => self.cache.inbox_tasks().len(),
+            // Today's keyboard list is its tasks followed by the upcoming ones.
+            Screen::Today => self.cache.today_tasks().len() + self.cache.upcoming_tasks().len(),
+            Screen::Goals => self.cache.goal_indices(self.area_filter.as_deref()).len(),
+            Screen::Data => 0,
+        }
+    }
+
+    /// Switches screen (clearing any area filter) and selects the first row on Goals.
+    pub fn goto(&mut self, screen: Screen) {
+        self.screen = screen;
+        self.area_filter = None;
+        self.selected = if screen == Screen::Goals && !self.cache.goals.is_empty() { Some(0) } else { None };
+    }
+
+    /// Shows only one area's goals.
+    pub fn open_area(&mut self, name: &str) {
+        self.goto(Screen::Goals);
+        self.area_filter = Some(name.to_string());
+        self.selected = self.cache.goal_indices(Some(name)).first().copied();
+    }
+
+    fn move_selection(&mut self, delta: isize) {
+        // On Goals `selected` indexes all goals, so move within the visible subset.
+        let visible = (self.screen == Screen::Goals).then(|| self.cache.goal_indices(self.area_filter.as_deref()));
+        let n = visible.as_ref().map_or_else(|| self.list_len(), Vec::len) as isize;
+        if n == 0 {
+            self.selected = None;
+            return;
+        }
+        let pos = match &visible {
+            Some(v) => self.selected.and_then(|s| v.iter().position(|&i| i == s)),
+            None => self.selected,
+        };
+        let start = pos.map_or(if delta > 0 { -1 } else { n }, |s| s as isize);
+        let next = (start + delta).clamp(0, n - 1) as usize;
+        self.selected = Some(visible.map_or(next, |v| v[next]));
+        self.scroll_to_selected = true;
+    }
+
+    /// The task under the cursor on Today or Inbox.
+    fn selected_task(&self) -> Option<&Task> {
+        let sel = self.selected?;
+        match self.screen {
+            Screen::Today => {
+                let today = self.cache.today_tasks();
+                match sel.checked_sub(today.len()) {
+                    None => today.get(sel).copied(),
+                    Some(i) => self.cache.upcoming_tasks().get(i).copied(),
+                }
+            }
+            Screen::Inbox => self.cache.inbox_tasks().get(sel).copied(),
+            _ => None,
+        }
+    }
+
+    fn toggle_selected(&mut self) {
+        let Some((id, done)) = self.selected_task().map(|t| (t.id, t.done_at.is_some())) else { return };
+        let now = now_iso();
+        self.run(|db| db.set_task_done(id, if done { None } else { Some(now.as_str()) }));
+    }
+
+    /// Enter: reopen the selected task in quick add, or expand the selected goal's framework.
+    fn enter_selected(&mut self) {
+        if self.screen == Screen::Goals {
+            self.goal_draft.open_framework = self.selected.is_some();
+        } else if let Some(t) = self.selected_task() {
+            self.overlay = Overlay::QuickAdd(ui::overlay::QuickAddState::editing(t));
+        }
+    }
+
+    fn schedule_selected(&mut self) {
+        if let Some(t) = self.selected_task() {
+            self.overlay = Overlay::Schedule(ui::dialogs::ScheduleState::new(t));
+        }
+    }
+
+    /// Starts timing a task. Does nothing while another timer is running.
+    pub fn start_timer(&mut self, task_id: i64) {
+        if self.cache.timer.is_some() {
+            return;
+        }
+        let Some(title) = self.cache.tasks.iter().find(|t| t.id == task_id).map(|t| t.title.clone()) else { return };
+        let now = now_iso();
+        self.run(|db| db.start_timer(Some(task_id), &title, &now));
+    }
+
+    /// Opens the dialog that saves or discards the running timer.
+    pub fn open_stop_timer(&mut self) {
+        if let Some(t) = &self.cache.timer {
+            let secs = timer::elapsed_secs(t.started, Local::now().naive_local());
+            self.overlay = Overlay::StopTimer(ui::dialogs::StopTimerState::new(t, secs));
+        }
+    }
+
+    /// T: stop the running timer, or start one on the selected task.
+    fn toggle_timer(&mut self) {
+        if self.cache.timer.is_some() {
+            self.open_stop_timer();
+        } else if let Some(id) = self.selected_task().map(|t| t.id) {
+            self.start_timer(id);
+        }
+    }
+
+    /// N: a new goal on the Goals screen, a new task everywhere else.
+    fn new_item(&mut self) {
+        self.overlay = if self.screen == Screen::Goals {
+            let area = self.area_filter.clone().or_else(|| self.cache.areas.first().cloned()).unwrap_or_default();
+            Overlay::NewGoal(ui::dialogs::NewGoalState::new(&area))
+        } else {
+            Overlay::QuickAdd(ui::overlay::QuickAddState::new())
+        };
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // One timed repaint at midnight; refresh when the date has changed.
+        theme::repaint_at_midnight(ctx);
+        if Local::now().date_naive() != self.cache.today {
+            self.reload();
+        }
+        // A running timer repaints once a second, exactly when its clock changes.
+        if let Some(t) = &self.cache.timer {
+            let wait = timer::ms_to_next_tick(t.started, Local::now().naive_local());
+            ctx.request_repaint_after(std::time::Duration::from_millis(wait));
+        }
+        self.sync_window_level(ctx);
+        if !self.blocked {
+            self.handle_keys(ctx);
+        }
+        if CUSTOM_CHROME {
+            chrome::resize_edges(ctx);
+        }
+
+        self.titlebar(ctx);
+        if self.blocked {
+            self.overlay = Overlay::None;
+            self.blocked_screen(ctx);
+            return;
+        }
+        self.warning_banner(ctx);
+        self.footer(ctx);
+        if !self.focus_mode {
+            self.sidebar(ctx);
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::CANVAS)).show(ctx, |ui| {
+            if self.focus_mode {
+                ui::today::show(self, ui);
+            } else {
+                match self.screen {
+                    Screen::Inbox => ui::inbox::show(self, ui),
+                    Screen::Today => ui::today::show(self, ui),
+                    Screen::Goals => ui::goals::show(self, ui),
+                    Screen::Data => ui::data::show(self, ui),
+                }
+            }
+        });
+        ui::overlay::show(self, ctx);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(PINNED_KEY, self.pinned.to_string());
+        storage.set_string(FOCUS_KEY, self.focus_mode.to_string());
+    }
+
+    /// The window rect is restored by eframe; egui's own memory (scroll, open sections) is not.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(id: i64, goal: Option<i64>, due: Option<&str>, done: Option<&str>) -> Task {
+        Task {
+            id,
+            goal_id: goal,
+            milestone_id: None,
+            title: format!("t{id}"),
+            due_date: due.map(Into::into),
+            priority: "medium".into(),
+            tags: String::new(),
+            done_at: done.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn inbox_and_today_split_tasks() {
+        let today: NaiveDate = "2026-12-02".parse().unwrap();
+        let mut c = Cache::empty(today);
+        c.tasks = vec![
+            task(1, None, None, None),                        // inbox
+            task(2, Some(1), None, None),                     // goal task without a date -> Today
+            task(3, None, Some("2026-12-01"), None),          // overdue -> Today
+            task(4, None, Some("2026-12-03"), None),          // future -> neither
+            task(5, None, None, Some("2026-12-02T09:00:00")), // done today -> Today
+        ];
+        let ids = |v: Vec<&Task>| v.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(c.inbox_tasks()), [1]);
+        assert_eq!(ids(c.today_tasks()), [2, 3, 5]);
+        assert_eq!(ids(c.upcoming_tasks()), [4]); // dated for later: not lost, shown as upcoming
+        assert_eq!(c.today_progress(), (1, 3));
+    }
+
+    #[test]
+    fn reload_keeps_unsaved_draft_text() {
+        let mut app = App::new(Db::open_in_memory().unwrap(), None);
+        let rows =
+            |app: &App| -> i64 { app.db.conn.query_row("SELECT COUNT(*) FROM daily_logs", [], |r| r.get(0)).unwrap() };
+        app.reload(); // an untouched draft writes nothing
+        assert_eq!(rows(&app), 0);
+
+        // Typed but never tabbed out of, then something else reloads (a habit toggle, midnight).
+        app.draft.high = "  shipped it ".into();
+        app.reload();
+        assert_eq!(app.cache.daily.high_point.as_deref(), Some("shipped it"));
+        assert_eq!(app.draft.high, "shipped it");
+        assert_eq!(rows(&app), 1);
+    }
+
+    #[test]
+    fn error_clears_on_success_but_startup_warning_stays() {
+        let mut app = App::new(Db::open_in_memory().unwrap(), Some("in memory".into()));
+        app.run(|db| db.conn.execute_batch("SELECT * FROM no_such_table"));
+        assert!(app.error.is_some());
+        app.run(|_| Ok(()));
+        assert!(app.error.is_none());
+        assert_eq!(app.warning.as_deref(), Some("in memory"));
+    }
+
+    #[test]
+    fn a_startup_warning_blocks_the_app_until_dismissed() {
+        assert!(App::new(Db::open_in_memory().unwrap(), Some("x".into())).blocked);
+        assert!(!App::new(Db::open_in_memory().unwrap(), None).blocked);
+    }
+
+    #[test]
+    fn ctrl_k_opens_search_and_is_not_left_for_text_fields() {
+        let mut app = App::new(Db::open_in_memory().unwrap(), None);
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key {
+            key: egui::Key::K,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        ctx.begin_pass(raw);
+        app.handle_keys(&ctx);
+        // A text field handles Ctrl+K as "delete to end of line" unless the chord was consumed.
+        let left_over = ctx.input(|i| i.key_pressed(egui::Key::K));
+        let _ = ctx.end_pass();
+        assert!(matches!(app.overlay, Overlay::Search(_)));
+        assert!(!left_over);
+    }
+}

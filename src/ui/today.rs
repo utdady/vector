@@ -171,7 +171,8 @@ fn habits_section(ui: &mut Ui, habits: &[HabitView], acts: &mut Vec<Act>) {
             // Day-wise streak in a fixed column so the pips line up between rows.
             ui.allocate_ui_with_layout(vec2(STREAK_W, 20.0), Layout::right_to_left(Align::Center), |ui| {
                 let color = if h.streak > 0 { theme::ACCENT_TEXT } else { theme::MUTED };
-                ui.label(RichText::new(format!("{}d", h.streak)).monospace().size(12.0).color(color));
+                let unit = if target >= 7 { "d" } else { "w" };
+                ui.label(RichText::new(format!("{}{unit}", h.streak)).monospace().size(12.0).color(color));
             });
             theme::pips(ui, h.week_count.min(target) as usize, target as usize);
             ui.label(RichText::new(format!("{}/{}", h.week_count, target)).monospace().size(12.0).color(theme::TEXT_2));

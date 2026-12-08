@@ -37,7 +37,7 @@ On Windows the result is a single file, `target\release\vector.exe` (no console 
 
 ## Licenses
 
-Application code is yours to license as you like when you publish the repo. The UI embeds **Inter** and **JetBrains Mono** under the SIL Open Font License 1.1; see `assets/fonts/`.
+Vector is licensed under the [MIT License](LICENSE). The UI embeds **Inter** and **JetBrains Mono** under the SIL Open Font License 1.1; see `assets/fonts/`.
 
 ## Data
 

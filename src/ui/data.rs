@@ -32,9 +32,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
             card(ui, "IMPORT", |ui| {
                 ui.label(
-                    RichText::new("Goals whose title already exists are skipped, so importing twice is safe.")
-                        .size(12.0)
-                        .color(theme::MUTED),
+                    RichText::new(
+                        "Matching titles update the existing goal. New titles are added. \
+                         Renaming a goal in the JSON creates a new one.",
+                    )
+                    .size(12.0)
+                    .color(theme::MUTED),
                 );
                 ui.add_space(8.0);
                 match &app.data.pending {
@@ -47,16 +50,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         ui.label(RichText::new(name).color(theme::TEXT));
                         ui.label(
                             RichText::new(format!(
-                                "Will add {} goals, {} milestones, {} metrics, {} habits, {} tasks",
-                                p.goals, p.milestones, p.metrics, p.habits, p.tasks
+                                "Will add {} goals, update {}, touching {} milestones, {} metrics, {} habits, {} tasks",
+                                p.goals, p.updated, p.milestones, p.metrics, p.habits, p.tasks
                             ))
                             .color(theme::TEXT_2),
                         );
                         if !p.skipped.is_empty() {
                             ui.label(
-                                RichText::new(format!("Skipping existing: {}", p.skipped.join(", ")))
-                                    .size(12.0)
-                                    .color(theme::AMBER),
+                                RichText::new(format!(
+                                    "Duplicate titles in file (kept first): {}",
+                                    p.skipped.join(", ")
+                                ))
+                                .size(12.0)
+                                .color(theme::AMBER),
                             );
                         }
                         ui.add_space(8.0);
@@ -147,8 +153,8 @@ fn import(app: &mut App) {
         Ok(p) => (
             false,
             format!(
-                "Imported {} goals, {} milestones, {} metrics, {} habits, {} tasks.",
-                p.goals, p.milestones, p.metrics, p.habits, p.tasks
+                "Added {} goals, updated {}, touching {} milestones, {} metrics, {} habits, {} tasks.",
+                p.goals, p.updated, p.milestones, p.metrics, p.habits, p.tasks
             ),
         ),
         Err(e) => (true, e),

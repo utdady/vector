@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use chrono::NaiveDate;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::db::Db;
 use crate::models::*;
@@ -17,12 +17,15 @@ pub const MAX_PLAN_DAYS: i64 = 3650;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Preview {
+    /// Brand-new goals that will be inserted.
     pub goals: usize,
+    /// Existing goals (matched by title) that will be updated.
+    pub updated: usize,
     pub milestones: usize,
     pub metrics: usize,
     pub habits: usize,
     pub tasks: usize,
-    /// Goals not imported because a goal with the same title already exists (or repeats in the file).
+    /// Duplicate titles inside the file (only the first of each is kept).
     pub skipped: Vec<String>,
 }
 
@@ -101,96 +104,215 @@ pub fn validate(t: &Template) -> Result<(), String> {
     Ok(())
 }
 
-/// Splits the template's goals into those that will be created and the titles that are skipped.
-fn split<'a>(conn: &Connection, t: &'a Template) -> Result<(Vec<&'a TemplateGoal>, Vec<String>), String> {
+type SplitGoals<'a> = (Vec<&'a TemplateGoal>, Vec<(i64, &'a TemplateGoal)>, Vec<String>);
+
+/// Partitions template goals into inserts, updates (existing title), and in-file duplicates.
+fn split<'a>(conn: &Connection, t: &'a Template) -> Result<SplitGoals<'a>, String> {
     let mut seen = HashSet::new();
-    let (mut new, mut skipped) = (Vec::new(), Vec::new());
+    let (mut new, mut updated, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
     for g in &t.goals {
         let key = g.title.trim().to_lowercase();
-        let exists: bool = conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM goals WHERE lower(title)=?1)", [&key], |r| r.get(0))
-            .map_err(db_err)?;
-        if exists || !seen.insert(key) {
+        if !seen.insert(key.clone()) {
             skipped.push(g.title.clone());
-        } else {
-            new.push(g);
+            continue;
+        }
+        let existing: Option<i64> = conn
+            .query_row("SELECT id FROM goals WHERE lower(title)=?1", [&key], |r| r.get(0))
+            .optional()
+            .map_err(db_err)?;
+        match existing {
+            Some(id) => updated.push((id, g)),
+            None => new.push(g),
         }
     }
-    Ok((new, skipped))
+    Ok((new, updated, skipped))
 }
 
-fn count(new: &[&TemplateGoal], skipped: Vec<String>) -> Preview {
+fn count(new: &[&TemplateGoal], updated: &[(i64, &TemplateGoal)], skipped: Vec<String>) -> Preview {
+    let children = new.iter().copied().chain(updated.iter().map(|(_, g)| *g));
     Preview {
         goals: new.len(),
-        milestones: new.iter().map(|g| g.milestones.len()).sum(),
-        metrics: new.iter().map(|g| g.metrics.len()).sum(),
-        habits: new.iter().map(|g| g.habits.len()).sum(),
-        tasks: new.iter().map(|g| g.tasks.len()).sum(),
+        updated: updated.len(),
+        milestones: children.clone().map(|g| g.milestones.len()).sum(),
+        metrics: children.clone().map(|g| g.metrics.len()).sum(),
+        habits: children.clone().map(|g| g.habits.len()).sum(),
+        tasks: children.map(|g| g.tasks.len()).sum(),
         skipped,
     }
 }
 
-/// What an import would create, without writing anything.
-pub fn preview(db: &Db, t: &Template) -> Result<Preview, String> {
-    validate(t)?;
-    let (new, skipped) = split(&db.conn, t)?;
-    Ok(count(&new, skipped))
-}
-
-/// Imports all new goals in a single transaction (all or nothing).
-pub fn import(db: &mut Db, t: &Template) -> Result<Preview, String> {
-    validate(t)?;
-    let (new, skipped) = split(&db.conn, t)?;
-    let tx = db.conn.transaction().map_err(db_err)?;
-    for g in &new {
-        let area = crate::db::ensure_area(&tx, &g.category).map_err(db_err)?;
+fn insert_goal(tx: &Connection, g: &TemplateGoal) -> Result<i64, String> {
+    let area = crate::db::ensure_area(tx, &g.category).map_err(db_err)?;
+    tx.execute(
+        "INSERT INTO goals (title,category,why,start_date,plan_days,problem,root_cause,design)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        rusqlite::params![g.title.trim(), area, g.why, g.start_date, g.plan_days, g.problem, g.root_cause, g.design],
+    )
+    .map_err(db_err)?;
+    let gid = tx.last_insert_rowid();
+    for m in &g.milestones {
         tx.execute(
-            "INSERT INTO goals (title,category,why,start_date,plan_days,problem,root_cause,design)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            rusqlite::params![
-                g.title.trim(),
-                area,
-                g.why,
-                g.start_date,
-                g.plan_days,
-                g.problem,
-                g.root_cause,
-                g.design
-            ],
+            "INSERT INTO milestones (goal_id,day,title) VALUES (?1,?2,?3)",
+            rusqlite::params![gid, m.day, m.title],
         )
         .map_err(db_err)?;
-        let gid = tx.last_insert_rowid();
-        for m in &g.milestones {
-            tx.execute(
-                "INSERT INTO milestones (goal_id,day,title) VALUES (?1,?2,?3)",
-                rusqlite::params![gid, m.day, m.title],
-            )
+    }
+    for m in &g.metrics {
+        tx.execute(
+            "INSERT INTO metrics (goal_id,name,unit,baseline,target,direction) VALUES (?1,?2,?3,?4,?5,?6)",
+            rusqlite::params![gid, m.name, m.unit, m.baseline, m.target, m.direction],
+        )
+        .map_err(db_err)?;
+    }
+    for h in &g.habits {
+        tx.execute(
+            "INSERT INTO habits (goal_id,name,target_per_week) VALUES (?1,?2,?3)",
+            rusqlite::params![gid, h.name, h.target_per_week],
+        )
+        .map_err(db_err)?;
+    }
+    for task in &g.tasks {
+        tx.execute(
+            "INSERT INTO tasks (goal_id,title,due_date,priority) VALUES (?1,?2,?3,?4)",
+            rusqlite::params![gid, task.title, task.due_date, task.priority],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(gid)
+}
+
+/// Updates goal fields and upserts children by day/name/title. Does not delete extras (preserves
+/// done milestones, metric history, habit logs, and completed tasks).
+fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal) -> Result<(), String> {
+    let area = crate::db::ensure_area(tx, &g.category).map_err(db_err)?;
+    tx.execute(
+        "UPDATE goals SET category=?1, why=?2, start_date=?3, plan_days=?4, problem=?5, root_cause=?6, design=?7
+         WHERE id=?8",
+        rusqlite::params![area, g.why, g.start_date, g.plan_days, g.problem, g.root_cause, g.design, gid],
+    )
+    .map_err(db_err)?;
+    for m in &g.milestones {
+        let existing: Option<i64> = tx
+            .query_row("SELECT id FROM milestones WHERE goal_id=?1 AND day=?2", rusqlite::params![gid, m.day], |r| {
+                r.get(0)
+            })
+            .optional()
             .map_err(db_err)?;
-        }
-        for m in &g.metrics {
-            tx.execute(
-                "INSERT INTO metrics (goal_id,name,unit,baseline,target,direction) VALUES (?1,?2,?3,?4,?5,?6)",
-                rusqlite::params![gid, m.name, m.unit, m.baseline, m.target, m.direction],
-            )
-            .map_err(db_err)?;
-        }
-        for h in &g.habits {
-            tx.execute(
-                "INSERT INTO habits (goal_id,name,target_per_week) VALUES (?1,?2,?3)",
-                rusqlite::params![gid, h.name, h.target_per_week],
-            )
-            .map_err(db_err)?;
-        }
-        for task in &g.tasks {
-            tx.execute(
-                "INSERT INTO tasks (goal_id,title,due_date,priority) VALUES (?1,?2,?3,?4)",
-                rusqlite::params![gid, task.title, task.due_date, task.priority],
-            )
-            .map_err(db_err)?;
+        match existing {
+            Some(id) => {
+                tx.execute("UPDATE milestones SET title=?1 WHERE id=?2", rusqlite::params![m.title, id])
+                    .map_err(db_err)?;
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO milestones (goal_id,day,title) VALUES (?1,?2,?3)",
+                    rusqlite::params![gid, m.day, m.title],
+                )
+                .map_err(db_err)?;
+            }
         }
     }
+    for m in &g.metrics {
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM metrics WHERE goal_id=?1 AND lower(name)=lower(?2)",
+                rusqlite::params![gid, m.name],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match existing {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE metrics SET name=?1, unit=?2, baseline=?3, target=?4, direction=?5 WHERE id=?6",
+                    rusqlite::params![m.name, m.unit, m.baseline, m.target, m.direction, id],
+                )
+                .map_err(db_err)?;
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO metrics (goal_id,name,unit,baseline,target,direction) VALUES (?1,?2,?3,?4,?5,?6)",
+                    rusqlite::params![gid, m.name, m.unit, m.baseline, m.target, m.direction],
+                )
+                .map_err(db_err)?;
+            }
+        }
+    }
+    for h in &g.habits {
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM habits WHERE goal_id=?1 AND lower(name)=lower(?2)",
+                rusqlite::params![gid, h.name],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match existing {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE habits SET name=?1, target_per_week=?2 WHERE id=?3",
+                    rusqlite::params![h.name, h.target_per_week, id],
+                )
+                .map_err(db_err)?;
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO habits (goal_id,name,target_per_week) VALUES (?1,?2,?3)",
+                    rusqlite::params![gid, h.name, h.target_per_week],
+                )
+                .map_err(db_err)?;
+            }
+        }
+    }
+    for task in &g.tasks {
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM tasks WHERE goal_id=?1 AND lower(title)=lower(?2) AND done_at IS NULL",
+                rusqlite::params![gid, task.title],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match existing {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE tasks SET due_date=?1, priority=?2 WHERE id=?3",
+                    rusqlite::params![task.due_date, task.priority, id],
+                )
+                .map_err(db_err)?;
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO tasks (goal_id,title,due_date,priority) VALUES (?1,?2,?3,?4)",
+                    rusqlite::params![gid, task.title, task.due_date, task.priority],
+                )
+                .map_err(db_err)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What an import would create or update, without writing anything.
+pub fn preview(db: &Db, t: &Template) -> Result<Preview, String> {
+    validate(t)?;
+    let (new, updated, skipped) = split(&db.conn, t)?;
+    Ok(count(&new, &updated, skipped))
+}
+
+/// Inserts new goals and updates existing ones (matched by title) in one transaction.
+pub fn import(db: &mut Db, t: &Template) -> Result<Preview, String> {
+    validate(t)?;
+    let (new, updated, skipped) = split(&db.conn, t)?;
+    let tx = db.conn.transaction().map_err(db_err)?;
+    for g in &new {
+        insert_goal(&tx, g)?;
+    }
+    for (gid, g) in &updated {
+        update_goal(&tx, *gid, g)?;
+    }
     tx.commit().map_err(db_err)?;
-    Ok(count(&new, skipped))
+    Ok(count(&new, &updated, skipped))
 }
 
 /// Current plan structure in template v2 form (open tasks that belong to a goal only).
@@ -289,15 +411,24 @@ mod tests {
     }
 
     #[test]
-    fn reimport_skips_existing_goals() {
+    fn reimport_updates_existing_goals() {
         let mut db = Db::open_in_memory().unwrap();
         let t = parse(SMALL).unwrap();
         import(&mut db, &t).unwrap();
-        let again = import(&mut db, &t).unwrap();
-        assert_eq!(again.goals, 0);
-        assert_eq!(again.skipped, ["Run"]);
+        let mut edited = t.clone();
+        edited.goals[0].why = Some("Because hills".into());
+        edited.goals[0].plan_days = 45;
+        edited.goals[0].habits[0].target_per_week = 5;
+        edited.goals[0].tasks[0].priority = "low".into();
+        let again = import(&mut db, &edited).unwrap();
+        assert_eq!((again.goals, again.updated), (0, 1));
+        assert!(again.skipped.is_empty());
         assert_eq!(db.list_goals().unwrap().len(), 1);
-        assert_eq!(db.list_habits().unwrap().len(), 1);
+        let g = &db.list_goals().unwrap()[0];
+        assert_eq!(g.why.as_deref(), Some("Because hills"));
+        assert_eq!(g.plan_days, 45);
+        assert_eq!(db.list_habits().unwrap()[0].target_per_week, 5);
+        assert_eq!(db.list_tasks(false).unwrap()[0].priority, "low");
     }
 
     #[test]

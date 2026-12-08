@@ -419,15 +419,16 @@ impl Db {
         )
     }
 
-    /// Consecutive days with a check-in, ending today (or yesterday if today isn't logged yet).
-    pub fn habit_streak(&self, habit_id: i64, today: NaiveDate) -> rusqlite::Result<u32> {
+    /// Streak for a habit. Daily habits (`target` 7) use consecutive days; otherwise consecutive
+    /// weeks that met the weekly target (so a 5/week habit does not break over a weekend).
+    pub fn habit_streak(&self, habit_id: i64, today: NaiveDate, target: i64) -> rusqlite::Result<u32> {
         let mut st =
             self.conn.prepare("SELECT date FROM habit_logs WHERE habit_id=?1 AND date<=?2 ORDER BY date DESC")?;
         let dates: Vec<NaiveDate> = st
             .query_map(params![habit_id, today.to_string()], |r| r.get::<_, String>(0))?
             .filter_map(|s| s.ok()?.parse().ok())
             .collect();
-        Ok(streak_from(&dates, today))
+        Ok(if target >= 7 { streak_from(&dates, today) } else { week_streak_from(&dates, today, target) })
     }
 
     // ---------- Tasks ----------
@@ -633,6 +634,37 @@ pub fn streak_from(dates_desc: &[NaiveDate], today: NaiveDate) -> u32 {
     n
 }
 
+fn monday_of(d: NaiveDate) -> NaiveDate {
+    d - Duration::days(d.weekday().num_days_from_monday() as i64)
+}
+
+/// Consecutive weeks that hit `target` check-ins. The current week counts only once it has
+/// already met the target; otherwise the streak is built from earlier completed weeks.
+pub fn week_streak_from(dates: &[NaiveDate], today: NaiveDate, target: i64) -> u32 {
+    if target <= 0 {
+        return 0;
+    }
+    let mut week_start = monday_of(today);
+    let mut n = 0u32;
+    let mut skip_partial = true;
+    for _ in 0..520 {
+        let week_end = week_start + Duration::days(6);
+        let end = today.min(week_end);
+        let count = dates.iter().filter(|d| **d >= week_start && **d <= end).count() as i64;
+        if count >= target {
+            n += 1;
+            skip_partial = false;
+            week_start -= Duration::days(7);
+        } else if skip_partial {
+            skip_partial = false;
+            week_start -= Duration::days(7);
+        } else {
+            break;
+        }
+    }
+    n
+}
+
 /// Calendar date of a milestone: `start_date + day`. `None` until a start date is set.
 pub fn milestone_date(start: Option<&str>, day: i64) -> Option<NaiveDate> {
     add_days(start?.parse().ok()?, day)
@@ -786,6 +818,32 @@ mod tests {
     }
 
     #[test]
+    fn week_streak_survives_weekends() {
+        let d = |s| date(s);
+        // Target 5: Mon–Fri logged, Friday today → current week met → 1w.
+        let fri = d("2026-12-04");
+        let this_week: Vec<_> =
+            ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"].iter().map(|s| d(s)).collect();
+        assert_eq!(week_streak_from(&this_week, fri, 5), 1);
+        // Wed with only 3 check-ins, but last week hit 5 → still 1w (partial current week skipped).
+        let wed = d("2026-12-02");
+        let mut dates = vec![d("2026-11-30"), d("2026-12-01"), d("2026-12-02")];
+        for day in ["2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28"] {
+            dates.push(d(day));
+        }
+        assert_eq!(week_streak_from(&dates, wed, 5), 1);
+        // Older met week with a gap since then → 0.
+        assert_eq!(
+            week_streak_from(
+                &[d("2026-11-17"), d("2026-11-18"), d("2026-11-19"), d("2026-11-20"), d("2026-11-21")],
+                wed,
+                5
+            ),
+            0
+        );
+    }
+
+    #[test]
     fn habit_toggle_streak_and_week_count() {
         let db = Db::open_in_memory().unwrap();
         let g = seed_goal(&db);
@@ -796,9 +854,12 @@ mod tests {
             assert!(db.toggle_habit(h, date(day)).unwrap());
         }
         assert_eq!(db.habit_week_count(h, wed).unwrap(), 3); // Sunday 29th is last week
-        assert_eq!(db.habit_streak(h, wed).unwrap(), 4);
+                                                             // 3/5 this week → week streak 0 until the target is met (or a prior week was).
+        assert_eq!(db.habit_streak(h, wed, 5).unwrap(), 0);
+        // Daily target still uses day streaks.
+        assert_eq!(db.habit_streak(h, wed, 7).unwrap(), 4);
         assert!(!db.toggle_habit(h, wed).unwrap()); // untoggle today
-        assert_eq!(db.habit_streak(h, wed).unwrap(), 3); // yesterday still counts
+        assert_eq!(db.habit_streak(h, wed, 7).unwrap(), 3); // yesterday still counts
     }
 
     #[test]

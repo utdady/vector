@@ -1,8 +1,11 @@
 [package]
 name = "vector"
-version = "0.1.9"
+version = "0.1.10"
 edition = "2021"
 rust-version = "1.92" # rfd 0.18 needs 1.92; the MSRV job builds on exactly this version
+license = "MIT"
+repository = "https://github.com/utdady/vector"
+description = "A small native app for goals, tasks and daily effort"
 
 [dependencies]
 # eframe and egui must stay on the identical version (default features = glow backend).

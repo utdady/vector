@@ -494,8 +494,9 @@ fn habits(ui: &mut Ui, cache: &Cache, g: &GoalView) {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let target = h.habit.target_per_week;
                 let color = if h.streak > 0 { theme::ACCENT_TEXT } else { theme::MUTED };
+                let unit = if target >= 7 { "d" } else { "w" };
                 ui.allocate_ui_with_layout(vec2(36.0, 20.0), Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{}d", h.streak)).monospace().size(12.0).color(color));
+                    ui.label(RichText::new(format!("{}{unit}", h.streak)).monospace().size(12.0).color(color));
                 });
                 theme::pips(ui, h.week_count.min(target) as usize, target as usize);
                 ui.label(
