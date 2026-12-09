@@ -11,8 +11,11 @@ use eframe::egui;
 
 use crate::db::Db;
 use crate::models::*;
+use crate::notify::{self, HabitSnap, Notification, PlanInput, Settings as NotifySettings, TaskSnap};
 use crate::ui::overlay::Overlay;
 use crate::{theme, timer, ui};
+#[cfg(not(test))]
+use crate::toast;
 
 pub fn now_iso() -> String {
     Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
@@ -69,6 +72,7 @@ pub struct Cache {
     /// All open tasks plus tasks completed today.
     pub tasks: Vec<Task>,
     pub habits: Vec<HabitView>,
+    pub recurrences: Vec<Recurrence>,
     pub daily: DailyLog,
     pub weekly_effort: Option<f64>,
     /// The running task timer, if any.
@@ -85,6 +89,7 @@ impl Cache {
             goals: Vec::new(),
             tasks: Vec::new(),
             habits: Vec::new(),
+            recurrences: Vec::new(),
             daily: DailyLog { date: today.to_string(), ..Default::default() },
             weekly_effort: None,
             timer: None,
@@ -131,6 +136,7 @@ impl Cache {
             goals,
             tasks,
             habits,
+            recurrences: db.list_recurrences()?,
             daily: db.get_daily_log(today)?.unwrap_or_else(|| DailyLog { date: today_s, ..Default::default() }),
             weekly_effort: db.weekly_effort(today)?,
             timer: db.active_timer()?,
@@ -273,6 +279,11 @@ pub struct App {
     pub metric_sel: Option<i64>,
     pub data: ui::data::DataState,
     pub overlay: Overlay,
+    /// In-app notification queue (highest-ranked pending item).
+    pub notice: Option<Notification>,
+    /// Unread count for sidebar badge.
+    pub notice_unread: usize,
+    pub notify_settings: NotifySettings,
     /// The last failed operation; cleared by the next successful one.
     pub error: Option<String>,
     /// Problem found at startup (e.g. running on an in-memory database); stays for the session.
@@ -320,6 +331,9 @@ impl App {
             metric_sel: None,
             data: ui::data::DataState::default(),
             overlay: Overlay::None,
+            notice: None,
+            notice_unread: 0,
+            notify_settings: NotifySettings::default(),
             error: None,
             blocked: startup_warning.is_some(),
             warning: startup_warning,
@@ -329,6 +343,11 @@ impl App {
             was_focused: true,
         };
         app.reload();
+        #[cfg(not(test))]
+        {
+            let wake = notify::next_wake(Local::now().naive_local(), &app.notify_settings);
+            let _ = toast::schedule_wake(wake);
+        }
         app
     }
 
@@ -388,6 +407,9 @@ impl App {
         if let Err(e) = self.db.generate_recurrences(today) {
             self.error = Some(format!("Could not generate recurring tasks: {e}"));
         }
+        if let Ok(s) = self.db.notification_settings() {
+            self.notify_settings = s;
+        }
         match Cache::load(&self.db, today) {
             Ok(c) => {
                 self.draft = Draft::from_log(&c.daily);
@@ -410,6 +432,56 @@ impl App {
             if self.selected.is_some_and(|s| s >= n) {
                 self.selected = n.checked_sub(1);
             }
+        }
+        self.refresh_notifications(false);
+    }
+
+    /// Recompute in-app notices. `window_focused` suppresses when the window has focus.
+    pub fn refresh_notifications(&mut self, window_focused: bool) {
+        let now = Local::now().naive_local();
+        let today = now.date();
+        let shown = self.db.notification_shown_today(today).unwrap_or_default();
+        let input = PlanInput {
+            tasks: self
+                .cache
+                .tasks
+                .iter()
+                .map(|t| TaskSnap {
+                    id: t.id,
+                    title: t.title.clone(),
+                    due_date: t.due_date.as_deref().and_then(|s| s.parse().ok()),
+                    done: t.done_at.is_some(),
+                    priority: t.priority.clone(),
+                })
+                .collect(),
+            habits: self
+                .cache
+                .habits
+                .iter()
+                .map(|h| HabitSnap {
+                    id: h.habit.id,
+                    name: h.habit.name.clone(),
+                    target_per_week: h.habit.target_per_week,
+                    week_count: h.week_count,
+                    logged_today: h.logged_today,
+                })
+                .collect(),
+            effort_logged: self.cache.daily.effort_pct.is_some(),
+            timer_running_since: self.cache.timer.as_ref().map(|t| t.started),
+            shown_today: shown,
+            focus_session_active: self.cache.timer.is_some() && self.focus_mode,
+            window_focused,
+        };
+        let notes = notify::plan(&input, now, &self.notify_settings);
+        self.notice_unread = notes.len();
+        self.notice = notes.into_iter().next();
+    }
+
+    pub fn dismiss_notice(&mut self, action: &str) {
+        if let Some(n) = self.notice.take() {
+            let fire = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+            let _ = self.db.log_notification(n.kind, n.subject_id, &fire, action);
+            self.notice_unread = self.notice_unread.saturating_sub(1);
         }
     }
 
@@ -587,6 +659,7 @@ impl eframe::App for App {
             return;
         }
         self.warning_banner(ctx);
+        self.notice_banner(ctx);
         self.footer(ctx);
         if !self.focus_mode {
             self.sidebar(ctx);

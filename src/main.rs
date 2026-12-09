@@ -4,17 +4,21 @@
 mod app;
 mod db;
 mod models;
+mod notify;
 mod quickadd;
 mod recur;
 mod single_instance;
 mod template;
 mod theme;
 mod timer;
+mod toast;
 mod ui;
 
+use chrono::Local;
 use eframe::egui;
 
 use crate::db::Db;
+use crate::notify::{HabitSnap, PlanInput, TaskSnap};
 
 /// Opens the database. If that fails the app starts on a scratch in-memory database behind a
 /// blocking screen (see `App::blocked`): nothing entered on it survives closing the app.
@@ -34,6 +38,15 @@ fn window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--notify") {
+        run_notify_once();
+        return Ok(());
+    }
+    if let Some(uri) = args.iter().find(|a| a.starts_with("vector://")) {
+        run_uri(uri);
+        return Ok(());
+    }
     if !single_instance::acquire() {
         return Ok(());
     }
@@ -62,4 +75,83 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+fn run_notify_once() {
+    let Ok(db) = Db::open_default() else { return };
+    let now = Local::now().naive_local();
+    let today = now.date();
+    let _ = db.generate_recurrences(today);
+    let settings = db.notification_settings().unwrap_or_default();
+    let shown = db.notification_shown_today(today).unwrap_or_default();
+    let input = plan_input_from_db(&db, today, shown, false, false);
+    let notes = notify::plan(&input, now, &settings);
+    let fire = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+    for n in &notes {
+        let _ = toast::show(n);
+        let _ = db.log_notification(n.kind, n.subject_id, &fire, "shown");
+    }
+    let wake = notify::next_wake(now, &settings);
+    let _ = toast::schedule_wake(wake);
+}
+
+fn run_uri(uri: &str) {
+    let Some(action) = toast::parse_uri(uri) else { return };
+    let Ok(db) = Db::open_default() else { return };
+    let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+    match action {
+        toast::UriAction::Done(id) => {
+            let _ = db.set_task_done(id, Some(&now));
+            let _ = db.log_notification(notify::Kind::DueTask, Some(id), &now, "done");
+        }
+        toast::UriAction::Snooze(id) => {
+            let _ = db.log_notification(notify::Kind::DueTask, Some(id), &now, "snooze");
+        }
+    }
+}
+
+fn plan_input_from_db(
+    db: &Db,
+    today: chrono::NaiveDate,
+    shown: Vec<(notify::Kind, Option<i64>)>,
+    focus_session_active: bool,
+    window_focused: bool,
+) -> PlanInput {
+    let today_s = today.to_string();
+    let tasks = db
+        .list_tasks(true)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t.done_at.as_deref().is_none_or(|d| d.starts_with(&today_s)))
+        .map(|t| TaskSnap {
+            id: t.id,
+            title: t.title,
+            due_date: t.due_date.as_deref().and_then(|s| s.parse().ok()),
+            done: t.done_at.is_some(),
+            priority: t.priority,
+        })
+        .collect();
+    let mut habits = Vec::new();
+    if let Ok(list) = db.list_habits() {
+        for h in list {
+            habits.push(HabitSnap {
+                id: h.id,
+                name: h.name.clone(),
+                target_per_week: h.target_per_week,
+                week_count: db.habit_week_count(h.id, today).unwrap_or(0),
+                logged_today: db.habit_logged(h.id, today).unwrap_or(false),
+            });
+        }
+    }
+    let effort_logged = db.get_daily_log(today).ok().flatten().and_then(|l| l.effort_pct).is_some();
+    let timer_running_since = db.active_timer().ok().flatten().map(|t| t.started);
+    PlanInput {
+        tasks,
+        habits,
+        effort_logged,
+        timer_running_since,
+        shown_today: shown,
+        focus_session_active,
+        window_focused,
+    }
 }

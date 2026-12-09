@@ -129,8 +129,29 @@ CREATE UNIQUE INDEX idx_tasks_occurrence ON tasks(recurrence_id, occurrence_date
     WHERE recurrence_id IS NOT NULL AND occurrence_date IS NOT NULL;
 ";
 
+/// Notification settings and action log (feedback / de-dupe).
+const SCHEMA_V5: &str = "
+CREATE TABLE notification_settings (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    quiet_start TEXT,
+    quiet_end   TEXT,
+    daily_cap   INTEGER NOT NULL DEFAULT 3 CHECK (daily_cap BETWEEN 0 AND 20),
+    enabled_json TEXT NOT NULL DEFAULT '{}'
+);
+INSERT OR IGNORE INTO notification_settings (id) VALUES (1);
+CREATE TABLE notification_log (
+    id         INTEGER PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    subject_id INTEGER,
+    fire_at    TEXT NOT NULL,
+    shown_at   TEXT,
+    action     TEXT
+);
+CREATE INDEX idx_notification_log_day ON notification_log(fire_at);
+";
+
 /// The newest schema version this build can open.
-const LATEST_VERSION: i64 = 4;
+const LATEST_VERSION: i64 = 5;
 
 pub struct Db {
     pub conn: Connection,
@@ -227,6 +248,9 @@ impl Db {
         }
         if version < 4 {
             conn.execute_batch(&format!("BEGIN; {SCHEMA_V4} PRAGMA user_version=4; COMMIT;"))?;
+        }
+        if version < 5 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V5} PRAGMA user_version=5; COMMIT;"))?;
         }
         Ok(Db { conn })
     }
@@ -516,8 +540,36 @@ impl Db {
     }
 
     /// `now` is stored as `done_at` (e.g. an ISO timestamp); pass `None` to reopen.
+    /// Completing an after-completion series instance schedules the next due from the done date.
     pub fn set_task_done(&self, id: i64, now: Option<&str>) -> rusqlite::Result<()> {
+        let link: Option<(i64, Option<String>)> = self
+            .conn
+            .query_row("SELECT recurrence_id, occurrence_date FROM tasks WHERE id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?
+            .and_then(|(rid, occ): (Option<i64>, Option<String>)| rid.map(|id| (id, occ)));
         self.conn.execute("UPDATE tasks SET done_at=?1 WHERE id=?2", params![now, id])?;
+        if let (Some(now), Some((rid, _))) = (now, link) {
+            if let Some(series) = self.get_recurrence(rid)? {
+                if let Ok(rule) = serde_json::from_str::<crate::recur::Rule>(&series.rule_json) {
+                    if rule.anchor == crate::recur::Anchor::AfterCompletion {
+                        let done_day = now.get(..10).and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+                        if let Some(completed_on) = done_day {
+                            if let Some(next) = crate::recur::next_after_completion(&rule, completed_on) {
+                                let key = next.to_string();
+                                self.conn.execute(
+                                    "INSERT OR IGNORE INTO tasks
+                                     (goal_id,title,due_date,priority,tags,recurrence_id,occurrence_date,detached)
+                                     VALUES (?1,?2,?3,?4,?5,?6,?7,0)",
+                                    params![series.goal_id, series.title, key, series.priority, series.tags, rid, key],
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -527,12 +579,12 @@ impl Db {
     }
 
     pub fn delete_task(&self, id: i64) -> rusqlite::Result<()> {
-        // Deleting a generated occurrence records a skip so it is not recreated.
+        // Skip even when detached — otherwise regenerate recreates the freed unique slot.
         let link: Option<(i64, String)> = self
             .conn
             .query_row(
                 "SELECT recurrence_id, occurrence_date FROM tasks
-                 WHERE id=?1 AND recurrence_id IS NOT NULL AND occurrence_date IS NOT NULL AND detached=0",
+                 WHERE id=?1 AND recurrence_id IS NOT NULL AND occurrence_date IS NOT NULL",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -609,78 +661,204 @@ impl Db {
             .optional()
     }
 
-    pub fn update_recurrence_rule(&self, id: i64, rule_json: &str, start_date: NaiveDate) -> rusqlite::Result<()> {
+    /// Updates series metadata without moving `start_date` (instance due must not hijack the anchor).
+    pub fn update_recurrence_meta(
+        &self,
+        id: i64,
+        title: &str,
+        goal_id: Option<i64>,
+        priority: &str,
+        tags: &str,
+        rule_json: &str,
+    ) -> rusqlite::Result<()> {
+        let priority = if priority.is_empty() { "medium" } else { priority };
         self.conn.execute(
-            "UPDATE recurrences SET rule_json=?1, start_date=?2 WHERE id=?3",
-            params![rule_json, start_date.to_string(), id],
+            "UPDATE recurrences SET title=?1, goal_id=?2, priority=?3, tags=?4, rule_json=?5 WHERE id=?6",
+            params![title, goal_id, priority, tags, rule_json, id],
         )?;
+        // Keep open generated instances in sync with series fields.
+        self.conn.execute(
+            "UPDATE tasks SET title=?1, goal_id=?2, priority=?3, tags=?4
+             WHERE recurrence_id=?5 AND detached=0 AND done_at IS NULL",
+            params![title, goal_id, priority, tags, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_recurrence_paused(&self, id: i64, paused: bool) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE recurrences SET paused=?1 WHERE id=?2", params![paused as i64, id])?;
+        Ok(())
+    }
+
+    pub fn set_recurrence_lead_days(&self, id: i64, lead_days: i64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE recurrences SET lead_days=?1 WHERE id=?2", params![lead_days.max(0), id])?;
+        Ok(())
+    }
+
+    pub fn set_recurrence_end_date(&self, id: i64, end: Option<NaiveDate>) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE recurrences SET end_date=?1 WHERE id=?2", params![end.map(|d| d.to_string()), id])?;
+        Ok(())
+    }
+
+    /// Deletes the series. Open non-detached generated tasks go with it; detached/done stay as one-offs.
+    pub fn delete_recurrence(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM tasks WHERE recurrence_id=?1 AND detached=0 AND done_at IS NULL", [id])?;
+        self.conn.execute("UPDATE tasks SET recurrence_id=NULL, occurrence_date=NULL WHERE recurrence_id=?1", [id])?;
+        self.conn.execute("DELETE FROM recurrences WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    pub fn list_recurrences(&self) -> rusqlite::Result<Vec<Recurrence>> {
+        let mut st = self.conn.prepare(
+            "SELECT id,title,goal_id,priority,tags,rule_json,start_date,end_date,lead_days,
+                    missed_policy,paused,last_generated_through
+             FROM recurrences ORDER BY id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(Recurrence {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                goal_id: r.get(2)?,
+                priority: r.get(3)?,
+                tags: r.get(4)?,
+                rule_json: r.get(5)?,
+                start_date: r.get(6)?,
+                end_date: r.get(7)?,
+                lead_days: r.get(8)?,
+                missed_policy: r.get(9)?,
+                paused: r.get::<_, i64>(10)? != 0,
+                last_generated_through: r.get(11)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Drops open non-detached instances whose occurrence date is not in `keep`.
+    pub fn prune_stale_occurrences(
+        &self,
+        recurrence_id: i64,
+        keep: &std::collections::HashSet<String>,
+    ) -> rusqlite::Result<()> {
+        let mut st = self.conn.prepare(
+            "SELECT id, occurrence_date FROM tasks
+             WHERE recurrence_id=?1 AND detached=0 AND done_at IS NULL AND occurrence_date IS NOT NULL",
+        )?;
+        let stale: Vec<i64> = st
+            .query_map([recurrence_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(|r| r.ok())
+            .filter(|(_, date)| !keep.contains(date))
+            .map(|(id, _)| id)
+            .collect();
+        drop(st);
+        for id in stale {
+            self.conn.execute("DELETE FROM tasks WHERE id=?1", [id])?;
+        }
         Ok(())
     }
 
     /// Materializes open occurrence tasks through `today + lead_days` for each active series.
     /// Uses KeepLatest for past backlog; skips exception dates; INSERT OR IGNORE on unique key.
+    /// When `prune` is true, open non-detached instances not in the new set are removed (rule edits).
     pub fn generate_recurrences(&self, today: NaiveDate) -> rusqlite::Result<()> {
-        let mut st = self.conn.prepare(
-            "SELECT id,title,goal_id,priority,tags,rule_json,start_date,end_date,lead_days,missed_policy,paused
-             FROM recurrences WHERE paused=0",
-        )?;
-        let rows: Vec<_> = st
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                    r.get::<_, i64>(8)?,
-                    r.get::<_, String>(9)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        drop(st);
+        self.generate_recurrences_inner(today, false)
+    }
 
-        for (id, title, goal_id, priority, tags, rule_json, start_s, end_s, lead_days, missed) in rows {
-            let Ok(rule) = serde_json::from_str::<crate::recur::Rule>(&rule_json) else { continue };
-            let Ok(start) = NaiveDate::parse_from_str(&start_s, "%Y-%m-%d") else { continue };
-            let to = today + Duration::days(lead_days.max(0));
-            let to = end_s
-                .as_deref()
-                .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
-                .map(|e| e.min(to))
-                .unwrap_or(to);
-            // Generate from start so KeepLatest can pick the latest past instance.
-            let mut dates = crate::recur::occurrences(&rule, start, start, to);
-            match crate::recur::MissedPolicy::parse(&missed) {
+    pub fn regenerate_recurrence(&self, recurrence_id: i64, today: NaiveDate) -> rusqlite::Result<()> {
+        self.generate_one(recurrence_id, today, true)
+    }
+
+    fn generate_recurrences_inner(&self, today: NaiveDate, prune: bool) -> rusqlite::Result<()> {
+        let ids: Vec<i64> = self
+            .conn
+            .prepare("SELECT id FROM recurrences WHERE paused=0")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in ids {
+            self.generate_one(id, today, prune)?;
+        }
+        Ok(())
+    }
+
+    fn generate_one(&self, id: i64, today: NaiveDate, prune: bool) -> rusqlite::Result<()> {
+        let Some(row) = self.get_recurrence(id)? else { return Ok(()) };
+        if row.paused {
+            return Ok(());
+        }
+        let Ok(rule) = serde_json::from_str::<crate::recur::Rule>(&row.rule_json) else { return Ok(()) };
+        let Ok(start) = NaiveDate::parse_from_str(&row.start_date, "%Y-%m-%d") else { return Ok(()) };
+        let to = today + Duration::days(row.lead_days.max(0));
+        let to = row
+            .end_date
+            .as_deref()
+            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+            .map(|e| e.min(to))
+            .unwrap_or(to);
+
+        let dates = if rule.anchor == crate::recur::Anchor::AfterCompletion {
+            // At most one open instance: the next due after the latest completion, or start.
+            let open: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM tasks
+                 WHERE recurrence_id=?1 AND done_at IS NULL AND detached=0",
+                [id],
+                |r| r.get(0),
+            )?;
+            if open > 0 {
+                Vec::new()
+            } else {
+                let last_done: Option<String> = self
+                    .conn
+                    .query_row(
+                        "SELECT substr(done_at,1,10) FROM tasks
+                         WHERE recurrence_id=?1 AND done_at IS NOT NULL
+                         ORDER BY done_at DESC LIMIT 1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let next = match last_done.and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok()) {
+                    Some(done) => crate::recur::next_after_completion(&rule, done),
+                    None => Some(start),
+                };
+                next.into_iter().filter(|&d| d <= to).collect()
+            }
+        } else {
+            // Window from today backward a little so KeepLatest still sees recent past, without
+            // walking decades of daily history from series start on every open.
+            let from = (today - Duration::days(row.lead_days.max(0) + 7)).max(start);
+            let mut dates = crate::recur::occurrences(&rule, start, from, to);
+            match crate::recur::MissedPolicy::parse(&row.missed_policy) {
                 crate::recur::MissedPolicy::KeepLatest => {
                     dates = crate::recur::apply_keep_latest(&dates, today);
                 }
             }
-
-            let skips: std::collections::HashSet<String> = self
-                .conn
-                .prepare("SELECT date FROM recurrence_exceptions WHERE recurrence_id=?1 AND kind='skip'")?
-                .query_map([id], |r| r.get(0))?
-                .filter_map(|r| r.ok())
-                .collect();
-
-            for date in dates {
-                let key = date.to_string();
-                if skips.contains(&key) {
-                    continue;
-                }
-                self.conn.execute(
-                    "INSERT OR IGNORE INTO tasks
-                     (goal_id,title,due_date,priority,tags,recurrence_id,occurrence_date,detached)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,0)",
-                    params![goal_id, title, key, priority, tags, id, key],
-                )?;
-            }
-            self.conn
-                .execute("UPDATE recurrences SET last_generated_through=?1 WHERE id=?2", params![to.to_string(), id])?;
+            dates
+        };
+        let keep: std::collections::HashSet<String> = dates.iter().map(|d| d.to_string()).collect();
+        if prune {
+            self.prune_stale_occurrences(id, &keep)?;
         }
+
+        let skips: std::collections::HashSet<String> = self
+            .conn
+            .prepare("SELECT date FROM recurrence_exceptions WHERE recurrence_id=?1 AND kind='skip'")?
+            .query_map([id], |r| r.get(0))?
+            .filter_map(|r| r.ok())
+            .collect();
+
+        for date in dates {
+            let key = date.to_string();
+            if skips.contains(&key) {
+                continue;
+            }
+            self.conn.execute(
+                "INSERT OR IGNORE INTO tasks
+                 (goal_id,title,due_date,priority,tags,recurrence_id,occurrence_date,detached)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,0)",
+                params![row.goal_id, row.title, key, row.priority, row.tags, id, key],
+            )?;
+        }
+        self.conn
+            .execute("UPDATE recurrences SET last_generated_through=?1 WHERE id=?2", params![to.to_string(), id])?;
         Ok(())
     }
 
@@ -701,6 +879,73 @@ impl Db {
             Ok(SearchHit { is_task: r.get::<_, i64>(0)? == 1, id: r.get(1)?, title: r.get(2)?, detail: r.get(3)? })
         })?;
         rows.collect()
+    }
+
+    // ---------- Notifications ----------
+
+    pub fn notification_settings(&self) -> rusqlite::Result<crate::notify::Settings> {
+        self.conn
+            .query_row(
+                "SELECT quiet_start, quiet_end, daily_cap, enabled_json FROM notification_settings WHERE id=1",
+                [],
+                |r| Ok(crate::notify::Settings::from_row(r.get(0)?, r.get(1)?, r.get(2)?, &r.get::<_, String>(3)?)),
+            )
+            .or_else(|_| Ok(crate::notify::Settings::default()))
+    }
+
+    pub fn save_notification_settings(&self, s: &crate::notify::Settings) -> rusqlite::Result<()> {
+        let qs = s.quiet_start.map(|t| t.format("%H:%M").to_string());
+        let qe = s.quiet_end.map(|t| t.format("%H:%M").to_string());
+        self.conn.execute(
+            "INSERT INTO notification_settings (id, quiet_start, quiet_end, daily_cap, enabled_json)
+             VALUES (1, ?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+               quiet_start=excluded.quiet_start,
+               quiet_end=excluded.quiet_end,
+               daily_cap=excluded.daily_cap,
+               enabled_json=excluded.enabled_json",
+            params![qs, qe, s.daily_cap as i64, s.to_enabled_json()],
+        )?;
+        Ok(())
+    }
+
+    pub fn notification_shown_today(
+        &self,
+        today: NaiveDate,
+    ) -> rusqlite::Result<Vec<(crate::notify::Kind, Option<i64>)>> {
+        let prefix = today.to_string();
+        let mut st = self.conn.prepare(
+            "SELECT kind, subject_id FROM notification_log
+             WHERE fire_at LIKE ?1 AND action IS NOT NULL AND action != 'ignored'",
+        )?;
+        let rows = st.query_map([format!("{prefix}%")], |r| {
+            let kind = r.get::<_, String>(0)?;
+            let subject: Option<i64> = r.get(1)?;
+            Ok((kind, subject))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (kind, subject) = row?;
+            if let Some(k) = crate::notify::Kind::parse(&kind) {
+                out.push((k, subject));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn log_notification(
+        &self,
+        kind: crate::notify::Kind,
+        subject_id: Option<i64>,
+        fire_at: &str,
+        action: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO notification_log (kind, subject_id, fire_at, shown_at, action)
+             VALUES (?1, ?2, ?3, ?3, ?4)",
+            params![kind.as_str(), subject_id, fire_at, action],
+        )?;
+        Ok(())
     }
 
     // ---------- Task timer ----------
@@ -882,7 +1127,7 @@ mod tests {
     fn migration_sets_version_and_tables() {
         let db = Db::open_in_memory().unwrap();
         let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         for t in [
             "areas",
             "goals",
@@ -896,6 +1141,8 @@ mod tests {
             "focus_sessions",
             "recurrences",
             "recurrence_exceptions",
+            "notification_settings",
+            "notification_log",
         ] {
             let n: i64 =
                 db.conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name=?1", [t], |r| r.get(0)).unwrap();
@@ -1100,6 +1347,60 @@ mod tests {
         let dates: Vec<_> = db.list_tasks(false).unwrap().into_iter().filter_map(|t| t.occurrence_date).collect();
         assert!(!dates.iter().any(|d| d == "2026-01-06"));
         assert_eq!(rid, tasks[0].recurrence_id.unwrap());
+    }
+
+    #[test]
+    fn deleting_detached_occurrence_stays_skipped() {
+        let db = Db::open_in_memory().unwrap();
+        let rule = crate::recur::Rule::daily();
+        let json = serde_json::to_string(&rule).unwrap();
+        let start = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 3, 3).unwrap();
+        db.add_recurrence("Stretch", None, "medium", "", &json, start, 3).unwrap();
+        db.generate_recurrences(today).unwrap();
+        let id = db
+            .list_tasks(false)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.occurrence_date.as_deref() == Some("2026-03-04"))
+            .unwrap()
+            .id;
+        db.update_task(
+            id,
+            &NewTask { title: "Stretch edited".into(), due_date: Some("2026-03-04".into()), ..Default::default() },
+        )
+        .unwrap();
+        assert!(db.list_tasks(false).unwrap().iter().any(|t| t.id == id && t.detached));
+        db.delete_task(id).unwrap();
+        db.generate_recurrences(today).unwrap();
+        let dates: Vec<_> = db.list_tasks(false).unwrap().into_iter().filter_map(|t| t.occurrence_date).collect();
+        assert!(!dates.iter().any(|d| d == "2026-03-04"), "detached delete must skip: {dates:?}");
+    }
+
+    #[test]
+    fn changing_rule_prunes_stale_open_instances() {
+        let db = Db::open_in_memory().unwrap();
+        let mut monday = crate::recur::Rule::weekly();
+        monday.weekdays = vec![0];
+        let json = serde_json::to_string(&monday).unwrap();
+        let start = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+        let rid = db.add_recurrence("Standup", None, "medium", "", &json, start, 14).unwrap();
+        db.generate_recurrences(today).unwrap();
+        let before: Vec<_> = db.list_tasks(false).unwrap().into_iter().filter_map(|t| t.occurrence_date).collect();
+        assert!(before.iter().any(|d| d == "2026-01-05"));
+        assert!(before.iter().any(|d| d == "2026-01-12"));
+        let mut tuesday = crate::recur::Rule::weekly();
+        tuesday.weekdays = vec![1];
+        let json = serde_json::to_string(&tuesday).unwrap();
+        db.update_recurrence_meta(rid, "Standup", None, "medium", "", &json).unwrap();
+        db.regenerate_recurrence(rid, today).unwrap();
+        let after: Vec<_> = db.list_tasks(false).unwrap().into_iter().filter_map(|t| t.occurrence_date).collect();
+        assert!(!after.iter().any(|d| d == "2026-01-05"), "Monday must be pruned: {after:?}");
+        assert!(!after.iter().any(|d| d == "2026-01-12"), "old Mondays must be pruned: {after:?}");
+        assert!(after.iter().any(|d| d == "2026-01-06"), "Tuesday must appear: {after:?}");
+        let series = db.get_recurrence(rid).unwrap().unwrap();
+        assert_eq!(series.start_date, "2026-01-05");
     }
 
     #[test]

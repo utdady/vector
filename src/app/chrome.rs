@@ -127,6 +127,47 @@ impl App {
             });
     }
 
+    /// Highest-ranked in-app notification (suppressed while typing into overlays).
+    pub(crate) fn notice_banner(&mut self, ctx: &egui::Context) {
+        if self.blocked || !matches!(self.overlay, Overlay::None) {
+            return;
+        }
+        let Some(n) = self.notice.clone() else { return };
+        let mut dismiss = None;
+        egui::TopBottomPanel::top("notice_banner")
+            .frame(egui::Frame::new().fill(theme::ELEVATED).inner_margin(Margin::symmetric(16, 8)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&n.title).size(13.0).color(theme::TEXT));
+                        ui.label(RichText::new(&n.body).size(12.0).color(theme::TEXT_2));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Dismiss").clicked() {
+                            dismiss = Some(("dismiss", None));
+                        }
+                        if matches!(n.kind, crate::notify::Kind::DueTask | crate::notify::Kind::OverdueTask)
+                            && ui.button("Done").clicked()
+                        {
+                            dismiss = Some(("done", n.subject_id));
+                        }
+                    });
+                });
+            });
+        if let Some((action, task_id)) = dismiss {
+            if action == "done" {
+                if let Some(id) = task_id {
+                    let now = crate::app::now_iso();
+                    let _ = self.db.set_task_done(id, Some(&now));
+                }
+            }
+            self.dismiss_notice(action);
+            if action == "done" {
+                self.reload();
+            }
+        }
+    }
+
     /// Shown instead of the app when the database failed to open, so nobody types into a scratch
     /// database by accident. The real file is untouched.
     pub(crate) fn blocked_screen(&mut self, ctx: &egui::Context) {
@@ -264,7 +305,7 @@ impl App {
                 ui.add_space(8.0);
                 let on_goals = self.screen == Screen::Goals;
                 for (screen, count) in [
-                    (Screen::Dashboard, 0usize),
+                    (Screen::Dashboard, self.notice_unread),
                     (Screen::Inbox, inbox),
                     (Screen::Today, remaining),
                     (Screen::Goals, goals),

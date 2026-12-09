@@ -11,7 +11,7 @@ use chrono::NaiveDate;
 use crate::app::{App, Screen};
 use crate::models::{NewTask, SearchHit, Task};
 use crate::quickadd::{self, Kind};
-use crate::recur::{self, Ends, Frequency, Rule};
+use crate::recur::{self, Anchor, Ends, Frequency, MonthlyMode, Rule};
 use crate::theme;
 use crate::ui::dialogs::{self, AreaState, NewGoalState, ScheduleState, StopTimerState};
 
@@ -23,6 +23,13 @@ enum RepeatPick {
     Weekly,
     Monthly,
     Custom,
+}
+
+/// When editing a generated task: change only this row, or the whole series.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditScope {
+    Instance,
+    Series,
 }
 
 pub enum Overlay {
@@ -59,8 +66,14 @@ pub struct QuickAddState {
     custom_weekdays: [bool; 7],
     /// `None` = never; `Some(n)` = after n occurrences.
     custom_after_n: Option<u32>,
+    custom_monthly: MonthlyMode,
+    custom_anchor: Anchor,
     /// Set after seeding Repeat from an existing series (edit path).
     repeat_seeded: bool,
+    /// Instance (default) vs series when `recurrence_id` is set.
+    edit_scope: EditScope,
+    /// Series start date (YYYY-MM-DD), loaded for series edits so instance due cannot hijack it.
+    series_start: Option<String>,
 }
 
 impl QuickAddState {
@@ -80,7 +93,11 @@ impl QuickAddState {
             custom_freq: Frequency::Weekly,
             custom_weekdays: [false; 7],
             custom_after_n: None,
+            custom_monthly: MonthlyMode::DayOfMonth,
+            custom_anchor: Anchor::Calendar,
             repeat_seeded: true,
+            edit_scope: EditScope::Instance,
+            series_start: None,
         }
     }
 
@@ -111,7 +128,11 @@ impl QuickAddState {
             custom_freq: Frequency::Weekly,
             custom_weekdays: [false; 7],
             custom_after_n: None,
+            custom_monthly: MonthlyMode::DayOfMonth,
+            custom_anchor: Anchor::Calendar,
             repeat_seeded: t.recurrence_id.is_none(),
+            edit_scope: EditScope::Instance,
+            series_start: None,
         }
     }
 
@@ -128,11 +149,15 @@ impl QuickAddState {
             Ends::AfterN { n } => Some(*n),
             _ => None,
         };
-        self.repeat = match rule.frequency {
-            Frequency::Daily if rule.interval == 1 && rule.weekdays.is_empty() => RepeatPick::Daily,
-            Frequency::Weekly if rule.interval == 1 && rule.weekdays == [0, 1, 2, 3, 4] => RepeatPick::Weekdays,
-            Frequency::Weekly if rule.interval == 1 && rule.weekdays.is_empty() => RepeatPick::Weekly,
-            Frequency::Monthly if rule.interval == 1 => RepeatPick::Monthly,
+        self.custom_monthly = rule.monthly.clone();
+        self.custom_anchor = rule.anchor;
+        self.repeat = match (&rule.frequency, rule.interval, &rule.weekdays, &rule.monthly, rule.anchor) {
+            (Frequency::Daily, 1, w, MonthlyMode::DayOfMonth, Anchor::Calendar) if w.is_empty() => RepeatPick::Daily,
+            (Frequency::Weekly, 1, w, MonthlyMode::DayOfMonth, Anchor::Calendar) if w.as_slice() == [0, 1, 2, 3, 4] => {
+                RepeatPick::Weekdays
+            }
+            (Frequency::Weekly, 1, w, MonthlyMode::DayOfMonth, Anchor::Calendar) if w.is_empty() => RepeatPick::Weekly,
+            (Frequency::Monthly, 1, _, MonthlyMode::DayOfMonth, Anchor::Calendar) => RepeatPick::Monthly,
             _ => RepeatPick::Custom,
         };
         self.repeat_seeded = true;
@@ -152,7 +177,14 @@ impl QuickAddState {
             RepeatPick::Custom => {
                 let weekdays: Vec<u8> =
                     self.custom_weekdays.iter().enumerate().filter_map(|(i, on)| on.then_some(i as u8)).collect();
-                Some(Rule { frequency: self.custom_freq, interval: self.custom_interval.max(1), weekdays, ends })
+                Some(Rule {
+                    frequency: self.custom_freq,
+                    interval: self.custom_interval.max(1),
+                    weekdays,
+                    ends,
+                    monthly: self.custom_monthly.clone(),
+                    anchor: self.custom_anchor,
+                })
             }
         }
     }
@@ -370,6 +402,7 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
     if !st.repeat_seeded {
         if let Some(rid) = st.recurrence_id {
             if let Ok(Some(r)) = app.db.get_recurrence(rid) {
+                st.series_start = Some(r.start_date.clone());
                 if let Ok(rule) = serde_json::from_str::<Rule>(&r.rule_json) {
                     st.seed_repeat_from_rule(&rule);
                 } else {
@@ -385,7 +418,9 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
     let goals: Vec<(i64, &str, &str)> =
         app.cache.goals.iter().map(|g| (g.goal.id, g.goal.title.as_str(), g.goal.category.as_str())).collect();
     let mut save: Option<(Option<i64>, NewTask)> = None;
-    let mut save_series: Option<(Option<i64>, Option<i64>, NewTask, Rule)> = None;
+    type SeriesSave = (Option<i64>, Option<i64>, NewTask, Rule, Option<NaiveDate>);
+    let mut save_series: Option<SeriesSave> = None;
+    let mut delete_series: Option<i64> = None;
     let mut goto: Option<Overlay> = None;
     let mut go_goals = false;
     let editing = st.edit.is_some();
@@ -474,26 +509,41 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                 st.focus = true;
             }
         });
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            ui.label(RichText::new("Repeat").size(12.0).color(theme::MUTED));
-            for (label, pick) in [
-                ("None", RepeatPick::None),
-                ("Daily", RepeatPick::Daily),
-                ("Weekdays", RepeatPick::Weekdays),
-                ("Weekly", RepeatPick::Weekly),
-                ("Monthly", RepeatPick::Monthly),
-                ("Custom", RepeatPick::Custom),
-            ] {
-                let selected = st.repeat == pick;
-                if ui.selectable_label(selected, label).clicked() {
-                    st.repeat = pick;
-                    st.msg = None;
+        if st.recurrence_id.is_some() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Edit").size(12.0).color(theme::MUTED));
+                if ui.selectable_label(st.edit_scope == EditScope::Instance, "This instance").clicked() {
+                    st.edit_scope = EditScope::Instance;
                 }
-            }
-        });
-        if st.repeat == RepeatPick::Custom {
+                if ui.selectable_label(st.edit_scope == EditScope::Series, "Whole series").clicked() {
+                    st.edit_scope = EditScope::Series;
+                }
+            });
+        }
+        let show_repeat = st.recurrence_id.is_none() || st.edit_scope == EditScope::Series || st.edit.is_none();
+        if show_repeat {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                ui.label(RichText::new("Repeat").size(12.0).color(theme::MUTED));
+                for (label, pick) in [
+                    ("None", RepeatPick::None),
+                    ("Daily", RepeatPick::Daily),
+                    ("Weekdays", RepeatPick::Weekdays),
+                    ("Weekly", RepeatPick::Weekly),
+                    ("Monthly", RepeatPick::Monthly),
+                    ("Custom", RepeatPick::Custom),
+                ] {
+                    let selected = st.repeat == pick;
+                    if ui.selectable_label(selected, label).clicked() {
+                        st.repeat = pick;
+                        st.msg = None;
+                    }
+                }
+            });
+        }
+        if show_repeat && st.repeat == RepeatPick::Custom {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Every").size(12.0).color(theme::TEXT_2));
@@ -518,6 +568,41 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                     }
                 });
             }
+            if st.custom_freq == Frequency::Monthly {
+                ui.horizontal_wrapped(|ui| {
+                    let day = matches!(st.custom_monthly, MonthlyMode::DayOfMonth);
+                    if ui.selectable_label(day, "Day of month").clicked() {
+                        st.custom_monthly = MonthlyMode::DayOfMonth;
+                    }
+                    let last = matches!(st.custom_monthly, MonthlyMode::LastDay);
+                    if ui.selectable_label(last, "Last day").clicked() {
+                        st.custom_monthly = MonthlyMode::LastDay;
+                    }
+                    let nth = matches!(st.custom_monthly, MonthlyMode::NthWeekday { .. });
+                    if ui.selectable_label(nth, "Nth weekday").clicked() {
+                        st.custom_monthly = MonthlyMode::NthWeekday { n: 2, weekday: 1 };
+                    }
+                });
+                if let MonthlyMode::NthWeekday { n, weekday } = &mut st.custom_monthly {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(n).range(-1..=4).prefix("n="));
+                        for (i, name) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
+                            if ui.selectable_label(*weekday == i as u8, *name).clicked() {
+                                *weekday = i as u8;
+                            }
+                        }
+                    });
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Anchor").size(12.0).color(theme::TEXT_2));
+                if ui.selectable_label(st.custom_anchor == Anchor::Calendar, "Calendar").clicked() {
+                    st.custom_anchor = Anchor::Calendar;
+                }
+                if ui.selectable_label(st.custom_anchor == Anchor::AfterCompletion, "After done").clicked() {
+                    st.custom_anchor = Anchor::AfterCompletion;
+                }
+            });
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Ends").size(12.0).color(theme::TEXT_2));
                 let never = st.custom_after_n.is_none();
@@ -533,12 +618,19 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                 }
             });
         }
-        if let Some(rule) = st.rule() {
-            let parsed_due = quickadd::parse(&st.text, today).due.unwrap_or(today);
-            let next = recur::occurrences(&rule, parsed_due, parsed_due, parsed_due + chrono::Duration::days(400));
-            let preview: Vec<String> = next.iter().take(5).map(|d| d.format("%a %-d %b").to_string()).collect();
-            if !preview.is_empty() {
-                ui.label(RichText::new(format!("Next: {}", preview.join(" · "))).size(12.0).color(theme::TEAL));
+        if show_repeat {
+            if let Some(rule) = st.rule() {
+                let anchor = st
+                    .series_start
+                    .as_deref()
+                    .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+                    .or_else(|| quickadd::parse(&st.text, today).due)
+                    .unwrap_or(today);
+                let next = recur::occurrences(&rule, anchor, today, today + chrono::Duration::days(400));
+                let preview: Vec<String> = next.iter().take(5).map(|d| d.format("%a %-d %b").to_string()).collect();
+                if !preview.is_empty() {
+                    ui.label(RichText::new(format!("Next: {}", preview.join(" · "))).size(12.0).color(theme::TEAL));
+                }
             }
         }
         let parsed = quickadd::parse(&st.text, today);
@@ -643,8 +735,20 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                     priority: parsed.priority.unwrap_or("medium").to_string(),
                     tags: parsed.tags.join(" "),
                 };
-                if let Some(rule) = st.rule() {
-                    save_series = Some((st.edit.map(|e| e.0), st.recurrence_id, task, rule));
+                let instance_only = st.recurrence_id.is_some() && st.edit_scope == EditScope::Instance;
+                if instance_only {
+                    // Detach this row only; never rewrite the series from an instance due date.
+                    save = Some((st.edit.map(|e| e.0), task));
+                } else if let Some(rule) = st.rule() {
+                    let series_start =
+                        st.series_start.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+                    save_series = Some((st.edit.map(|e| e.0), st.recurrence_id, task, rule, series_start));
+                } else if let Some(rid) = st.recurrence_id {
+                    // Whole series + Repeat None → delete the series.
+                    delete_series = Some(rid);
+                    if let Some(id) = st.edit.map(|e| e.0) {
+                        save = Some((Some(id), task));
+                    }
                 } else {
                     save = Some((st.edit.map(|e| e.0), task));
                 }
@@ -655,6 +759,18 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         }
     });
 
+    if let Some(rid) = delete_series {
+        let today = app.cache.today;
+        app.run(|db| {
+            db.delete_recurrence(rid)?;
+            if let Some((Some(id), task)) = save.take() {
+                // Keep the edited row as a one-off after the series is gone.
+                db.update_task(id, &task)?;
+            }
+            db.generate_recurrences(today)
+        });
+        return None;
+    }
     if let Some((edit, task)) = save {
         app.run(|db| match edit {
             Some(id) => db.update_task(id, &task),
@@ -662,10 +778,12 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         });
         return None;
     }
-    if let Some((edit, recurrence_id, task, rule)) = save_series {
+    if let Some((edit, recurrence_id, task, rule, series_start)) = save_series {
         let today = app.cache.today;
-        let start =
-            task.due_date.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()).unwrap_or(today);
+        // New series: anchor from due/today. Existing series: keep stored start (never instance due).
+        let start = series_start
+            .or_else(|| task.due_date.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()))
+            .unwrap_or(today);
         let rule_json = match serde_json::to_string(&rule) {
             Ok(j) => j,
             Err(e) => {
@@ -676,26 +794,29 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         app.run(|db| {
             match (edit, recurrence_id) {
                 (_, Some(rid)) => {
-                    db.update_recurrence_rule(rid, &rule_json, start)?;
-                    // Keep series title/priority in sync with this edit.
-                    db.conn.execute(
-                        "UPDATE recurrences SET title=?1, goal_id=?2, priority=?3, tags=?4 WHERE id=?5",
-                        rusqlite::params![task.title, task.goal_id, task.priority, task.tags, rid],
-                    )?;
-                    if let Some(id) = edit {
-                        db.update_task(id, &task)?;
-                    }
+                    // Preserve series start_date — instance due must not hijack the anchor.
+                    db.update_recurrence_meta(rid, &task.title, task.goal_id, &task.priority, &task.tags, &rule_json)?;
+                    db.regenerate_recurrence(rid, today)?;
                 }
                 (Some(id), None) => {
-                    // Convert a one-off into a series: create series, drop the one-off, generate.
                     db.add_recurrence(&task.title, task.goal_id, &task.priority, &task.tags, &rule_json, start, 14)?;
                     db.delete_task(id)?;
+                    db.generate_recurrences(today)?;
                 }
                 (None, None) => {
-                    db.add_recurrence(&task.title, task.goal_id, &task.priority, &task.tags, &rule_json, start, 14)?;
+                    let rid = db.add_recurrence(
+                        &task.title,
+                        task.goal_id,
+                        &task.priority,
+                        &task.tags,
+                        &rule_json,
+                        start,
+                        14,
+                    )?;
+                    db.regenerate_recurrence(rid, today)?;
                 }
             }
-            db.generate_recurrences(today)
+            Ok(())
         });
         return None;
     }

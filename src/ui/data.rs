@@ -1,9 +1,12 @@
-//! Data: import a plan template, export the current plan, and show where the database lives.
+//! Data: import a plan template, export the current plan, recurring series, and storage path.
 
-use eframe::egui::{CornerRadius, Frame, Margin, RichText, ScrollArea, Ui};
+use chrono::NaiveDate;
+use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, ScrollArea, Ui};
 
 use crate::app::App;
-use crate::models::Template;
+use crate::models::{Recurrence, Template};
+use crate::notify::Kind as NotifKind;
+use crate::recur::{self, Rule};
 use crate::template::{self, Preview};
 use crate::theme;
 
@@ -19,6 +22,11 @@ enum Act {
     Import,
     Cancel,
     Export,
+    Pause(i64, bool),
+    DeleteSeries(i64),
+    Lead(i64, i64),
+    End(i64, Option<NaiveDate>),
+    SaveNotify,
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -95,10 +103,83 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             });
 
+            card(ui, "RECURRING", |ui| {
+                ui.label(
+                    RichText::new(
+                        "Pause stops new instances. Delete removes the series and its open generated tasks; \
+                         edited (detached) and completed ones stay as ordinary tasks.",
+                    )
+                    .size(12.0)
+                    .color(theme::MUTED),
+                );
+                ui.add_space(8.0);
+                if app.cache.recurrences.is_empty() {
+                    ui.label(
+                        RichText::new("No recurring series yet. Set Repeat when adding a task.").color(theme::TEXT_2),
+                    );
+                } else {
+                    let series = app.cache.recurrences.clone();
+                    let today = app.cache.today;
+                    for r in &series {
+                        series_row(ui, r, today, &mut act);
+                        ui.add_space(10.0);
+                    }
+                }
+            });
+
             if let Some((is_err, text)) = &app.data.status {
                 ui.add_space(14.0);
                 ui.label(RichText::new(text).color(if *is_err { theme::DANGER } else { theme::TEAL }));
             }
+
+            card(ui, "NOTIFICATIONS", |ui| {
+                ui.label(
+                    RichText::new(
+                        "In-app banners on open and after changes. On Windows, a one-shot Task Scheduler wake \
+                         can show toasts via `vector --notify` while the app is closed. Quiet hours and a daily \
+                         cap keep noise down.",
+                    )
+                    .size(12.0)
+                    .color(theme::MUTED),
+                );
+                ui.add_space(8.0);
+                let s = &mut app.notify_settings;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Daily cap").size(12.0).color(theme::TEXT_2));
+                    if ui.add(egui::DragValue::new(&mut s.daily_cap).range(0..=20)).changed() {
+                        act = Some(Act::SaveNotify);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Quiet").size(12.0).color(theme::TEXT_2));
+                    let mut qs = s.quiet_start.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+                    let mut qe = s.quiet_end.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+                    let a = ui.add(egui::TextEdit::singleline(&mut qs).desired_width(48.0).hint_text("22:00"));
+                    ui.label("–");
+                    let b = ui.add(egui::TextEdit::singleline(&mut qe).desired_width(48.0).hint_text("07:00"));
+                    if a.lost_focus() || b.lost_focus() {
+                        s.quiet_start = parse_hm_opt(&qs);
+                        s.quiet_end = parse_hm_opt(&qe);
+                        act = Some(Act::SaveNotify);
+                    }
+                });
+                ui.add_space(4.0);
+                for kind in NotifKind::all() {
+                    let mut on = s.enabled(*kind);
+                    let label = match kind {
+                        NotifKind::DueTask => "Due today",
+                        NotifKind::OverdueTask => "Overdue",
+                        NotifKind::HabitAtRisk => "Habit at risk",
+                        NotifKind::MorningBriefing => "Morning briefing",
+                        NotifKind::EveningReview => "Evening review",
+                        NotifKind::TimerRunning => "Long-running timer",
+                    };
+                    if ui.checkbox(&mut on, label).changed() {
+                        s.set_enabled(*kind, on);
+                        act = Some(Act::SaveNotify);
+                    }
+                }
+            });
 
             card(ui, "STORAGE", |ui| {
                 let path = crate::db::Db::default_path().map_or_else(|e| e, |p| p.display().to_string());
@@ -112,8 +193,129 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         Some(Act::Import) => import(app),
         Some(Act::Cancel) => app.data.pending = None,
         Some(Act::Export) => export(app),
+        Some(Act::Pause(id, paused)) => app.run(|db| db.set_recurrence_paused(id, paused)),
+        Some(Act::DeleteSeries(id)) => app.run(|db| db.delete_recurrence(id)),
+        Some(Act::Lead(id, days)) => {
+            let today = app.cache.today;
+            app.run(|db| {
+                db.set_recurrence_lead_days(id, days)?;
+                db.regenerate_recurrence(id, today)
+            });
+        }
+        Some(Act::End(id, end)) => {
+            let today = app.cache.today;
+            app.run(|db| {
+                db.set_recurrence_end_date(id, end)?;
+                db.regenerate_recurrence(id, today)
+            });
+        }
+        Some(Act::SaveNotify) => {
+            let s = app.notify_settings.clone();
+            app.run(|db| db.save_notification_settings(&s));
+            #[cfg(not(test))]
+            {
+                let wake = crate::notify::next_wake(chrono::Local::now().naive_local(), &app.notify_settings);
+                let _ = crate::toast::schedule_wake(wake);
+            }
+        }
         None => {}
     }
+}
+
+fn parse_hm_opt(s: &str) -> Option<chrono::NaiveTime> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    chrono::NaiveTime::parse_from_str(s, "%H:%M").ok().or_else(|| chrono::NaiveTime::parse_from_str(s, "%H:%M:%S").ok())
+}
+
+fn series_row(ui: &mut Ui, r: &Recurrence, today: NaiveDate, act: &mut Option<Act>) {
+    let rule = serde_json::from_str::<Rule>(&r.rule_json).ok();
+    let summary = rule.as_ref().map(rule_summary).unwrap_or_else(|| "invalid rule".into());
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(&r.title).color(theme::TEXT));
+        if r.paused {
+            ui.label(RichText::new("paused").size(12.0).color(theme::AMBER));
+        }
+    });
+    ui.label(RichText::new(format!("{summary} · from {}", r.start_date)).size(12.0).color(theme::TEXT_2));
+    if let Some(rule) = &rule {
+        if let Ok(start) = NaiveDate::parse_from_str(&r.start_date, "%Y-%m-%d") {
+            let next = recur::occurrences(rule, start, today, today + chrono::Duration::days(400));
+            let preview: Vec<_> = next.iter().take(5).map(|d| d.format("%a %-d %b").to_string()).collect();
+            if !preview.is_empty() {
+                ui.label(RichText::new(format!("Next: {}", preview.join(" · "))).size(12.0).color(theme::TEAL));
+            }
+        }
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let pause_label = if r.paused { "Resume" } else { "Pause" };
+        if ui.button(pause_label).clicked() {
+            *act = Some(Act::Pause(r.id, !r.paused));
+        }
+        if ui.button("Delete series").clicked() {
+            *act = Some(Act::DeleteSeries(r.id));
+        }
+        ui.label(RichText::new("Lead").size(12.0).color(theme::MUTED));
+        let mut lead = r.lead_days;
+        if ui.add(egui::DragValue::new(&mut lead).range(0..=90).suffix(" days")).changed() {
+            *act = Some(Act::Lead(r.id, lead));
+        }
+        ui.label(RichText::new("Ends").size(12.0).color(theme::MUTED));
+        let mut end_s = r.end_date.clone().unwrap_or_default();
+        let end_edit = ui.add(egui::TextEdit::singleline(&mut end_s).hint_text("YYYY-MM-DD").desired_width(100.0));
+        if end_edit.lost_focus() {
+            let end =
+                if end_s.trim().is_empty() { None } else { NaiveDate::parse_from_str(end_s.trim(), "%Y-%m-%d").ok() };
+            if end.is_some() || end_s.trim().is_empty() {
+                *act = Some(Act::End(r.id, end));
+            }
+        }
+        if r.end_date.is_some() && ui.small_button("Clear end").clicked() {
+            *act = Some(Act::End(r.id, None));
+        }
+    });
+}
+
+fn rule_summary(rule: &Rule) -> String {
+    use crate::recur::{Anchor, Frequency, MonthlyMode};
+    let every = if rule.interval == 1 { String::new() } else { format!(" every {}", rule.interval) };
+    let mut s = match rule.frequency {
+        Frequency::Daily => format!("Daily{every}"),
+        Frequency::Weekly if rule.weekdays == [0, 1, 2, 3, 4] => "Weekdays".into(),
+        Frequency::Weekly if rule.weekdays.is_empty() => format!("Weekly{every}"),
+        Frequency::Weekly => format!("Weekly{every} ({})", weekday_labels(&rule.weekdays)),
+        Frequency::Monthly => {
+            let mode = match &rule.monthly {
+                MonthlyMode::DayOfMonth => "day-of-month",
+                MonthlyMode::LastDay => "last day",
+                MonthlyMode::NthWeekday { n, weekday } => {
+                    return format!(
+                        "Monthly{every} ({} {}){}",
+                        match *n {
+                            -1 => "last".into(),
+                            n => format!("{n}th"),
+                        },
+                        weekday_labels(&[*weekday]),
+                        if rule.anchor == Anchor::AfterCompletion { " · after done" } else { "" }
+                    );
+                }
+            };
+            format!("Monthly{every} ({mode})")
+        }
+        Frequency::Yearly => format!("Yearly{every}"),
+    };
+    if rule.anchor == Anchor::AfterCompletion {
+        s.push_str(" · after done");
+    }
+    s
+}
+
+fn weekday_labels(days: &[u8]) -> String {
+    const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    days.iter().filter_map(|&d| NAMES.get(d as usize).copied()).collect::<Vec<_>>().join(",")
 }
 
 fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {

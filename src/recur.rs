@@ -40,6 +40,28 @@ impl MissedPolicy {
     }
 }
 
+/// How a monthly rule picks its day.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MonthlyMode {
+    /// Same day-of-month as the series start (clamped to month length).
+    #[default]
+    DayOfMonth,
+    /// Nth weekday in the month. `n` is 1..=4, or -1 for last.
+    NthWeekday { n: i8, weekday: u8 },
+    /// Last calendar day of the month.
+    LastDay,
+}
+
+/// When the next occurrence is scheduled relative to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Anchor {
+    #[default]
+    Calendar,
+    AfterCompletion,
+}
+
 /// A recurrence rule stored as JSON on a series row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
@@ -50,23 +72,55 @@ pub struct Rule {
     #[serde(default)]
     pub weekdays: Vec<u8>,
     pub ends: Ends,
+    #[serde(default)]
+    pub monthly: MonthlyMode,
+    #[serde(default)]
+    pub anchor: Anchor,
 }
 
 impl Rule {
     pub fn daily() -> Rule {
-        Rule { frequency: Frequency::Daily, interval: 1, weekdays: Vec::new(), ends: Ends::Never }
+        Rule {
+            frequency: Frequency::Daily,
+            interval: 1,
+            weekdays: Vec::new(),
+            ends: Ends::Never,
+            monthly: MonthlyMode::DayOfMonth,
+            anchor: Anchor::Calendar,
+        }
     }
 
     pub fn weekdays_mon_fri() -> Rule {
-        Rule { frequency: Frequency::Weekly, interval: 1, weekdays: vec![0, 1, 2, 3, 4], ends: Ends::Never }
+        Rule {
+            frequency: Frequency::Weekly,
+            interval: 1,
+            weekdays: vec![0, 1, 2, 3, 4],
+            ends: Ends::Never,
+            monthly: MonthlyMode::DayOfMonth,
+            anchor: Anchor::Calendar,
+        }
     }
 
     pub fn weekly() -> Rule {
-        Rule { frequency: Frequency::Weekly, interval: 1, weekdays: Vec::new(), ends: Ends::Never }
+        Rule {
+            frequency: Frequency::Weekly,
+            interval: 1,
+            weekdays: Vec::new(),
+            ends: Ends::Never,
+            monthly: MonthlyMode::DayOfMonth,
+            anchor: Anchor::Calendar,
+        }
     }
 
     pub fn monthly() -> Rule {
-        Rule { frequency: Frequency::Monthly, interval: 1, weekdays: Vec::new(), ends: Ends::Never }
+        Rule {
+            frequency: Frequency::Monthly,
+            interval: 1,
+            weekdays: Vec::new(),
+            ends: Ends::Never,
+            monthly: MonthlyMode::DayOfMonth,
+            anchor: Anchor::Calendar,
+        }
     }
 }
 
@@ -142,7 +196,7 @@ fn next_on_or_after(rule: &Rule, start: NaiveDate, cursor: NaiveDate) -> Option<
     match rule.frequency {
         Frequency::Daily => next_daily(rule.interval, start, cursor),
         Frequency::Weekly => next_weekly(rule, start, cursor),
-        Frequency::Monthly => next_monthly(rule.interval, start, cursor),
+        Frequency::Monthly => next_monthly(rule, start, cursor),
         Frequency::Yearly => next_yearly(rule.interval, start, cursor),
     }
 }
@@ -211,9 +265,8 @@ fn last_day_of_month(year: i32, month: u32) -> Option<u32> {
     Some((next - first).num_days() as u32)
 }
 
-fn next_monthly(interval: u32, start: NaiveDate, cursor: NaiveDate) -> Option<NaiveDate> {
-    let day = start.day();
-    let interval = interval.max(1);
+fn next_monthly(rule: &Rule, start: NaiveDate, cursor: NaiveDate) -> Option<NaiveDate> {
+    let interval = rule.interval.max(1);
     let start_idx = start.year() * 12 + start.month() as i32 - 1;
     for k in 0..2400 {
         if k % interval as i32 != 0 {
@@ -222,12 +275,87 @@ fn next_monthly(interval: u32, start: NaiveDate, cursor: NaiveDate) -> Option<Na
         let idx = start_idx + k;
         let y = idx / 12;
         let m = (idx % 12) as u32 + 1;
-        let cand = clamp_day(y, m, day)?;
+        let cand = match &rule.monthly {
+            MonthlyMode::DayOfMonth => clamp_day(y, m, start.day())?,
+            MonthlyMode::LastDay => {
+                let last = last_day_of_month(y, m)?;
+                NaiveDate::from_ymd_opt(y, m, last)?
+            }
+            MonthlyMode::NthWeekday { n, weekday } => nth_weekday_in_month(y, m, *n, *weekday)?,
+        };
         if cand >= cursor {
             return Some(cand);
         }
     }
     None
+}
+
+fn weekday_from_u8(n: u8) -> Option<Weekday> {
+    match n {
+        0 => Some(Weekday::Mon),
+        1 => Some(Weekday::Tue),
+        2 => Some(Weekday::Wed),
+        3 => Some(Weekday::Thu),
+        4 => Some(Weekday::Fri),
+        5 => Some(Weekday::Sat),
+        6 => Some(Weekday::Sun),
+        _ => None,
+    }
+}
+
+/// `n` in 1..=4 picks the nth weekday; `n == -1` picks the last.
+fn nth_weekday_in_month(year: i32, month: u32, n: i8, weekday: u8) -> Option<NaiveDate> {
+    let target = weekday_from_u8(weekday)?;
+    let last = last_day_of_month(year, month)?;
+    if n == -1 {
+        for day in (1..=last).rev() {
+            let d = NaiveDate::from_ymd_opt(year, month, day)?;
+            if d.weekday() == target {
+                return Some(d);
+            }
+        }
+        return None;
+    }
+    if !(1..=4).contains(&n) {
+        return None;
+    }
+    let mut count = 0i8;
+    for day in 1..=last {
+        let d = NaiveDate::from_ymd_opt(year, month, day)?;
+        if d.weekday() == target {
+            count += 1;
+            if count == n {
+                return Some(d);
+            }
+        }
+    }
+    None
+}
+
+/// Next due date after completing an after-completion series on `completed_on`.
+pub fn next_after_completion(rule: &Rule, completed_on: NaiveDate) -> Option<NaiveDate> {
+    if rule.anchor != Anchor::AfterCompletion {
+        return None;
+    }
+    let interval = rule.interval.max(1) as i64;
+    match rule.frequency {
+        Frequency::Daily => completed_on.checked_add_days(Days::new(interval as u64)),
+        Frequency::Weekly => completed_on.checked_add_days(Days::new((interval * 7) as u64)),
+        Frequency::Monthly => {
+            let idx = completed_on.year() * 12 + completed_on.month() as i32 - 1 + interval as i32;
+            let y = idx / 12;
+            let m = (idx % 12) as u32 + 1;
+            match &rule.monthly {
+                MonthlyMode::DayOfMonth => clamp_day(y, m, completed_on.day()),
+                MonthlyMode::LastDay => {
+                    let last = last_day_of_month(y, m)?;
+                    NaiveDate::from_ymd_opt(y, m, last)
+                }
+                MonthlyMode::NthWeekday { n, weekday } => nth_weekday_in_month(y, m, *n, *weekday),
+            }
+        }
+        Frequency::Yearly => clamp_day(completed_on.year() + interval as i32, completed_on.month(), completed_on.day()),
+    }
 }
 
 fn next_yearly(interval: u32, start: NaiveDate, cursor: NaiveDate) -> Option<NaiveDate> {
@@ -268,7 +396,14 @@ mod tests {
 
     #[test]
     fn daily_interval() {
-        let rule = Rule { frequency: Frequency::Daily, interval: 2, weekdays: vec![], ends: Ends::Never };
+        let rule = Rule {
+            frequency: Frequency::Daily,
+            interval: 2,
+            weekdays: vec![],
+            ends: Ends::Never,
+            monthly: MonthlyMode::DayOfMonth,
+            anchor: Anchor::Calendar,
+        };
         let got = occurrences(&rule, d("2026-01-01"), d("2026-01-01"), d("2026-01-10"));
         assert_eq!(got, [d("2026-01-01"), d("2026-01-03"), d("2026-01-05"), d("2026-01-07"), d("2026-01-09")]);
     }
@@ -282,7 +417,8 @@ mod tests {
 
     #[test]
     fn weekly_interval_same_weekday() {
-        let rule = Rule { frequency: Frequency::Weekly, interval: 2, weekdays: vec![], ends: Ends::Never };
+        let mut rule = Rule::weekly();
+        rule.interval = 2;
         // 2026-01-07 is Wednesday
         let got = occurrences(&rule, d("2026-01-07"), d("2026-01-01"), d("2026-02-04"));
         assert_eq!(got, [d("2026-01-07"), d("2026-01-21"), d("2026-02-04")]);
@@ -297,27 +433,42 @@ mod tests {
     }
 
     #[test]
+    fn monthly_last_day() {
+        let mut rule = Rule::monthly();
+        rule.monthly = MonthlyMode::LastDay;
+        let got = occurrences(&rule, d("2026-01-31"), d("2026-01-01"), d("2026-03-31"));
+        assert_eq!(got, [d("2026-01-31"), d("2026-02-28"), d("2026-03-31")]);
+    }
+
+    #[test]
+    fn monthly_nth_weekday() {
+        let mut rule = Rule::monthly();
+        // 2nd Tuesday
+        rule.monthly = MonthlyMode::NthWeekday { n: 2, weekday: 1 };
+        let got = occurrences(&rule, d("2026-01-13"), d("2026-01-01"), d("2026-03-31"));
+        assert_eq!(got, [d("2026-01-13"), d("2026-02-10"), d("2026-03-10")]);
+    }
+
+    #[test]
     fn leap_year_feb_29() {
-        let rule = Rule { frequency: Frequency::Yearly, interval: 1, weekdays: vec![], ends: Ends::Never };
+        let mut rule = Rule::daily();
+        rule.frequency = Frequency::Yearly;
         let got = occurrences(&rule, d("2024-02-29"), d("2024-02-29"), d("2028-03-01"));
         assert_eq!(got, [d("2024-02-29"), d("2025-02-28"), d("2026-02-28"), d("2027-02-28"), d("2028-02-29")]);
     }
 
     #[test]
     fn ends_after_n() {
-        let rule = Rule { frequency: Frequency::Daily, interval: 1, weekdays: vec![], ends: Ends::AfterN { n: 3 } };
+        let mut rule = Rule::daily();
+        rule.ends = Ends::AfterN { n: 3 };
         let got = occurrences(&rule, d("2026-01-01"), d("2026-01-01"), d("2026-12-31"));
         assert_eq!(got, [d("2026-01-01"), d("2026-01-02"), d("2026-01-03")]);
     }
 
     #[test]
     fn ends_on_date() {
-        let rule = Rule {
-            frequency: Frequency::Daily,
-            interval: 1,
-            weekdays: vec![],
-            ends: Ends::OnDate { date: "2026-01-03".into() },
-        };
+        let mut rule = Rule::daily();
+        rule.ends = Ends::OnDate { date: "2026-01-03".into() };
         let got = occurrences(&rule, d("2026-01-01"), d("2026-01-01"), d("2026-01-10"));
         assert_eq!(got, [d("2026-01-01"), d("2026-01-02"), d("2026-01-03")]);
     }
@@ -327,5 +478,13 @@ mod tests {
         let dates = [d("2026-01-01"), d("2026-01-02"), d("2026-01-05"), d("2026-01-06")];
         let got = apply_keep_latest(&dates, d("2026-01-05"));
         assert_eq!(got, [d("2026-01-02"), d("2026-01-05"), d("2026-01-06")]);
+    }
+
+    #[test]
+    fn after_completion_daily() {
+        let mut rule = Rule::daily();
+        rule.interval = 3;
+        rule.anchor = Anchor::AfterCompletion;
+        assert_eq!(next_after_completion(&rule, d("2026-01-10")), Some(d("2026-01-13")));
     }
 }

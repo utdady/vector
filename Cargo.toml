@@ -1,6 +1,6 @@
 [package]
 name = "vector"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2021"
 rust-version = "1.92" # rfd 0.18 needs 1.92; the MSRV job builds on exactly this version
 license = "MIT"
@@ -17,6 +17,9 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rfd = "0.18.0"
+
+[target.'cfg(windows)'.dependencies]
+notify-rust = "4.19.0"
 
 [build-dependencies]
 winresource = "0.1"
