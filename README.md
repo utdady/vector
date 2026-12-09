@@ -56,3 +56,7 @@ Everything is stored in one SQLite file, `vector.db`:
 Window size, position and the pin setting are saved by the app's UI framework in a `data/app.ron` file under the same folder. Only one copy of the app runs at a time; on Windows, starting a second one brings the first to the front.
 
 **Import** (Data screen) never deletes rows. Matching titles/names update existing goals and children; anything removed from the JSON stays in the database. Renaming a goal in the file creates a new goal (no stable ids). Before each import of an on-disk database, Vector writes a `vector.db.bak-import-<timestamp>` backup and aborts if that fails.
+
+**Recurring tasks:** Edit a generated task as *This instance* (detaches) or *Whole series* (updates the rule without shifting series start from that instance’s due). Data → Recurring: pause, delete, lead days, end date. Custom Repeat supports monthly last-day / nth-weekday and after-completion anchoring.
+
+**Notifications:** Rules engine with quiet hours and a daily cap (Data → Notifications). In-app banner on open/reload. On Windows, `vector.exe --notify` shows toasts; a one-shot Task Scheduler wake covers the next slot. `vector://done/<id>` marks a task done from a toast action.
