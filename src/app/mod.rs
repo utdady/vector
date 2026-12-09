@@ -159,10 +159,10 @@ impl Cache {
     }
 
     /// Upcoming tasks grouped by series (`recurrence_id`); one-offs are singleton groups.
-    /// Groups are ordered by the soonest due date in each group.
+    /// Groups are ordered by the soonest due date in each group (stable BTreeMap by id).
     pub fn upcoming_groups(&self) -> Vec<UpcomingGroup<'_>> {
         let today = self.today.to_string();
-        let mut series: std::collections::HashMap<i64, Vec<&Task>> = std::collections::HashMap::new();
+        let mut series: std::collections::BTreeMap<i64, Vec<&Task>> = std::collections::BTreeMap::new();
         let mut one_offs: Vec<&Task> = Vec::new();
         for t in &self.tasks {
             if t.done_at.is_some() {
@@ -342,8 +342,6 @@ pub struct App {
     /// Inner size before entering focus mode, restored on exit.
     full_inner: Option<egui::Vec2>,
     was_focused: bool,
-    /// Recurrence ids whose Upcoming instances are expanded (click the series row).
-    pub expanded_upcoming: std::collections::HashSet<i64>,
 }
 
 /// Storage key for `App::pinned`.
@@ -387,7 +385,6 @@ impl App {
             focus_mode: false,
             full_inner: None,
             was_focused: true,
-            expanded_upcoming: std::collections::HashSet::new(),
         };
         app.reload();
         #[cfg(not(test))]
@@ -551,21 +548,9 @@ impl App {
         }
     }
 
-    /// Upcoming tasks currently selectable: collapsed series contribute only their next instance.
+    /// Upcoming keyboard/selection rows: one entry per group (the soonest instance).
     pub fn upcoming_visible(&self) -> Vec<&Task> {
-        let mut out = Vec::new();
-        for g in self.cache.upcoming_groups() {
-            if let Some(rid) = g.recurrence_id {
-                if !self.expanded_upcoming.contains(&rid) {
-                    if let Some(t) = g.tasks.first() {
-                        out.push(*t);
-                    }
-                    continue;
-                }
-            }
-            out.extend(g.tasks);
-        }
-        out
+        self.cache.upcoming_groups().into_iter().filter_map(|g| g.tasks.first().copied()).collect()
     }
 
     /// Switches screen (clearing any area filter) and selects the first row on Goals.

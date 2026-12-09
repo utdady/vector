@@ -5,6 +5,9 @@ use chrono::NaiveDateTime;
 use crate::notify::Notification;
 
 /// Show a desktop toast. No-op on non-Windows builds.
+///
+/// Done/Snooze buttons are not wired: `notify-rust` action waiting needs a live process, but
+/// `--notify` exits after show. Protocol activation (`vector://` + registry) is the next step.
 pub fn show(n: &Notification) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -96,8 +99,12 @@ pub fn schedule_wake(when: NaiveDateTime) -> Result<(), String> {
             bytes.extend_from_slice(&u.to_le_bytes());
         }
         std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW — avoid a black console flash when spawning schtasks.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let status = std::process::Command::new("schtasks")
             .args(["/Create", "/TN", "VectorNotifyWake", "/XML", &path.to_string_lossy(), "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map_err(|e| e.to_string())?;
         if !status.success() {

@@ -1,0 +1,15 @@
+---
+description: After every Vector release, refresh Desktop vector.exe copies
+alwaysApply: true
+---
+
+# Desktop exe update
+
+Whenever a version is released or tagged (or the user asks to update Desktop):
+
+1. Download `vector-windows-x86_64.exe` from that GitHub release (or use the just-built `target\release\vector.exe`).
+2. Copy it over **both** Desktop paths (OneDrive redirects matter):
+   - `%USERPROFILE%\Desktop\vector.exe`
+   - `%OneDrive%\Desktop\vector.exe`
+3. If `vector.exe` is running, stop it first or the copy will fail.
+4. Confirm both files match the release size/timestamp before finishing.
