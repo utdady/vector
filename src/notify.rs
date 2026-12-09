@@ -246,7 +246,9 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
                 continue;
             }
             let Some(due) = t.due_date else { continue };
-            if due == today && settings.enabled(Kind::DueTask) && !already(&input.shown_today, Kind::DueTask, Some(t.id))
+            if due == today
+                && settings.enabled(Kind::DueTask)
+                && !already(&input.shown_today, Kind::DueTask, Some(t.id))
             {
                 let score = priority_score(&t.priority) + 10;
                 out.push(Notification {
@@ -291,7 +293,9 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
         }
     }
 
-    if settings.enabled(Kind::MorningBriefing) && now.hour() < 11 && !already(&input.shown_today, Kind::MorningBriefing, None)
+    if settings.enabled(Kind::MorningBriefing)
+        && now.hour() < 11
+        && !already(&input.shown_today, Kind::MorningBriefing, None)
     {
         let due_n = input.tasks.iter().filter(|t| !t.done && t.due_date == Some(today)).count();
         let overdue_n = input.tasks.iter().filter(|t| !t.done && t.due_date.is_some_and(|d| d < today)).count();
@@ -306,7 +310,9 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
         }
     }
 
-    if settings.enabled(Kind::EveningReview) && now.hour() >= 18 && !already(&input.shown_today, Kind::EveningReview, None)
+    if settings.enabled(Kind::EveningReview)
+        && now.hour() >= 18
+        && !already(&input.shown_today, Kind::EveningReview, None)
     {
         let open_today = input.tasks.iter().filter(|t| !t.done && t.due_date == Some(today)).count();
         let habits_left = input.habits.iter().filter(|h| !h.logged_today).count();

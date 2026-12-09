@@ -12,10 +12,10 @@ use eframe::egui;
 use crate::db::Db;
 use crate::models::*;
 use crate::notify::{self, HabitSnap, Notification, PlanInput, Settings as NotifySettings, TaskSnap};
-use crate::ui::overlay::Overlay;
-use crate::{theme, timer, ui};
 #[cfg(not(test))]
 use crate::toast;
+use crate::ui::overlay::Overlay;
+use crate::{theme, timer, ui};
 
 pub fn now_iso() -> String {
     Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
