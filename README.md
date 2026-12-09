@@ -2,7 +2,7 @@
 
 A small native app for goals, tasks and daily effort. Rust + egui, local SQLite, no network. Runs on Windows, macOS and Linux.
 
-**Screens (1–5):** Dashboard (effort, habits, goals summary) · Inbox · Today / My Day (tasks + upcoming) · Goals · Data. Focus mode (`F`) is tasks-only on Today.
+**Screens (1–5):** Dashboard (effort, habits, goals summary) · Inbox (triage + due today) · Today / My Day (tasks + upcoming) · Goals · Data. Focus mode (`F`) is tasks-only on Today.
 
 **Habits vs recurring tasks:** Habits are check-ins with weekly targets and streaks on the Dashboard. Recurring tasks are a separate series (Repeat in quick-add) that materializes dated task rows; editing an instance detaches it, and deleting one skips that date.
 
@@ -57,6 +57,6 @@ Window size, position and the pin setting are saved by the app's UI framework in
 
 **Import** (Data screen) never deletes rows. Matching titles/names update existing goals and children; anything removed from the JSON stays in the database. Renaming a goal in the file creates a new goal (no stable ids). Before each import of an on-disk database, Vector writes a `vector.db.bak-import-<timestamp>` backup and aborts if that fails.
 
-**Recurring tasks:** Edit a generated task as *This instance* (detaches) or *Whole series* (updates the rule without shifting series start from that instance’s due). Data → Recurring: pause, delete, lead days, end date. Custom Repeat supports monthly last-day / nth-weekday and after-completion anchoring.
+**Recurring tasks:** Edit a generated task as *This instance* (detaches), *This and following* (ends the old series and starts a new one), or *Whole series*. Data → Recurring: Edit, pause, delete, lead days, end date. New series use frequency-based lead days (daily 2, weekly 7, monthly/yearly 14). Upcoming groups each series into one expandable row. Custom Repeat supports monthly last-day / nth-weekday and after-completion anchoring.
 
-**Notifications:** Rules engine with quiet hours and a daily cap (Data → Notifications). In-app banner on open/reload. On Windows, `vector.exe --notify` shows toasts; a one-shot Task Scheduler wake covers the next slot. `vector://done/<id>` marks a task done from a toast action.
+**Notifications:** Rules engine with quiet hours and a daily cap (Data → Notifications). In-app banner on open/reload. On Windows, `vector.exe --notify` shows toasts; Task Scheduler registers a one-shot wake for the next slot plus a daily fallback. `vector://done/<id>` is reserved for toast actions (protocol/buttons not wired yet).

@@ -157,14 +157,10 @@ impl App {
         if let Some((action, task_id)) = dismiss {
             if action == "done" {
                 if let Some(id) = task_id {
-                    let now = crate::app::now_iso();
-                    let _ = self.db.set_task_done(id, Some(&now));
+                    self.complete_task(id, true);
                 }
             }
             self.dismiss_notice(action);
-            if action == "done" {
-                self.reload();
-            }
         }
     }
 

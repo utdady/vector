@@ -193,14 +193,17 @@ pub fn task_row(
             .layout(Layout::left_to_right(Align::Center)),
     );
     check_box(&mut row, done);
-    // Right cluster first, then a truncating title in the leftover space.
+    // RTL places the meta cluster at the edge first; nested LTR keeps the title left-aligned
+    // in the leftover space (plain RTL would right-align the title text).
+    let mut t = RichText::new(title).color(if *done { MUTED } else { TEXT });
+    if *done {
+        t = t.strikethrough();
+    }
     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
         right(ui);
-        let mut t = RichText::new(title).color(if *done { MUTED } else { TEXT });
-        if *done {
-            t = t.strikethrough();
-        }
-        ui.add(egui::Label::new(t).truncate()).on_hover_text(title);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add(egui::Label::new(t).truncate()).on_hover_text(title);
+        });
     });
     resp
 }

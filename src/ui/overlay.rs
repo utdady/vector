@@ -25,11 +25,12 @@ enum RepeatPick {
     Custom,
 }
 
-/// When editing a generated task: change only this row, or the whole series.
+/// When editing a generated task: this row, whole series, or this date onward (split).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EditScope {
     Instance,
     Series,
+    Following,
 }
 
 pub enum Overlay {
@@ -133,6 +134,38 @@ impl QuickAddState {
             repeat_seeded: t.recurrence_id.is_none(),
             edit_scope: EditScope::Instance,
             series_start: None,
+        }
+    }
+
+    /// Open the Quick Add editor for a series from Data → Recurring (series mode).
+    pub fn editing_series(r: &crate::models::Recurrence) -> Self {
+        let mut text = r.title.clone();
+        if r.priority != "medium" {
+            text.push_str(&format!(" !{}", r.priority));
+        }
+        for tag in r.tags.split_whitespace() {
+            text.push_str(&format!(" #{tag}"));
+        }
+        QuickAddState {
+            original: text.clone(),
+            text,
+            focus: true,
+            edit: None,
+            recurrence_id: Some(r.id),
+            original_tags: r.tags.split_whitespace().map(str::to_lowercase).collect(),
+            unlinked: false,
+            msg: None,
+            action: 0,
+            repeat: RepeatPick::None,
+            custom_interval: 1,
+            custom_freq: Frequency::Weekly,
+            custom_weekdays: [false; 7],
+            custom_after_n: None,
+            custom_monthly: MonthlyMode::DayOfMonth,
+            custom_anchor: Anchor::Calendar,
+            repeat_seeded: false,
+            edit_scope: EditScope::Series,
+            series_start: Some(r.start_date.clone()),
         }
     }
 
@@ -418,7 +451,8 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
     let goals: Vec<(i64, &str, &str)> =
         app.cache.goals.iter().map(|g| (g.goal.id, g.goal.title.as_str(), g.goal.category.as_str())).collect();
     let mut save: Option<(Option<i64>, NewTask)> = None;
-    type SeriesSave = (Option<i64>, Option<i64>, NewTask, Rule, Option<NaiveDate>);
+    // (edit_task_id, recurrence_id, task, rule, series_start, split_following)
+    type SeriesSave = (Option<i64>, Option<i64>, NewTask, Rule, Option<NaiveDate>, bool);
     let mut save_series: Option<SeriesSave> = None;
     let mut delete_series: Option<i64> = None;
     let mut goto: Option<Overlay> = None;
@@ -511,17 +545,26 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         });
         if st.recurrence_id.is_some() {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Edit").size(12.0).color(theme::MUTED));
-                if ui.selectable_label(st.edit_scope == EditScope::Instance, "This instance").clicked() {
-                    st.edit_scope = EditScope::Instance;
+                // Series-manager opens with no instance row — only whole-series edits apply.
+                if st.edit.is_some() {
+                    if ui.selectable_label(st.edit_scope == EditScope::Instance, "This instance").clicked() {
+                        st.edit_scope = EditScope::Instance;
+                    }
+                    if ui.selectable_label(st.edit_scope == EditScope::Following, "This and following").clicked() {
+                        st.edit_scope = EditScope::Following;
+                    }
                 }
                 if ui.selectable_label(st.edit_scope == EditScope::Series, "Whole series").clicked() {
                     st.edit_scope = EditScope::Series;
                 }
             });
         }
-        let show_repeat = st.recurrence_id.is_none() || st.edit_scope == EditScope::Series || st.edit.is_none();
+        let show_repeat = st.recurrence_id.is_none()
+            || st.edit_scope == EditScope::Series
+            || st.edit_scope == EditScope::Following
+            || st.edit.is_none();
         if show_repeat {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -736,13 +779,21 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                     tags: parsed.tags.join(" "),
                 };
                 let instance_only = st.recurrence_id.is_some() && st.edit_scope == EditScope::Instance;
+                let following = st.recurrence_id.is_some() && st.edit_scope == EditScope::Following;
+                let series_start =
+                    st.series_start.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
                 if instance_only {
                     // Detach this row only; never rewrite the series from an instance due date.
                     save = Some((st.edit.map(|e| e.0), task));
+                } else if following {
+                    if let Some(rule) = st.rule() {
+                        save_series = Some((st.edit.map(|e| e.0), st.recurrence_id, task, rule, series_start, true));
+                    } else {
+                        st.msg = Some("Pick a repeat for this and following".into());
+                        input.request_focus();
+                    }
                 } else if let Some(rule) = st.rule() {
-                    let series_start =
-                        st.series_start.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
-                    save_series = Some((st.edit.map(|e| e.0), st.recurrence_id, task, rule, series_start));
+                    save_series = Some((st.edit.map(|e| e.0), st.recurrence_id, task, rule, series_start, false));
                 } else if let Some(rid) = st.recurrence_id {
                     // Whole series + Repeat None → delete the series.
                     delete_series = Some(rid);
@@ -778,7 +829,7 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         });
         return None;
     }
-    if let Some((edit, recurrence_id, task, rule, series_start)) = save_series {
+    if let Some((edit, recurrence_id, task, rule, series_start, split_following)) = save_series {
         let today = app.cache.today;
         // New series: anchor from due/today. Existing series: keep stored start (never instance due).
         let start = series_start
@@ -792,6 +843,28 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
             }
         };
         app.run(|db| {
+            if split_following {
+                let Some(rid) = recurrence_id else { return Ok(()) };
+                // Split at this instance's due (or today): end the old series the day before.
+                let from = task
+                    .due_date
+                    .as_deref()
+                    .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+                    .unwrap_or(today);
+                if let Some(end_old) = from.pred_opt() {
+                    db.set_recurrence_end_date(rid, Some(end_old))?;
+                    db.regenerate_recurrence(rid, today)?;
+                }
+                let lead = recur::default_lead_days(&rule);
+                let new_rid =
+                    db.add_recurrence(&task.title, task.goal_id, &task.priority, &task.tags, &rule_json, from, lead)?;
+                if let Some(id) = edit {
+                    // Drop the edited occurrence; the new series regenerates it.
+                    db.delete_task(id)?;
+                }
+                db.regenerate_recurrence(new_rid, today)?;
+                return Ok(());
+            }
             match (edit, recurrence_id) {
                 (_, Some(rid)) => {
                     // Preserve series start_date — instance due must not hijack the anchor.
@@ -799,11 +872,13 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                     db.regenerate_recurrence(rid, today)?;
                 }
                 (Some(id), None) => {
-                    db.add_recurrence(&task.title, task.goal_id, &task.priority, &task.tags, &rule_json, start, 14)?;
+                    let lead = recur::default_lead_days(&rule);
+                    db.add_recurrence(&task.title, task.goal_id, &task.priority, &task.tags, &rule_json, start, lead)?;
                     db.delete_task(id)?;
                     db.generate_recurrences(today)?;
                 }
                 (None, None) => {
+                    let lead = recur::default_lead_days(&rule);
                     let rid = db.add_recurrence(
                         &task.title,
                         task.goal_id,
@@ -811,7 +886,7 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                         &task.tags,
                         &rule_json,
                         start,
-                        14,
+                        lead,
                     )?;
                     db.regenerate_recurrence(rid, today)?;
                 }

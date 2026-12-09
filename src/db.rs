@@ -1404,6 +1404,38 @@ mod tests {
     }
 
     #[test]
+    fn this_and_following_split_leaves_no_duplicate_dates() {
+        let db = Db::open_in_memory().unwrap();
+        let json = serde_json::to_string(&crate::recur::Rule::daily()).unwrap();
+        let start = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+        let rid = db.add_recurrence("Pullups", None, "medium", "", &json, start, 5).unwrap();
+        db.generate_recurrences(today).unwrap();
+        let from = NaiveDate::from_ymd_opt(2026, 3, 3).unwrap();
+        let end_old = from.pred_opt().unwrap();
+        db.set_recurrence_end_date(rid, Some(end_old)).unwrap();
+        db.regenerate_recurrence(rid, today).unwrap();
+        let mut weekly = crate::recur::Rule::weekly();
+        weekly.weekdays = vec![0, 2, 4]; // Mon Wed Fri
+        let new_json = serde_json::to_string(&weekly).unwrap();
+        let lead = crate::recur::default_lead_days(&weekly);
+        let new_rid = db.add_recurrence("Pullups", None, "medium", "", &new_json, from, lead).unwrap();
+        db.regenerate_recurrence(new_rid, today).unwrap();
+        let dates: Vec<_> = db.list_tasks(false).unwrap().into_iter().filter_map(|t| t.occurrence_date).collect();
+        let mut seen = std::collections::HashSet::new();
+        for d in &dates {
+            assert!(seen.insert(d.clone()), "duplicate occurrence date {d}");
+        }
+        assert!(dates.iter().any(|d| d == "2026-03-01"));
+        assert!(dates.iter().any(|d| d == "2026-03-02"));
+        assert!(!dates.iter().any(|d| d == "2026-03-03"), "daily on split day ended with old series");
+        // New weekly (Mon/Wed/Fri) from Mar 3 — Wed Mar 4 appears once
+        assert!(dates.iter().any(|d| d == "2026-03-04"));
+        let mar4 = dates.iter().filter(|d| d.as_str() == "2026-03-04").count();
+        assert_eq!(mar4, 1);
+    }
+
+    #[test]
     fn daily_log_upsert_and_weekly_effort() {
         let db = Db::open_in_memory().unwrap();
         let log = |d: &str, e| DailyLog { date: d.into(), effort_pct: Some(e), ..Default::default() };

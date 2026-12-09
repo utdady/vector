@@ -158,21 +158,65 @@ impl Cache {
             .collect()
     }
 
-    /// Open tasks due after today, soonest first (goal-linked or not). Shown under Today so
-    /// a dated task never drops out of sight until it falls due.
-    pub fn upcoming_tasks(&self) -> Vec<&Task> {
+    /// Upcoming tasks grouped by series (`recurrence_id`); one-offs are singleton groups.
+    /// Groups are ordered by the soonest due date in each group.
+    pub fn upcoming_groups(&self) -> Vec<UpcomingGroup<'_>> {
         let today = self.today.to_string();
-        self.tasks
-            .iter()
-            .filter(|t| t.done_at.is_none() && t.due_date.as_deref().is_some_and(|d| d > today.as_str()))
-            .collect()
+        let mut series: std::collections::HashMap<i64, Vec<&Task>> = std::collections::HashMap::new();
+        let mut one_offs: Vec<&Task> = Vec::new();
+        for t in &self.tasks {
+            if t.done_at.is_some() {
+                continue;
+            }
+            let Some(due) = t.due_date.as_deref() else { continue };
+            if due <= today.as_str() {
+                continue;
+            }
+            match t.recurrence_id {
+                Some(rid) => series.entry(rid).or_default().push(t),
+                None => one_offs.push(t),
+            }
+        }
+        for tasks in series.values_mut() {
+            tasks.sort_by_key(|t| t.due_date.as_deref().unwrap_or("").to_string());
+        }
+        one_offs.sort_by_key(|t| t.due_date.as_deref().unwrap_or("").to_string());
+        let mut groups: Vec<_> =
+            series.into_iter().map(|(rid, tasks)| UpcomingGroup { recurrence_id: Some(rid), tasks }).collect();
+        groups.extend(one_offs.into_iter().map(|t| UpcomingGroup { recurrence_id: None, tasks: vec![t] }));
+        groups.sort_by_key(|g| g.tasks.first().and_then(|t| t.due_date.clone()).unwrap_or_default());
+        groups
     }
 
-    /// Open tasks with no goal and no due date.
+    /// Open tasks waiting in Inbox (triage first, then due today / overdue) for keyboard selection.
     pub fn inbox_tasks(&self) -> Vec<&Task> {
+        let mut v = self.inbox_triage_tasks();
+        v.extend(self.inbox_due_tasks());
+        v
+    }
+
+    /// Unscheduled open tasks (no goal, no date) — Inbox "To triage".
+    pub fn inbox_triage_tasks(&self) -> Vec<&Task> {
         self.tasks.iter().filter(|t| t.done_at.is_none() && t.goal_id.is_none() && t.due_date.is_none()).collect()
     }
 
+    /// Open tasks due today or overdue — Inbox "Due today".
+    pub fn inbox_due_tasks(&self) -> Vec<&Task> {
+        let today = self.today.to_string();
+        self.tasks
+            .iter()
+            .filter(|t| t.done_at.is_none() && t.due_date.as_deref().is_some_and(|d| d <= today.as_str()))
+            .collect()
+    }
+}
+
+/// One Upcoming row group: a whole recurring series, or a single one-off task.
+pub struct UpcomingGroup<'a> {
+    pub recurrence_id: Option<i64>,
+    pub tasks: Vec<&'a Task>,
+}
+
+impl Cache {
     /// `(done, total)` over today's tasks only.
     pub fn today_progress(&self) -> (usize, usize) {
         let tasks = self.today_tasks();
@@ -298,6 +342,8 @@ pub struct App {
     /// Inner size before entering focus mode, restored on exit.
     full_inner: Option<egui::Vec2>,
     was_focused: bool,
+    /// Recurrence ids whose Upcoming instances are expanded (click the series row).
+    pub expanded_upcoming: std::collections::HashSet<i64>,
 }
 
 /// Storage key for `App::pinned`.
@@ -341,6 +387,7 @@ impl App {
             focus_mode: false,
             full_inner: None,
             was_focused: true,
+            expanded_upcoming: std::collections::HashSet::new(),
         };
         app.reload();
         #[cfg(not(test))]
@@ -497,11 +544,28 @@ impl App {
             // Habits then goals.
             Screen::Dashboard => self.cache.habits.len() + self.cache.goals.len(),
             Screen::Inbox => self.cache.inbox_tasks().len(),
-            // Today's keyboard list is its tasks followed by the upcoming ones.
-            Screen::Today => self.cache.today_tasks().len() + self.cache.upcoming_tasks().len(),
+            // Today's keyboard list is its tasks followed by visible upcoming rows (grouped).
+            Screen::Today => self.cache.today_tasks().len() + self.upcoming_visible().len(),
             Screen::Goals => self.cache.goal_indices(self.area_filter.as_deref()).len(),
             Screen::Data => 0,
         }
+    }
+
+    /// Upcoming tasks currently selectable: collapsed series contribute only their next instance.
+    pub fn upcoming_visible(&self) -> Vec<&Task> {
+        let mut out = Vec::new();
+        for g in self.cache.upcoming_groups() {
+            if let Some(rid) = g.recurrence_id {
+                if !self.expanded_upcoming.contains(&rid) {
+                    if let Some(t) = g.tasks.first() {
+                        out.push(*t);
+                    }
+                    continue;
+                }
+            }
+            out.extend(g.tasks);
+        }
+        out
     }
 
     /// Switches screen (clearing any area filter) and selects the first row on Goals.
@@ -544,11 +608,22 @@ impl App {
                 let today = self.cache.today_tasks();
                 match sel.checked_sub(today.len()) {
                     None => today.get(sel).copied(),
-                    Some(i) => self.cache.upcoming_tasks().get(i).copied(),
+                    Some(i) => self.upcoming_visible().get(i).copied(),
                 }
             }
             Screen::Inbox => self.cache.inbox_tasks().get(sel).copied(),
             _ => None,
+        }
+    }
+
+    /// Mark a task done/undone. Completing the timed task opens the save/discard dialog
+    /// (same as deleting a timed task).
+    pub fn complete_task(&mut self, id: i64, done: bool) {
+        let timing = done && self.cache.timer.as_ref().is_some_and(|t| t.task_id == Some(id));
+        let now = now_iso();
+        self.run(|db| db.set_task_done(id, done.then_some(now.as_str())));
+        if timing {
+            self.open_stop_timer();
         }
     }
 
@@ -563,8 +638,7 @@ impl App {
             return;
         }
         let Some((id, done)) = self.selected_task().map(|t| (t.id, t.done_at.is_some())) else { return };
-        let now = now_iso();
-        self.run(|db| db.set_task_done(id, if done { None } else { Some(now.as_str()) }));
+        self.complete_task(id, !done);
     }
 
     /// Enter: reopen the selected task in quick add, or expand the selected goal's framework.
@@ -712,21 +786,44 @@ mod tests {
     }
 
     #[test]
+    fn completing_timed_task_opens_stop_timer() {
+        let mut app = App::new(Db::open_in_memory().unwrap(), None);
+        let id = app
+            .db
+            .add_task(&crate::models::NewTask {
+                title: "Write".into(),
+                priority: "medium".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        app.db.start_timer(Some(id), "Write", "2026-12-09T10:00:00").unwrap();
+        app.reload();
+        assert!(app.cache.timer.is_some());
+        app.complete_task(id, true);
+        assert!(app.cache.tasks.iter().find(|t| t.id == id).unwrap().done_at.is_some());
+        assert!(matches!(app.overlay, Overlay::StopTimer(_)), "expected stop-timer dialog");
+    }
+
+    #[test]
     fn inbox_and_today_split_tasks() {
         let today: NaiveDate = "2026-12-02".parse().unwrap();
         let mut c = Cache::empty(today);
         c.tasks = vec![
-            task(1, None, None, None),                        // inbox
-            task(2, Some(1), None, None),                     // goal task without a date -> Today
-            task(3, None, Some("2026-12-01"), None),          // overdue -> Today
-            task(4, None, Some("2026-12-03"), None),          // future -> neither
+            task(1, None, None, None),                        // triage
+            task(2, Some(1), None, None),                     // goal task without a date -> Today only
+            task(3, None, Some("2026-12-01"), None),          // overdue -> Today + Inbox due
+            task(4, None, Some("2026-12-03"), None),          // future -> Upcoming
             task(5, None, None, Some("2026-12-02T09:00:00")), // done today -> Today
+            task(6, None, Some("2026-12-02"), None),          // due today -> Today + Inbox due
         ];
         let ids = |v: Vec<&Task>| v.iter().map(|t| t.id).collect::<Vec<_>>();
-        assert_eq!(ids(c.inbox_tasks()), [1]);
-        assert_eq!(ids(c.today_tasks()), [2, 3, 5]);
-        assert_eq!(ids(c.upcoming_tasks()), [4]); // dated for later: not lost, shown as upcoming
-        assert_eq!(c.today_progress(), (1, 3));
+        assert_eq!(ids(c.inbox_triage_tasks()), [1]);
+        assert_eq!(ids(c.inbox_due_tasks()), [3, 6]);
+        assert_eq!(ids(c.inbox_tasks()), [1, 3, 6]);
+        assert_eq!(ids(c.today_tasks()), [2, 3, 5, 6]);
+        let upcoming: Vec<_> = c.upcoming_groups().into_iter().flat_map(|g| g.tasks).map(|t| t.id).collect();
+        assert_eq!(upcoming, [4]);
+        assert_eq!(c.today_progress(), (1, 4));
     }
 
     #[test]

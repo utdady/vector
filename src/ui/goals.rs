@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, Points};
 
-use crate::app::{now_iso, App, Cache, GoalDraft, GoalView, MetricView};
+use crate::app::{App, Cache, GoalDraft, GoalView, MetricView};
 use crate::db::metric_fraction;
 use crate::models::{Goal, Milestone};
 use crate::theme;
@@ -78,10 +78,7 @@ fn apply(app: &mut App, acts: Vec<Act>) {
         match act {
             Act::Select(i) => app.selected = Some(i),
             Act::Milestone(id, done) => app.run(|db| db.set_milestone_done(id, done)),
-            Act::Task(id, done) => {
-                let now = now_iso();
-                app.run(|db| db.set_task_done(id, done.then_some(now.as_str())));
-            }
+            Act::Task(id, done) => app.complete_task(id, done),
             Act::SetStart(id) => {
                 let text = app.goal_draft.start.trim().to_string();
                 let parsed = if text.is_empty() { Ok(None) } else { text.parse::<NaiveDate>().map(Some) };

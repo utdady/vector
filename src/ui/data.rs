@@ -24,6 +24,7 @@ enum Act {
     Export,
     Pause(i64, bool),
     DeleteSeries(i64),
+    EditSeries(i64),
     Lead(i64, i64),
     End(i64, Option<NaiveDate>),
     SaveNotify,
@@ -195,6 +196,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         Some(Act::Export) => export(app),
         Some(Act::Pause(id, paused)) => app.run(|db| db.set_recurrence_paused(id, paused)),
         Some(Act::DeleteSeries(id)) => app.run(|db| db.delete_recurrence(id)),
+        Some(Act::EditSeries(id)) => {
+            if let Some(r) = app.cache.recurrences.iter().find(|r| r.id == id).cloned() {
+                app.overlay =
+                    crate::ui::overlay::Overlay::QuickAdd(crate::ui::overlay::QuickAddState::editing_series(&r));
+            }
+        }
         Some(Act::Lead(id, days)) => {
             let today = app.cache.today;
             app.run(|db| {
@@ -251,6 +258,9 @@ fn series_row(ui: &mut Ui, r: &Recurrence, today: NaiveDate, act: &mut Option<Ac
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
+        if ui.button("Edit").clicked() {
+            *act = Some(Act::EditSeries(r.id));
+        }
         let pause_label = if r.paused { "Resume" } else { "Pause" };
         if ui.button(pause_label).clicked() {
             *act = Some(Act::Pause(r.id, !r.paused));

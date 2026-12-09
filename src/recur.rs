@@ -124,6 +124,15 @@ impl Rule {
     }
 }
 
+/// Default materialization horizon for a new series (existing rows keep their stored lead_days).
+pub fn default_lead_days(rule: &Rule) -> i64 {
+    match rule.frequency {
+        Frequency::Daily => 2,
+        Frequency::Weekly => 7,
+        Frequency::Monthly | Frequency::Yearly => 14,
+    }
+}
+
 /// Dates in `[from, to]` (inclusive) that the rule produces, starting from `start`.
 /// `start` is the series anchor (first possible occurrence); it need not lie in the window.
 pub fn occurrences(rule: &Rule, start: NaiveDate, from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
@@ -392,6 +401,14 @@ mod tests {
 
     fn d(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn default_lead_days_by_frequency() {
+        assert_eq!(default_lead_days(&Rule::daily()), 2);
+        assert_eq!(default_lead_days(&Rule::weekly()), 7);
+        assert_eq!(default_lead_days(&Rule::weekdays_mon_fri()), 7);
+        assert_eq!(default_lead_days(&Rule::monthly()), 14);
     }
 
     #[test]

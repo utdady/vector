@@ -78,11 +78,23 @@ fn main() -> eframe::Result {
 }
 
 fn run_notify_once() {
-    let Ok(db) = Db::open_default() else { return };
     let now = Local::now().naive_local();
+    // Schedule the next wake before any work so a later failure cannot kill the chain.
+    // Daily fallback inside schedule_wake still covers a missed one-shot.
+    let db = match Db::open_default() {
+        Ok(db) => db,
+        Err(_) => {
+            let wake = notify::next_wake(now, &notify::Settings::default());
+            let _ = toast::schedule_wake(wake);
+            return;
+        }
+    };
+    let settings = db.notification_settings().unwrap_or_default();
+    let wake = notify::next_wake(now, &settings);
+    let _ = toast::schedule_wake(wake);
+
     let today = now.date();
     let _ = db.generate_recurrences(today);
-    let settings = db.notification_settings().unwrap_or_default();
     let shown = db.notification_shown_today(today).unwrap_or_default();
     let input = plan_input_from_db(&db, today, shown, false, false);
     let notes = notify::plan(&input, now, &settings);
@@ -91,16 +103,22 @@ fn run_notify_once() {
         let _ = toast::show(n);
         let _ = db.log_notification(n.kind, n.subject_id, &fire, "shown");
     }
-    let wake = notify::next_wake(now, &settings);
-    let _ = toast::schedule_wake(wake);
 }
 
 fn run_uri(uri: &str) {
     let Some(action) = toast::parse_uri(uri) else { return };
     let Ok(db) = Db::open_default() else { return };
-    let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+    let wall = Local::now().naive_local();
+    let now = wall.format("%Y-%m-%dT%H:%M:%S").to_string();
     match action {
         toast::UriAction::Done(id) => {
+            // Separate process: no dialog — stop and save the matching timer if any.
+            if let Ok(Some(t)) = db.active_timer() {
+                if t.task_id == Some(id) {
+                    let secs = timer::elapsed_secs(t.started, wall);
+                    let _ = db.finish_timer(t.id, timer::default_minutes(secs) * 60);
+                }
+            }
             let _ = db.set_task_done(id, Some(&now));
             let _ = db.log_notification(notify::Kind::DueTask, Some(id), &now, "done");
         }

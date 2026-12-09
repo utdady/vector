@@ -4,7 +4,7 @@
 use chrono::{Duration, NaiveDate};
 use eframe::egui::{vec2, Align, Color32, Layout, RichText, Ui};
 
-use crate::app::{now_iso, App, Cache};
+use crate::app::{App, Cache};
 use crate::models::Task;
 use crate::theme;
 use crate::ui::dialogs::ScheduleState;
@@ -102,10 +102,7 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
 pub fn apply(app: &mut App, acts: Vec<Act>) {
     for act in acts {
         match act {
-            Act::Toggle(id, done_now) => {
-                let now = now_iso();
-                app.run(|db| db.set_task_done(id, done_now.then_some(now.as_str())));
-            }
+            Act::Toggle(id, done_now) => app.complete_task(id, done_now),
             Act::Delete(id) => {
                 // Deleting the timed task leaves the session running (task_id SET NULL). Prompt
                 // to save or discard so focus time isn't left ticking with no task.
