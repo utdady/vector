@@ -107,7 +107,8 @@ pub fn schedule_wake(when: NaiveDateTime) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = when;
+        // Keep the pure XML builder linked on Linux CI (schtasks itself is Windows-only).
+        let _ = build_task_xml("vector", when);
         Ok(())
     }
 }
