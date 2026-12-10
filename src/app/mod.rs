@@ -903,4 +903,54 @@ mod tests {
         assert!(matches!(app.overlay, Overlay::Search(_)));
         assert!(!left_over);
     }
+
+    /// Scale microbench: times `Cache::load` (includes full `list_tasks` scan).
+    /// Run: `cargo test --release perf_ -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn perf_cache_load_scales() {
+        use std::time::Instant;
+        let today = chrono::Local::now().date_naive();
+        for (goals, per_goal) in [(10usize, 100usize), (50, 200), (250, 200)] {
+            let mut db = Db::open_in_memory().unwrap();
+            let t = crate::models::Template {
+                version: 2,
+                goals: (0..goals)
+                    .map(|g| crate::models::TemplateGoal {
+                        title: format!("Bench goal {g}"),
+                        category: "Career".into(),
+                        why: None,
+                        start_date: None,
+                        plan_days: 90,
+                        problem: None,
+                        root_cause: None,
+                        design: None,
+                        milestones: vec![],
+                        metrics: vec![],
+                        habits: vec![],
+                        tasks: (0..per_goal)
+                            .map(|i| crate::models::TemplateTask {
+                                title: format!("task {g}-{i}"),
+                                due_date: Some((today + chrono::Duration::days((i % 90) as i64)).to_string()),
+                                priority: "medium".into(),
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            };
+            crate::template::import(&mut db, &t).unwrap();
+            let mut ms: Vec<f64> = (0..30)
+                .map(|_| {
+                    let s = Instant::now();
+                    let _ = Cache::load(&db, today).unwrap();
+                    s.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            // 30 samples: median is average of indices 14 and 15.
+            let median = (ms[14] + ms[15]) / 2.0;
+            let p95 = ms[28];
+            println!("{} tasks: Cache::load median {:.2} ms, p95 {:.2} ms", goals * per_goal, median, p95);
+        }
+    }
 }
