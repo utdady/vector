@@ -1,11 +1,10 @@
 //! Today / My Day: tasks due today and upcoming. Effort and habits live on the Dashboard.
 
-use eframe::egui::{self, Align, Layout, Margin, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Align, Layout, Margin, RichText, ScrollArea, Sense, Ui};
 
-use crate::app::{App, Cache, UpcomingGroup};
-use crate::models::Task;
-use crate::recur::{Frequency, Rule};
+use crate::app::{App, Cache, UpcomingSeriesPreview};
 use crate::theme;
+use crate::ui::overlay::{Overlay, QuickAddState};
 use crate::ui::tasklist;
 
 /// Clears the 38px footer so the last row can scroll fully into view.
@@ -13,25 +12,25 @@ const SCROLL_END_PAD: f32 = 48.0;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let mut acts: Vec<tasklist::Act> = Vec::new();
+    let mut open_series: Option<i64> = None;
     {
         let focus = app.focus_mode;
-        let overlay_open = !matches!(app.overlay, crate::ui::overlay::Overlay::None);
+        let overlay_open = !matches!(app.overlay, Overlay::None);
         let margin_x = if focus { 20 } else { 56 };
         let cache = &app.cache;
         let selected = app.selected;
         let scroll = app.scroll_to_selected;
-        let groups = cache.upcoming_groups();
-        let row_count = groups.len();
-        // Always show one row per group (next occurrence only) — no expand/collapse.
+        let one_offs = cache.upcoming_one_offs();
+        let series = cache.upcoming_series_previews();
+        let row_count = one_offs.len() + series.len();
         ScrollArea::vertical()
             .auto_shrink([false, false])
-            // Keep width stable when content crosses the viewport (avoids scrollbar flicker).
             .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
                 egui::Frame::new().inner_margin(Margin::symmetric(margin_x, 28)).show(ui, |ui| {
                     let tasks = cache.today_tasks();
                     header(ui, cache);
-                    if cache.goals.is_empty() && tasks.is_empty() && groups.is_empty() {
+                    if cache.goals.is_empty() && tasks.is_empty() && row_count == 0 {
                         ui.add_space(24.0);
                         ui.label(
                             RichText::new("Nothing here yet. Import your plan on the Data screen (press 5).")
@@ -47,22 +46,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     } else {
                         tasklist::rows(ui, cache, &tasks, opts(selected), &mut acts);
                     }
-                    if !groups.is_empty() {
+                    if row_count > 0 {
                         let offset = tasks.len();
                         section(ui, "UPCOMING", &row_count.to_string());
-                        for (gi, g) in groups.iter().enumerate() {
-                            let Some(next) = g.tasks.first().copied() else { continue };
+                        if !one_offs.is_empty() {
                             let mut up_acts = Vec::new();
-                            let sel = selected.and_then(|s| s.checked_sub(offset + gi));
-                            tasklist::rows(ui, cache, &[next], opts(sel), &mut up_acts);
+                            let sel = selected.and_then(|s| s.checked_sub(offset));
+                            tasklist::rows(ui, cache, &one_offs, opts(sel), &mut up_acts);
                             acts.extend(up_acts.into_iter().map(|a| match a {
-                                tasklist::Act::Select(_) => tasklist::Act::Select(offset + gi),
+                                tasklist::Act::Select(i) => tasklist::Act::Select(offset + i),
                                 a => a,
                             }));
-                            if let Some(caption) = series_caption(cache, g) {
-                                ui.add_space(1.0);
-                                ui.label(RichText::new(caption).size(11.0).color(theme::MUTED));
-                                ui.add_space(4.0);
+                        }
+                        for p in &series {
+                            if series_preview_row(ui, cache, p) {
+                                open_series = Some(p.recurrence_id);
                             }
                         }
                     }
@@ -71,34 +69,36 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
     }
     app.scroll_to_selected = false;
+    if let Some(rid) = open_series {
+        if let Some(r) = app.cache.recurrences.iter().find(|r| r.id == rid).cloned() {
+            app.overlay = Overlay::QuickAdd(QuickAddState::editing_series(&r));
+        }
+    }
     tasklist::apply(app, acts);
 }
 
-fn series_caption(cache: &Cache, g: &UpcomingGroup<'_>) -> Option<String> {
-    g.recurrence_id?;
-    let more = g.tasks.len().saturating_sub(1);
-    if more == 0 {
-        return None;
-    }
-    let freq = series_freq_label(cache, g.tasks.first()?);
-    Some(format!("{freq} · +{more} more in series"))
-}
-
-fn series_freq_label(cache: &Cache, t: &Task) -> String {
-    let Some(rid) = t.recurrence_id else { return "repeating".into() };
-    let Some(r) = cache.recurrences.iter().find(|r| r.id == rid) else {
-        return "repeating".into();
-    };
-    let Ok(rule) = serde_json::from_str::<Rule>(&r.rule_json) else {
-        return "repeating".into();
-    };
-    match rule.frequency {
-        Frequency::Daily => "daily".into(),
-        Frequency::Weekly if rule.weekdays.as_slice() == [0, 1, 2, 3, 4] => "weekdays".into(),
-        Frequency::Weekly => "weekly".into(),
-        Frequency::Monthly => "monthly".into(),
-        Frequency::Yearly => "yearly".into(),
-    }
+fn series_preview_row(ui: &mut Ui, cache: &Cache, p: &UpcomingSeriesPreview) -> bool {
+    let (due_text, due_color) = tasklist::due_label(&p.next_due.to_string(), cache.today);
+    let line = format!("{} · {} · {}", p.title, p.freq, due_text);
+    let w = ui.available_width();
+    let id = egui::Id::new(("up_series", p.recurrence_id));
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 44.0), Sense::click());
+    let h = ui.ctx().animate_bool_with_time(id.with("hov"), resp.contains_pointer(), 0.10);
+    ui.painter().rect_filled(rect, egui::CornerRadius::same(8), theme::ELEVATED.gamma_multiply(h));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("up_series_ui", p.recurrence_id))
+            .max_rect(rect.shrink2(egui::vec2(12.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        ui.add(egui::Label::new(RichText::new(&line).color(theme::TEXT)).truncate());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(due_text).size(12.0).color(due_color));
+            theme::pill(ui, &p.freq, theme::TEAL);
+        });
+    });
+    resp.on_hover_text("Open series").clicked()
 }
 
 fn header(ui: &mut Ui, cache: &Cache) {

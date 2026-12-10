@@ -138,6 +138,8 @@ pub struct Task {
     pub recurrence_id: Option<i64>,
     pub occurrence_date: Option<String>,
     pub detached: bool,
+    /// ISO datetime; due/overdue toasts stay quiet until this instant.
+    pub snooze_until: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -193,4 +195,6 @@ pub struct ActiveTimer {
     pub task_id: Option<i64>,
     pub title: String,
     pub started: chrono::NaiveDateTime,
+    /// Planned length; when elapsed reaches this, Vector chimes and opens stop.
+    pub target_secs: Option<i64>,
 }

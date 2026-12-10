@@ -66,6 +66,9 @@ pub struct Settings {
     pub quiet_end: Option<NaiveTime>,
     pub daily_cap: u32,
     pub enabled: EnabledMap,
+    pub sound_enabled: bool,
+    /// Default focus length when starting a timer (minutes).
+    pub default_timer_mins: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -92,6 +95,8 @@ impl Default for Settings {
                 evening_review: true,
                 timer_running: true,
             },
+            sound_enabled: true,
+            default_timer_mins: 25,
         }
     }
 }
@@ -128,6 +133,8 @@ impl Settings {
         quiet_end: Option<String>,
         daily_cap: i64,
         enabled_json: &str,
+        sound_enabled: bool,
+        default_timer_mins: i64,
     ) -> Settings {
         let enabled = serde_json::from_str::<EnabledMap>(enabled_json).unwrap_or_default();
         Settings {
@@ -135,6 +142,8 @@ impl Settings {
             quiet_end: quiet_end.as_deref().and_then(parse_hm),
             daily_cap: daily_cap.clamp(0, 20) as u32,
             enabled,
+            sound_enabled,
+            default_timer_mins: default_timer_mins.clamp(1, 240) as u32,
         }
     }
 }
@@ -197,6 +206,7 @@ pub struct TaskSnap {
     pub due_date: Option<NaiveDate>,
     pub done: bool,
     pub priority: String,
+    pub snooze_until: Option<NaiveDateTime>,
 }
 
 #[derive(Clone, Debug)]
@@ -246,6 +256,9 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
                 continue;
             }
             let Some(due) = t.due_date else { continue };
+            if t.snooze_until.is_some_and(|u| u > now) {
+                continue;
+            }
             if due == today
                 && settings.enabled(Kind::DueTask)
                 && !already(&input.shown_today, Kind::DueTask, Some(t.id))
@@ -436,6 +449,7 @@ mod tests {
                 due_date: Some(NaiveDate::from_ymd_opt(2026, 3, 1).unwrap()),
                 done: false,
                 priority: "high".into(),
+                snooze_until: None,
             },
             TaskSnap {
                 id: 2,
@@ -443,6 +457,7 @@ mod tests {
                 due_date: Some(NaiveDate::from_ymd_opt(2026, 3, 5).unwrap()),
                 done: false,
                 priority: "medium".into(),
+                snooze_until: None,
             },
         ];
         let settings = Settings { daily_cap: 1, ..Settings::default() };
@@ -473,9 +488,29 @@ mod tests {
             due_date: Some(NaiveDate::from_ymd_opt(2026, 3, 5).unwrap()),
             done: false,
             priority: "high".into(),
+            snooze_until: None,
         }];
         let settings = Settings::default(); // 22:00–07:00
         assert!(plan(&input, dt("2026-03-05 23:00"), &settings).is_empty());
+    }
+
+    #[test]
+    fn snooze_suppresses_due() {
+        let mut input = empty_input();
+        input.tasks = vec![TaskSnap {
+            id: 1,
+            title: "X".into(),
+            due_date: Some(NaiveDate::from_ymd_opt(2026, 3, 5).unwrap()),
+            done: false,
+            priority: "high".into(),
+            snooze_until: Some(dt("2026-03-05 12:00")),
+        }];
+        let mut settings = Settings::default();
+        settings.enabled.morning_briefing = false;
+        settings.enabled.evening_review = false;
+        assert!(plan(&input, dt("2026-03-05 10:00"), &settings).is_empty());
+        let after = plan(&input, dt("2026-03-05 12:01"), &settings);
+        assert!(after.iter().any(|n| n.kind == Kind::DueTask && n.subject_id == Some(1)));
     }
 
     #[test]
@@ -488,6 +523,7 @@ mod tests {
             due_date: Some(NaiveDate::from_ymd_opt(2026, 3, 5).unwrap()),
             done: false,
             priority: "high".into(),
+            snooze_until: None,
         }];
         assert!(plan(&input, dt("2026-03-05 10:00"), &Settings::default()).is_empty());
     }

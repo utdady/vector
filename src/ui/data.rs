@@ -118,7 +118,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 Ok(())
             });
-            app.data.status = Some((false, "Applied recommended lead days and regenerated series.".into()));
+            app.data.status = Some((false, "Reset lead days to 0 and regenerated series.".into()));
         }
         Some(Act::SaveNotify) => {
             let s = app.notify_settings.clone();
@@ -202,15 +202,15 @@ fn show_data_tab(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
         ui.label(
             RichText::new(
                 "Pause stops new instances. Delete removes the series and its open generated tasks; \
-                 edited (detached) and completed ones stay as ordinary tasks. New series use \
-                 frequency-based lead days (daily 2, weekly 7, monthly/yearly 14).",
+                 edited (detached) and completed ones stay as ordinary tasks. New series default to \
+                 lead 0 (create when due). Raise lead days to show instances early for planning.",
             )
             .size(12.0)
             .color(theme::MUTED),
         );
         ui.add_space(8.0);
         if !app.cache.recurrences.is_empty() {
-            if ui.button("Apply recommended lead days").clicked() {
+            if ui.button("Reset lead days to 0 (create when due)").clicked() {
                 *act = Some(Act::ApplyLeadDefaults);
             }
             ui.add_space(8.0);
@@ -235,8 +235,8 @@ fn show_settings_tab(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
         ui.label(
             RichText::new(
                 "In-app banners on open and after changes. On Windows, Task Scheduler wakes \
-                 `vector --notify` while the app is closed (one-shot next slot + daily fallback). \
-                 Quiet hours and a daily cap keep noise down.",
+                 `vector --notify` while the app is closed; toasts use Vector’s AUMID with \
+                 Done / Snooze via `vector://`. Quiet hours and a daily cap keep noise down.",
             )
             .size(12.0)
             .color(theme::MUTED),
@@ -262,6 +262,15 @@ fn show_settings_tab(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
                 *act = Some(Act::SaveNotify);
             }
         });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Timer length").size(12.0).color(theme::TEXT_2));
+            if ui.add(egui::DragValue::new(&mut s.default_timer_mins).range(1..=240).suffix(" min")).changed() {
+                *act = Some(Act::SaveNotify);
+            }
+        });
+        if ui.checkbox(&mut s.sound_enabled, "Play sound when timer target ends").changed() {
+            *act = Some(Act::SaveNotify);
+        }
         ui.add_space(4.0);
         for kind in NotifKind::all() {
             let mut on = s.enabled(*kind);

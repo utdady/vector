@@ -71,8 +71,27 @@ impl App {
                         if let Some(t) = &self.cache.timer {
                             let secs = timer::elapsed_secs(t.started, Local::now().naive_local());
                             ui.add_space(8.0);
-                            let tip = format!("Timing: {} (click to stop)", t.title);
-                            if timer_chip(ui, &timer::clock(secs)).on_hover_text(tip).clicked() {
+                            let label = match t.target_secs {
+                                Some(target) => {
+                                    let left = timer::remaining_secs(secs, target);
+                                    if left == 0 {
+                                        format!("0:00 / {}", timer::clock(target))
+                                    } else {
+                                        timer::clock(left)
+                                    }
+                                }
+                                None => timer::clock(secs),
+                            };
+                            let tip = match t.target_secs {
+                                Some(target) => format!(
+                                    "Timing: {} — {} left of {} (click to stop)",
+                                    t.title,
+                                    timer::clock(timer::remaining_secs(secs, target)),
+                                    timer::clock(target)
+                                ),
+                                None => format!("Timing: {} (click to stop)", t.title),
+                            };
+                            if timer_chip(ui, &label).on_hover_text(tip).clicked() {
                                 stop_timer = true;
                             }
                         }

@@ -40,6 +40,7 @@ fn window_icon() -> egui::IconData {
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--notify") {
+        let _ = toast::ensure_identity();
         run_notify_once();
         return Ok(());
     }
@@ -47,6 +48,7 @@ fn main() -> eframe::Result {
         run_uri(uri);
         return Ok(());
     }
+    let _ = toast::ensure_identity();
     if !single_instance::acquire() {
         return Ok(());
     }
@@ -123,6 +125,8 @@ fn run_uri(uri: &str) {
             let _ = db.log_notification(notify::Kind::DueTask, Some(id), &now, "done");
         }
         toast::UriAction::Snooze(id) => {
+            let until = (wall + chrono::Duration::hours(1)).format("%Y-%m-%dT%H:%M:%S").to_string();
+            let _ = db.set_task_snooze_until(id, &until);
             let _ = db.log_notification(notify::Kind::DueTask, Some(id), &now, "snooze");
         }
     }
@@ -147,6 +151,10 @@ fn plan_input_from_db(
             due_date: t.due_date.as_deref().and_then(|s| s.parse().ok()),
             done: t.done_at.is_some(),
             priority: t.priority,
+            snooze_until: t
+                .snooze_until
+                .as_deref()
+                .and_then(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok()),
         })
         .collect();
     let mut habits = Vec::new();

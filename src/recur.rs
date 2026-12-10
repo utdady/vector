@@ -23,19 +23,30 @@ pub enum Ends {
     AfterN { n: u32 },
 }
 
-/// Missed-occurrence policy when generating a backlog. MVP: KeepLatest only.
+/// Missed-occurrence policy when generating a backlog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MissedPolicy {
-    #[default]
+    /// Keep the latest past open instance plus today/future in the lead window.
     KeepLatest,
+    /// Drop open overdue instances (record as missed) and only materialize from today.
+    #[default]
+    RollForward,
 }
 
 impl MissedPolicy {
     pub fn parse(s: &str) -> MissedPolicy {
         match s {
             "keep_latest" => MissedPolicy::KeepLatest,
-            _ => MissedPolicy::KeepLatest,
+            "roll_forward" => MissedPolicy::RollForward,
+            _ => MissedPolicy::RollForward,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MissedPolicy::KeepLatest => "keep_latest",
+            MissedPolicy::RollForward => "roll_forward",
         }
     }
 }
@@ -124,13 +135,28 @@ impl Rule {
     }
 }
 
-/// Default materialization horizon for a new series (existing rows keep their stored lead_days).
-pub fn default_lead_days(rule: &Rule) -> i64 {
+/// Default materialization horizon for a new series: only today (and overdue handling).
+/// Set lead_days > 0 on a series to show instances N days early for planning.
+pub fn default_lead_days(_rule: &Rule) -> i64 {
+    0
+}
+
+/// Short frequency label for Upcoming / captions.
+pub fn frequency_label(rule: &Rule) -> String {
     match rule.frequency {
-        Frequency::Daily => 2,
-        Frequency::Weekly => 7,
-        Frequency::Monthly | Frequency::Yearly => 14,
+        Frequency::Daily => "daily".into(),
+        Frequency::Weekly if rule.weekdays.as_slice() == [0, 1, 2, 3, 4] => "weekdays".into(),
+        Frequency::Weekly => "weekly".into(),
+        Frequency::Monthly => "monthly".into(),
+        Frequency::Yearly => "yearly".into(),
     }
+}
+
+/// Next occurrence strictly after `after` (typically today), within a long horizon.
+pub fn next_after(rule: &Rule, start: NaiveDate, after: NaiveDate) -> Option<NaiveDate> {
+    let from = after.checked_add_days(Days::new(1))?;
+    let to = after.checked_add_days(Days::new(400))?;
+    occurrences(rule, start, from, to).into_iter().next()
 }
 
 /// Dates in `[from, to]` (inclusive) that the rule produces, starting from `start`.
@@ -404,11 +430,16 @@ mod tests {
     }
 
     #[test]
-    fn default_lead_days_by_frequency() {
-        assert_eq!(default_lead_days(&Rule::daily()), 2);
-        assert_eq!(default_lead_days(&Rule::weekly()), 7);
-        assert_eq!(default_lead_days(&Rule::weekdays_mon_fri()), 7);
-        assert_eq!(default_lead_days(&Rule::monthly()), 14);
+    fn default_lead_days_is_zero() {
+        assert_eq!(default_lead_days(&Rule::daily()), 0);
+        assert_eq!(default_lead_days(&Rule::weekly()), 0);
+        assert_eq!(default_lead_days(&Rule::monthly()), 0);
+    }
+
+    #[test]
+    fn next_after_skips_today() {
+        let rule = Rule::daily();
+        assert_eq!(next_after(&rule, d("2026-01-01"), d("2026-01-05")), Some(d("2026-01-06")));
     }
 
     #[test]

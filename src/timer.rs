@@ -38,6 +38,11 @@ pub fn default_minutes(secs: i64) -> i64 {
     ((secs + 30) / 60).max(1)
 }
 
+/// Seconds left on a target timer (0 when overdue).
+pub fn remaining_secs(elapsed: i64, target: i64) -> i64 {
+    (target - elapsed).max(0)
+}
+
 /// A whole number of minutes between 1 and 24 hours.
 pub fn parse_minutes(text: &str) -> Result<i64, String> {
     match text.trim().parse::<i64>() {
@@ -84,5 +89,12 @@ mod tests {
         assert!(parse_minutes("0").is_err());
         assert!(parse_minutes("1441").is_err());
         assert!(parse_minutes("abc").is_err());
+    }
+
+    #[test]
+    fn remaining_clamps() {
+        assert_eq!(remaining_secs(0, 1500), 1500);
+        assert_eq!(remaining_secs(1500, 1500), 0);
+        assert_eq!(remaining_secs(1600, 1500), 0);
     }
 }

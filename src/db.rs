@@ -111,8 +111,8 @@ CREATE TABLE recurrences (
     rule_json              TEXT NOT NULL,
     start_date             TEXT NOT NULL,
     end_date               TEXT,
-    lead_days              INTEGER NOT NULL DEFAULT 14 CHECK (lead_days >= 0),
-    missed_policy          TEXT NOT NULL DEFAULT 'keep_latest',
+    lead_days              INTEGER NOT NULL DEFAULT 0 CHECK (lead_days >= 0),
+    missed_policy          TEXT NOT NULL DEFAULT 'roll_forward',
     paused                 INTEGER NOT NULL DEFAULT 0,
     last_generated_through TEXT
 );
@@ -150,8 +150,29 @@ CREATE TABLE notification_log (
 CREATE INDEX idx_notification_log_day ON notification_log(fire_at);
 ";
 
+/// Missed exceptions; timer target; notification sound.
+const SCHEMA_V6: &str = "
+CREATE TABLE recurrence_exceptions_v6 (
+    recurrence_id INTEGER NOT NULL REFERENCES recurrences(id) ON DELETE CASCADE,
+    date          TEXT NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('skip','missed')),
+    PRIMARY KEY (recurrence_id, date)
+) WITHOUT ROWID;
+INSERT INTO recurrence_exceptions_v6 SELECT recurrence_id, date, kind FROM recurrence_exceptions;
+DROP TABLE recurrence_exceptions;
+ALTER TABLE recurrence_exceptions_v6 RENAME TO recurrence_exceptions;
+ALTER TABLE focus_sessions ADD COLUMN target_secs INTEGER;
+ALTER TABLE notification_settings ADD COLUMN sound_enabled INTEGER NOT NULL DEFAULT 1;
+";
+
+/// Toast snooze-until and default timer length (additive after v6).
+const SCHEMA_V7: &str = "
+ALTER TABLE tasks ADD COLUMN snooze_until TEXT;
+ALTER TABLE notification_settings ADD COLUMN default_timer_mins INTEGER NOT NULL DEFAULT 25;
+";
+
 /// The newest schema version this build can open.
-const LATEST_VERSION: i64 = 5;
+const LATEST_VERSION: i64 = 7;
 
 pub struct Db {
     pub conn: Connection,
@@ -251,6 +272,12 @@ impl Db {
         }
         if version < 5 {
             conn.execute_batch(&format!("BEGIN; {SCHEMA_V5} PRAGMA user_version=5; COMMIT;"))?;
+        }
+        if version < 6 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V6} PRAGMA user_version=6; COMMIT;"))?;
+        }
+        if version < 7 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V7} PRAGMA user_version=7; COMMIT;"))?;
         }
         Ok(Db { conn })
     }
@@ -512,6 +539,7 @@ impl Db {
             recurrence_id: r.get(8)?,
             occurrence_date: r.get(9)?,
             detached: r.get::<_, i64>(10)? != 0,
+            snooze_until: r.get(11)?,
         })
     }
 
@@ -519,7 +547,7 @@ impl Db {
     pub fn list_tasks(&self, include_done: bool) -> rusqlite::Result<Vec<Task>> {
         let sql = format!(
             "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
-                    recurrence_id,occurrence_date,detached FROM tasks
+                    recurrence_id,occurrence_date,detached,snooze_until FROM tasks
              {} ORDER BY done_at IS NOT NULL, due_date IS NULL, due_date,
              CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id",
             if include_done { "" } else { "WHERE done_at IS NULL" }
@@ -549,7 +577,7 @@ impl Db {
             })
             .optional()?
             .and_then(|(rid, occ): (Option<i64>, Option<String>)| rid.map(|id| (id, occ)));
-        self.conn.execute("UPDATE tasks SET done_at=?1 WHERE id=?2", params![now, id])?;
+        self.conn.execute("UPDATE tasks SET done_at=?1, snooze_until=NULL WHERE id=?2", params![now, id])?;
         if let (Some(now), Some((rid, _))) = (now, link) {
             if let Some(series) = self.get_recurrence(rid)? {
                 if let Ok(rule) = serde_json::from_str::<crate::recur::Rule>(&series.rule_json) {
@@ -627,9 +655,18 @@ impl Db {
     ) -> rusqlite::Result<i64> {
         let priority = if priority.is_empty() { "medium" } else { priority };
         self.conn.execute(
-            "INSERT INTO recurrences (title,goal_id,priority,tags,rule_json,start_date,lead_days)
-             VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            params![title, goal_id, priority, tags, rule_json, start_date.to_string(), lead_days],
+            "INSERT INTO recurrences (title,goal_id,priority,tags,rule_json,start_date,lead_days,missed_policy)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                title,
+                goal_id,
+                priority,
+                tags,
+                rule_json,
+                start_date.to_string(),
+                lead_days,
+                crate::recur::MissedPolicy::RollForward.as_str()
+            ],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -756,8 +793,30 @@ impl Db {
         Ok(())
     }
 
+    /// Marks open overdue non-detached instances as missed and deletes them (no skip exception).
+    fn roll_forward_overdue(&self, recurrence_id: i64, today: NaiveDate) -> rusqlite::Result<()> {
+        let today_s = today.to_string();
+        let mut st = self.conn.prepare(
+            "SELECT id, occurrence_date FROM tasks
+             WHERE recurrence_id=?1 AND done_at IS NULL AND detached=0
+               AND occurrence_date IS NOT NULL AND occurrence_date < ?2",
+        )?;
+        let rows: Vec<(i64, String)> = st
+            .query_map(params![recurrence_id, today_s], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (task_id, date) in rows {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO recurrence_exceptions (recurrence_id, date, kind) VALUES (?1,?2,'missed')",
+                params![recurrence_id, date],
+            )?;
+            // Direct delete — `delete_task` would also write a skip exception.
+            self.conn.execute("DELETE FROM tasks WHERE id=?1", [task_id])?;
+        }
+        Ok(())
+    }
+
     /// Materializes open occurrence tasks through `today + lead_days` for each active series.
-    /// Uses KeepLatest for past backlog; skips exception dates; INSERT OR IGNORE on unique key.
+    /// Default policy is RollForward (miss overdue, create today); KeepLatest keeps one past open.
     /// When `prune` is true, open non-detached instances not in the new set are removed (rule edits).
     pub fn generate_recurrences(&self, today: NaiveDate) -> rusqlite::Result<()> {
         self.generate_recurrences_inner(today, false)
@@ -794,6 +853,11 @@ impl Db {
             .map(|e| e.min(to))
             .unwrap_or(to);
 
+        let policy = crate::recur::MissedPolicy::parse(&row.missed_policy);
+        if policy == crate::recur::MissedPolicy::RollForward {
+            self.roll_forward_overdue(id, today)?;
+        }
+
         let dates = if rule.anchor == crate::recur::Anchor::AfterCompletion {
             // At most one open instance: the next due after the latest completion, or start.
             let open: i64 = self.conn.query_row(
@@ -822,16 +886,18 @@ impl Db {
                 next.into_iter().filter(|&d| d <= to).collect()
             }
         } else {
-            // Window from today backward a little so KeepLatest still sees recent past, without
-            // walking decades of daily history from series start on every open.
-            let from = (today - Duration::days(row.lead_days.max(0) + 7)).max(start);
-            let mut dates = crate::recur::occurrences(&rule, start, from, to);
-            match crate::recur::MissedPolicy::parse(&row.missed_policy) {
+            match policy {
+                crate::recur::MissedPolicy::RollForward => {
+                    // Only today..lead — overdue opens were already rolled above.
+                    let from = today.max(start);
+                    crate::recur::occurrences(&rule, start, from, to)
+                }
                 crate::recur::MissedPolicy::KeepLatest => {
-                    dates = crate::recur::apply_keep_latest(&dates, today);
+                    let from = (today - Duration::days(row.lead_days.max(0) + 7)).max(start);
+                    let dates = crate::recur::occurrences(&rule, start, from, to);
+                    crate::recur::apply_keep_latest(&dates, today)
                 }
             }
-            dates
         };
         let keep: std::collections::HashSet<String> = dates.iter().map(|d| d.to_string()).collect();
         if prune {
@@ -886,9 +952,19 @@ impl Db {
     pub fn notification_settings(&self) -> rusqlite::Result<crate::notify::Settings> {
         self.conn
             .query_row(
-                "SELECT quiet_start, quiet_end, daily_cap, enabled_json FROM notification_settings WHERE id=1",
+                "SELECT quiet_start, quiet_end, daily_cap, enabled_json, sound_enabled, default_timer_mins
+                 FROM notification_settings WHERE id=1",
                 [],
-                |r| Ok(crate::notify::Settings::from_row(r.get(0)?, r.get(1)?, r.get(2)?, &r.get::<_, String>(3)?)),
+                |r| {
+                    Ok(crate::notify::Settings::from_row(
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        &r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)? != 0,
+                        r.get(5)?,
+                    ))
+                },
             )
             .or_else(|_| Ok(crate::notify::Settings::default()))
     }
@@ -897,15 +973,31 @@ impl Db {
         let qs = s.quiet_start.map(|t| t.format("%H:%M").to_string());
         let qe = s.quiet_end.map(|t| t.format("%H:%M").to_string());
         self.conn.execute(
-            "INSERT INTO notification_settings (id, quiet_start, quiet_end, daily_cap, enabled_json)
-             VALUES (1, ?1, ?2, ?3, ?4)
+            "INSERT INTO notification_settings
+               (id, quiet_start, quiet_end, daily_cap, enabled_json, sound_enabled, default_timer_mins)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET
                quiet_start=excluded.quiet_start,
                quiet_end=excluded.quiet_end,
                daily_cap=excluded.daily_cap,
-               enabled_json=excluded.enabled_json",
-            params![qs, qe, s.daily_cap as i64, s.to_enabled_json()],
+               enabled_json=excluded.enabled_json,
+               sound_enabled=excluded.sound_enabled,
+               default_timer_mins=excluded.default_timer_mins",
+            params![
+                qs,
+                qe,
+                s.daily_cap as i64,
+                s.to_enabled_json(),
+                if s.sound_enabled { 1 } else { 0 },
+                s.default_timer_mins as i64
+            ],
         )?;
+        Ok(())
+    }
+
+    /// Suppress due/overdue toasts for this task until `until` (ISO local datetime).
+    pub fn set_task_snooze_until(&self, id: i64, until: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE tasks SET snooze_until=?1 WHERE id=?2", params![until, id])?;
         Ok(())
     }
 
@@ -950,27 +1042,38 @@ impl Db {
 
     // ---------- Task timer ----------
 
-    /// Starts the timer; fails if one is already running.
-    pub fn start_timer(&self, task_id: Option<i64>, title: &str, started_at: &str) -> rusqlite::Result<()> {
+    /// Starts the timer; fails if one is already running. `target_secs` is the planned length.
+    pub fn start_timer(
+        &self,
+        task_id: Option<i64>,
+        title: &str,
+        started_at: &str,
+        target_secs: Option<i64>,
+    ) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO focus_sessions (task_id,title,started_at) VALUES (?1,?2,?3)",
-            params![task_id, title, started_at],
+            "INSERT INTO focus_sessions (task_id,title,started_at,target_secs) VALUES (?1,?2,?3,?4)",
+            params![task_id, title, started_at, target_secs],
         )?;
         Ok(())
     }
 
     pub fn active_timer(&self) -> rusqlite::Result<Option<ActiveTimer>> {
         self.conn
-            .query_row("SELECT id,task_id,title,started_at FROM focus_sessions WHERE seconds IS NULL", [], |r| {
-                let started: String = r.get(3)?;
-                Ok(ActiveTimer {
-                    id: r.get(0)?,
-                    task_id: r.get(1)?,
-                    title: r.get(2)?,
-                    started: chrono::NaiveDateTime::parse_from_str(&started, "%Y-%m-%dT%H:%M:%S")
-                        .unwrap_or_else(|_| chrono::Local::now().naive_local()),
-                })
-            })
+            .query_row(
+                "SELECT id,task_id,title,started_at,target_secs FROM focus_sessions WHERE seconds IS NULL",
+                [],
+                |r| {
+                    let started: String = r.get(3)?;
+                    Ok(ActiveTimer {
+                        id: r.get(0)?,
+                        task_id: r.get(1)?,
+                        title: r.get(2)?,
+                        started: chrono::NaiveDateTime::parse_from_str(&started, "%Y-%m-%dT%H:%M:%S")
+                            .unwrap_or_else(|_| chrono::Local::now().naive_local()),
+                        target_secs: r.get(4)?,
+                    })
+                },
+            )
             .optional()
     }
 
@@ -1127,7 +1230,7 @@ mod tests {
     fn migration_sets_version_and_tables() {
         let db = Db::open_in_memory().unwrap();
         let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 5);
+        assert_eq!(v, 7);
         for t in [
             "areas",
             "goals",
@@ -1328,7 +1431,7 @@ mod tests {
     }
 
     #[test]
-    fn generate_recurrences_keep_latest_and_skip() {
+    fn generate_recurrences_roll_forward_and_skip() {
         let db = Db::open_in_memory().unwrap();
         let rule = crate::recur::Rule::daily();
         let json = serde_json::to_string(&rule).unwrap();
@@ -1337,16 +1440,40 @@ mod tests {
         let rid = db.add_recurrence("Water plants", None, "medium", "", &json, start, 2).unwrap();
         db.generate_recurrences(today).unwrap();
         let tasks = db.list_tasks(false).unwrap();
-        // KeepLatest: one past (Jan 4) + today + lead (Jan 6, Jan 7)
+        // RollForward + lead 2: today..+2 only (no overdue past kept).
         let dates: Vec<_> = tasks.iter().filter_map(|t| t.occurrence_date.as_deref()).collect();
-        assert_eq!(dates, ["2026-01-04", "2026-01-05", "2026-01-06", "2026-01-07"]);
-        // Skip one and regenerate — should not recreate it.
+        assert_eq!(dates, ["2026-01-05", "2026-01-06", "2026-01-07"]);
         let skip_id = tasks.iter().find(|t| t.occurrence_date.as_deref() == Some("2026-01-06")).unwrap().id;
         db.delete_task(skip_id).unwrap();
         db.generate_recurrences(today).unwrap();
         let dates: Vec<_> = db.list_tasks(false).unwrap().into_iter().filter_map(|t| t.occurrence_date).collect();
         assert!(!dates.iter().any(|d| d == "2026-01-06"));
         assert_eq!(rid, tasks[0].recurrence_id.unwrap());
+    }
+
+    #[test]
+    fn roll_forward_marks_overdue_as_missed() {
+        let db = Db::open_in_memory().unwrap();
+        let rule = crate::recur::Rule::daily();
+        let json = serde_json::to_string(&rule).unwrap();
+        let start = NaiveDate::from_ymd_opt(2026, 2, 1).unwrap();
+        let day1 = NaiveDate::from_ymd_opt(2026, 2, 3).unwrap();
+        let rid = db.add_recurrence("Meditate", None, "medium", "", &json, start, 0).unwrap();
+        db.generate_recurrences(day1).unwrap();
+        assert!(db.list_tasks(false).unwrap().iter().any(|t| t.occurrence_date.as_deref() == Some("2026-02-03")));
+        let day2 = NaiveDate::from_ymd_opt(2026, 2, 4).unwrap();
+        db.generate_recurrences(day2).unwrap();
+        let open: Vec<_> = db.list_tasks(false).unwrap().into_iter().filter_map(|t| t.occurrence_date).collect();
+        assert_eq!(open, ["2026-02-04"]);
+        let missed: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM recurrence_exceptions WHERE recurrence_id=?1 AND kind='missed'",
+                [rid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(missed, 1);
     }
 
     #[test]
@@ -1418,8 +1545,8 @@ mod tests {
         let mut weekly = crate::recur::Rule::weekly();
         weekly.weekdays = vec![0, 2, 4]; // Mon Wed Fri
         let new_json = serde_json::to_string(&weekly).unwrap();
-        let lead = crate::recur::default_lead_days(&weekly);
-        let new_rid = db.add_recurrence("Pullups", None, "medium", "", &new_json, from, lead).unwrap();
+        // Explicit lead so future weekday instances exist for the dedupe check.
+        let new_rid = db.add_recurrence("Pullups", None, "medium", "", &new_json, from, 7).unwrap();
         db.regenerate_recurrence(new_rid, today).unwrap();
         let dates: Vec<_> = db.list_tasks(false).unwrap().into_iter().filter_map(|t| t.occurrence_date).collect();
         let mut seen = std::collections::HashSet::new();
@@ -1531,21 +1658,22 @@ mod tests {
         let t = db.add_task(&NewTask { title: "Write".into(), ..Default::default() }).unwrap();
         assert!(db.active_timer().unwrap().is_none());
 
-        db.start_timer(Some(t), "Write", "2026-12-03T10:00:00").unwrap();
-        assert!(db.start_timer(Some(t), "Write", "2026-12-03T10:05:00").is_err()); // only one at a time
+        db.start_timer(Some(t), "Write", "2026-12-03T10:00:00", Some(25 * 60)).unwrap();
+        assert!(db.start_timer(Some(t), "Write", "2026-12-03T10:05:00", None).is_err()); // only one at a time
         let a = db.active_timer().unwrap().unwrap();
+        assert_eq!(a.target_secs, Some(25 * 60));
         assert_eq!((a.task_id, a.title.as_str()), (Some(t), "Write"));
         assert_eq!(db.focus_seconds(date("2026-12-03")).unwrap(), 0); // running time isn't counted yet
 
         db.finish_timer(a.id, 25 * 60).unwrap();
         assert!(db.active_timer().unwrap().is_none());
-        db.start_timer(None, "Again", "2026-12-03T11:00:00").unwrap();
+        db.start_timer(None, "Again", "2026-12-03T11:00:00", None).unwrap();
         let b = db.active_timer().unwrap().unwrap();
         db.finish_timer(b.id, 600).unwrap();
         assert_eq!(db.focus_seconds(date("2026-12-03")).unwrap(), 35 * 60);
         assert_eq!(db.focus_seconds(date("2026-12-04")).unwrap(), 0);
 
-        db.start_timer(Some(t), "Write", "2026-12-04T09:00:00").unwrap();
+        db.start_timer(Some(t), "Write", "2026-12-04T09:00:00", Some(600)).unwrap();
         let c = db.active_timer().unwrap().unwrap();
         db.discard_timer(c.id).unwrap();
         assert!(db.active_timer().unwrap().is_none());
@@ -1556,7 +1684,7 @@ mod tests {
 
         // A running timer survives delete (task_id SET NULL) so the UI can prompt to save it.
         let t2 = db.add_task(&NewTask { title: "Live".into(), ..Default::default() }).unwrap();
-        db.start_timer(Some(t2), "Live", "2026-12-05T09:00:00").unwrap();
+        db.start_timer(Some(t2), "Live", "2026-12-05T09:00:00", None).unwrap();
         db.delete_task(t2).unwrap();
         let orphan = db.active_timer().unwrap().unwrap();
         assert_eq!((orphan.task_id, orphan.title.as_str()), (None, "Live"));

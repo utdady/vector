@@ -1,30 +1,59 @@
-//! OS toast delivery and Task Scheduler wake scheduling (Windows-first).
+//! OS toast delivery, Task Scheduler wake, and Windows identity (AUMID + `vector://`).
 
 use chrono::NaiveDateTime;
 
-use crate::notify::Notification;
+use crate::notify::{Kind, Notification};
+
+/// Unpackaged App User Model ID — registered under HKCU on first toast / app start.
+pub const AUMID: &str = "com.utdady.vector";
 
 /// Show a desktop toast. No-op on non-Windows builds.
 ///
-/// Done/Snooze buttons are not wired: `notify-rust` action waiting needs a live process, but
-/// `--notify` exits after show. Protocol activation (`vector://` + registry) is the next step.
+/// Due/overdue toasts use protocol action buttons (`vector://done|snooze/<id>`) so they work
+/// after `--notify` exits. Other kinds are plain banners.
 pub fn show(n: &Notification) -> Result<(), String> {
     #[cfg(windows)]
     {
-        use notify_rust::Notification as Toast;
-        Toast::new()
-            .summary(&n.title)
-            .body(&n.body)
-            .appname("Vector")
-            .timeout(notify_rust::Timeout::Milliseconds(8000))
-            .show()
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        ensure_identity()?;
+        let with_actions = matches!(n.kind, Kind::DueTask | Kind::OverdueTask) && n.subject_id.is_some();
+        if with_actions {
+            let id = n.subject_id.unwrap();
+            show_winrt_toast(&n.title, &n.body, Some(id))
+        } else {
+            show_winrt_toast(&n.title, &n.body, None)
+        }
     }
     #[cfg(not(windows))]
     {
         let _ = n;
         Ok(())
+    }
+}
+
+/// Register AUMID display name / icon and the `vector://` protocol handler (idempotent).
+pub fn ensure_identity() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe_s = exe.to_string_lossy();
+        register_aumid()?;
+        register_protocol(&exe_s)?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
+/// Play the system notification chime (timer target reached). No-op off Windows.
+pub fn play_chime() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+        // SYSTEMDEFAULT / Notification — fail soft if the alias is missing.
+        let _ =
+            unsafe { PlaySoundW(windows::core::w!("SystemNotification"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT) };
     }
 }
 
@@ -42,6 +71,11 @@ pub fn xml_escape(s: &str) -> String {
         }
     }
     out
+}
+
+/// Escape text for Toast XML attribute / text nodes.
+fn toast_xml_escape(s: &str) -> String {
+    xml_escape(s)
 }
 
 /// Build Task Scheduler XML: one-shot `TimeTrigger` at `when` plus a daily 08:00 fallback.
@@ -136,6 +170,91 @@ pub fn parse_uri(uri: &str) -> Option<UriAction> {
 pub enum UriAction {
     Done(i64),
     Snooze(i64),
+}
+
+#[cfg(windows)]
+fn register_aumid() -> Result<(), String> {
+    use windows_registry::CURRENT_USER;
+    let key = CURRENT_USER.create(format!(r"SOFTWARE\Classes\AppUserModelId\{AUMID}")).map_err(|e| e.to_string())?;
+    key.set_string("DisplayName", "Vector").map_err(|e| e.to_string())?;
+    key.set_string("IconBackgroundColor", "0").map_err(|e| e.to_string())?;
+    if let Some(icon) = toast_icon_path() {
+        let uri = format!("file:///{}", icon.to_string_lossy().replace('\\', "/"));
+        let _ = key.set_string("IconUri", &uri);
+    }
+    Ok(())
+}
+
+/// Stable toast icon under `%APPDATA%\Vector`, written from the embedded asset.
+#[cfg(windows)]
+fn toast_icon_path() -> Option<std::path::PathBuf> {
+    let embedded = include_bytes!("../assets/icon_256.png");
+    if let Ok(dir) = crate::db::data_dir() {
+        let dest = dir.join("toast_icon.png");
+        let stale = std::fs::metadata(&dest).map(|m| m.len() != embedded.len() as u64).unwrap_or(true);
+        if stale {
+            let _ = std::fs::write(&dest, embedded);
+        }
+        if dest.is_file() {
+            return Some(dest);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn register_protocol(exe: &str) -> Result<(), String> {
+    use windows_registry::CURRENT_USER;
+    let root = CURRENT_USER.create(r"SOFTWARE\Classes\vector").map_err(|e| e.to_string())?;
+    root.set_string("", "URL:Vector Protocol").map_err(|e| e.to_string())?;
+    root.set_string("URL Protocol", "").map_err(|e| e.to_string())?;
+    let cmd = CURRENT_USER.create(r"SOFTWARE\Classes\vector\shell\open\command").map_err(|e| e.to_string())?;
+    // Quote the exe; "%1" is the activated URI.
+    let value = format!("\"{exe}\" \"%1\"");
+    cmd.set_string("", &value).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn show_winrt_toast(title: &str, body: &str, task_id: Option<i64>) -> Result<(), String> {
+    use windows::core::HSTRING;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+
+    let title = toast_xml_escape(title);
+    let body = toast_xml_escape(body);
+    let actions = if let Some(id) = task_id {
+        format!(
+            r#"
+  <actions>
+    <action content="Done" activationType="protocol" arguments="vector://done/{id}"/>
+    <action content="Snooze 1h" activationType="protocol" arguments="vector://snooze/{id}"/>
+  </actions>"#
+        )
+    } else {
+        String::new()
+    };
+    let launch = task_id.map(|id| format!("vector://done/{id}")).unwrap_or_else(|| "vector://open".into());
+    let xml = format!(
+        r#"<toast activationType="protocol" launch="{launch}" duration="long">
+  <visual>
+    <binding template="ToastGeneric">
+      <text>{title}</text>
+      <text>{body}</text>
+    </binding>
+  </visual>{actions}
+</toast>"#
+    );
+
+    let doc = XmlDocument::new().map_err(|e| e.to_string())?;
+    doc.LoadXml(&HSTRING::from(xml)).map_err(|e| e.to_string())?;
+    let toast = ToastNotification::CreateToastNotification(&doc).map_err(|e| e.to_string())?;
+    let notifier =
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID)).map_err(|e| e.to_string())?;
+    notifier.Show(&toast).map_err(|e| e.to_string())?;
+    // Brief pause so the toast is delivered before a short-lived `--notify` process exits.
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    Ok(())
 }
 
 #[cfg(test)]

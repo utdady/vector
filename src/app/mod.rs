@@ -6,7 +6,7 @@
 mod chrome;
 mod keys;
 
-use chrono::{Local, NaiveDate};
+use chrono::{Local, NaiveDate, NaiveDateTime};
 use eframe::egui;
 
 use crate::db::Db;
@@ -158,34 +158,47 @@ impl Cache {
             .collect()
     }
 
-    /// Upcoming tasks grouped by series (`recurrence_id`); one-offs are singleton groups.
-    /// Groups are ordered by the soonest due date in each group (stable BTreeMap by id).
-    pub fn upcoming_groups(&self) -> Vec<UpcomingGroup<'_>> {
+    /// One-off (or detached) open tasks due after today — stored rows only.
+    pub fn upcoming_one_offs(&self) -> Vec<&Task> {
         let today = self.today.to_string();
-        let mut series: std::collections::BTreeMap<i64, Vec<&Task>> = std::collections::BTreeMap::new();
-        let mut one_offs: Vec<&Task> = Vec::new();
-        for t in &self.tasks {
-            if t.done_at.is_some() {
+        let mut v: Vec<_> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.done_at.is_none()
+                    && t.due_date.as_deref().is_some_and(|d| d > today.as_str())
+                    && (t.recurrence_id.is_none() || t.detached)
+            })
+            .collect();
+        v.sort_by_key(|t| t.due_date.as_deref().unwrap_or("").to_string());
+        v
+    }
+
+    /// Next date per active series, computed from the rule (nothing stored until due / lead).
+    pub fn upcoming_series_previews(&self) -> Vec<UpcomingSeriesPreview> {
+        let mut out = Vec::new();
+        for r in &self.recurrences {
+            if r.paused {
                 continue;
             }
-            let Some(due) = t.due_date.as_deref() else { continue };
-            if due <= today.as_str() {
-                continue;
+            let Ok(rule) = serde_json::from_str::<crate::recur::Rule>(&r.rule_json) else { continue };
+            let Ok(start) = NaiveDate::parse_from_str(&r.start_date, "%Y-%m-%d") else { continue };
+            // If lead_days > 0, a stored future instance may already exist — still show computed next.
+            let Some(next) = crate::recur::next_after(&rule, start, self.today) else { continue };
+            if let Some(end) = r.end_date.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()) {
+                if next > end {
+                    continue;
+                }
             }
-            match t.recurrence_id {
-                Some(rid) => series.entry(rid).or_default().push(t),
-                None => one_offs.push(t),
-            }
+            out.push(UpcomingSeriesPreview {
+                recurrence_id: r.id,
+                title: r.title.clone(),
+                next_due: next,
+                freq: crate::recur::frequency_label(&rule),
+            });
         }
-        for tasks in series.values_mut() {
-            tasks.sort_by_key(|t| t.due_date.as_deref().unwrap_or("").to_string());
-        }
-        one_offs.sort_by_key(|t| t.due_date.as_deref().unwrap_or("").to_string());
-        let mut groups: Vec<_> =
-            series.into_iter().map(|(rid, tasks)| UpcomingGroup { recurrence_id: Some(rid), tasks }).collect();
-        groups.extend(one_offs.into_iter().map(|t| UpcomingGroup { recurrence_id: None, tasks: vec![t] }));
-        groups.sort_by_key(|g| g.tasks.first().and_then(|t| t.due_date.clone()).unwrap_or_default());
-        groups
+        out.sort_by_key(|p| p.next_due);
+        out
     }
 
     /// Open tasks waiting in Inbox (triage first, then due today / overdue) for keyboard selection.
@@ -210,10 +223,13 @@ impl Cache {
     }
 }
 
-/// One Upcoming row group: a whole recurring series, or a single one-off task.
-pub struct UpcomingGroup<'a> {
-    pub recurrence_id: Option<i64>,
-    pub tasks: Vec<&'a Task>,
+/// Computed Upcoming row for a recurring series (not a stored task yet).
+#[derive(Clone, Debug)]
+pub struct UpcomingSeriesPreview {
+    pub recurrence_id: i64,
+    pub title: String,
+    pub next_due: NaiveDate,
+    pub freq: String,
 }
 
 impl Cache {
@@ -328,6 +344,8 @@ pub struct App {
     /// Unread count for sidebar badge.
     pub notice_unread: usize,
     pub notify_settings: NotifySettings,
+    /// True after the running timer's target chime has fired (reset when timer changes).
+    pub timer_chime_played: bool,
     /// The last failed operation; cleared by the next successful one.
     pub error: Option<String>,
     /// Problem found at startup (e.g. running on an in-memory database); stays for the session.
@@ -378,6 +396,7 @@ impl App {
             notice: None,
             notice_unread: 0,
             notify_settings: NotifySettings::default(),
+            timer_chime_played: false,
             error: None,
             blocked: startup_warning.is_some(),
             warning: startup_warning,
@@ -496,6 +515,10 @@ impl App {
                     due_date: t.due_date.as_deref().and_then(|s| s.parse().ok()),
                     done: t.done_at.is_some(),
                     priority: t.priority.clone(),
+                    snooze_until: t
+                        .snooze_until
+                        .as_deref()
+                        .and_then(|s| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok()),
                 })
                 .collect(),
             habits: self
@@ -548,9 +571,9 @@ impl App {
         }
     }
 
-    /// Upcoming keyboard/selection rows: one entry per group (the soonest instance).
+    /// Upcoming keyboard/selection rows: stored one-offs only (series previews are display-only).
     pub fn upcoming_visible(&self) -> Vec<&Task> {
-        self.cache.upcoming_groups().into_iter().filter_map(|g| g.tasks.first().copied()).collect()
+        self.cache.upcoming_one_offs()
     }
 
     /// Switches screen (clearing any area filter) and selects the first row on Goals.
@@ -660,7 +683,9 @@ impl App {
         }
         let Some(title) = self.cache.tasks.iter().find(|t| t.id == task_id).map(|t| t.title.clone()) else { return };
         let now = now_iso();
-        self.run(|db| db.start_timer(Some(task_id), &title, &now));
+        let target = (self.notify_settings.default_timer_mins as i64).saturating_mul(60);
+        self.timer_chime_played = false;
+        self.run(|db| db.start_timer(Some(task_id), &title, &now, Some(target)));
     }
 
     /// Opens the dialog that saves or discards the running timer.
@@ -698,10 +723,25 @@ impl eframe::App for App {
         if Local::now().date_naive() != self.cache.today {
             self.reload();
         }
-        // A running timer repaints once a second, exactly when its clock changes.
-        if let Some(t) = &self.cache.timer {
-            let wait = timer::ms_to_next_tick(t.started, Local::now().naive_local());
+        // A running timer repaints once a second; chime + stop when the target elapses.
+        if let Some(t) = self.cache.timer.clone() {
+            let now = Local::now().naive_local();
+            let wait = timer::ms_to_next_tick(t.started, now);
             ctx.request_repaint_after(std::time::Duration::from_millis(wait));
+            if let Some(target) = t.target_secs {
+                let elapsed = timer::elapsed_secs(t.started, now);
+                if elapsed >= target && !self.timer_chime_played {
+                    self.timer_chime_played = true;
+                    if self.notify_settings.sound_enabled {
+                        crate::toast::play_chime();
+                    }
+                    if !matches!(self.overlay, Overlay::StopTimer(_)) {
+                        self.open_stop_timer();
+                    }
+                }
+            }
+        } else {
+            self.timer_chime_played = false;
         }
         self.sync_window_level(ctx);
         if !self.blocked {
@@ -767,6 +807,7 @@ mod tests {
             recurrence_id: None,
             occurrence_date: None,
             detached: false,
+            snooze_until: None,
         }
     }
 
@@ -781,7 +822,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        app.db.start_timer(Some(id), "Write", "2026-12-09T10:00:00").unwrap();
+        app.db.start_timer(Some(id), "Write", "2026-12-09T10:00:00", Some(25 * 60)).unwrap();
         app.reload();
         assert!(app.cache.timer.is_some());
         app.complete_task(id, true);
@@ -806,8 +847,7 @@ mod tests {
         assert_eq!(ids(c.inbox_due_tasks()), [3, 6]);
         assert_eq!(ids(c.inbox_tasks()), [1, 3, 6]);
         assert_eq!(ids(c.today_tasks()), [2, 3, 5, 6]);
-        let upcoming: Vec<_> = c.upcoming_groups().into_iter().flat_map(|g| g.tasks).map(|t| t.id).collect();
-        assert_eq!(upcoming, [4]);
+        assert_eq!(ids(c.upcoming_one_offs()), [4]);
         assert_eq!(c.today_progress(), (1, 4));
     }
 
