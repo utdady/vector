@@ -24,7 +24,9 @@ param(
 # ---- EDIT: one entry per app. Verify process names in Task Manager > Details. ----
 $Apps = @(
   @{ Label = "Vector"; Launch = (Join-Path $PSScriptRoot "..\target\release\vector.exe"); Names = @("vector"); Note = "native, egui" },
-  @{ Label = "Todoist"; Launch = "$env:LOCALAPPDATA\Programs\todoist\Todoist.exe"; Names = @("Todoist"); Note = "check path and helper process names" },
+  @{ Label = "Todoist"; Launch = "shell:AppsFolder\88449BC3.TodoistPlannerCalendarMSIX_71ef4824z52ta!BC3.TodoistPlannerCalendarMSIX";
+     Names = @("Todoist"); StoreApp = $true; Note = "MSIX/Store install; Electron helpers may use other names — check Details" },
+  @{ Label = "Notion"; Launch = "$env:LOCALAPPDATA\Programs\Notion\Notion.exe"; Names = @("Notion"); Note = "Electron; check helper process names" },
   @{ Label = "Obsidian"; Launch = "$env:LOCALAPPDATA\Programs\Obsidian\Obsidian.exe"; Names = @("Obsidian"); Note = "check path" },
   @{ Label = "Microsoft To Do"; Launch = "shell:AppsFolder\Microsoft.Todos_8wekyb3d8bbwe!App"; Names = @("Todo", "Todos"); StoreApp = $true;
      Note = "Store app, suspended when minimized: minimized numbers not comparable; verify AppsFolder id and process name" }

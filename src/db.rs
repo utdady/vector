@@ -225,6 +225,13 @@ pub fn data_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Open tasks plus those completed in [?1, ?2). Shared by `list_cache_tasks` and the query-plan test.
+const CACHE_TASKS_SQL: &str = "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
+                    recurrence_id,occurrence_date,detached,snooze_until FROM tasks
+             WHERE done_at IS NULL OR (done_at >= ?1 AND done_at < ?2)
+             ORDER BY done_at IS NOT NULL, due_date IS NULL, due_date,
+             CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id";
+
 impl Db {
     /// `vector.db` inside [`data_dir`].
     pub fn default_path() -> Result<PathBuf, String> {
@@ -562,13 +569,7 @@ impl Db {
     pub fn list_cache_tasks(&self, today: NaiveDate) -> rusqlite::Result<Vec<Task>> {
         let start = today.to_string();
         let end = (today + Duration::days(1)).to_string();
-        let mut st = self.conn.prepare(
-            "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
-                    recurrence_id,occurrence_date,detached,snooze_until FROM tasks
-             WHERE done_at IS NULL OR (done_at >= ?1 AND done_at < ?2)
-             ORDER BY done_at IS NOT NULL, due_date IS NULL, due_date,
-             CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id",
-        )?;
+        let mut st = self.conn.prepare(CACHE_TASKS_SQL)?;
         let rows = st.query_map(params![start, end], Self::map_task)?;
         rows.collect()
     }
@@ -1476,6 +1477,31 @@ mod tests {
     }
 
     #[test]
+    fn list_cache_tasks_uses_the_open_index_not_a_full_scan() {
+        let db = Db::open_in_memory().unwrap();
+        let insert = "INSERT INTO tasks (title, priority, due_date) VALUES (?1, 'medium', '2026-06-15')";
+        for i in 0..50 {
+            db.conn.execute(insert, [format!("t{i}")]).unwrap();
+        }
+        let mut st = db.conn.prepare(&format!("EXPLAIN QUERY PLAN {CACHE_TASKS_SQL}")).unwrap();
+        let details: Vec<String> = st
+            .query_map(params!["2026-06-15", "2026-06-16"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        // A bare "SCAN tasks" means every row (including all history) is read on each reload.
+        // If this fails, rewrite the WHERE as two index searches (UNION ALL) and re-check.
+        assert!(
+            !details.iter().any(|d| d.starts_with("SCAN") && !d.contains("INDEX")),
+            "full table scan in cache query plan: {details:?}"
+        );
+        assert!(details.iter().any(|d| d.contains("idx_tasks_open")), "index not used: {details:?}");
+    }
+
+    /// Wall-clock check; flaky on shared CI runners, so run it by hand:
+    /// `cargo test --release list_cache_tasks_time -- --ignored --nocapture`
+    #[test]
+    #[ignore]
     fn list_cache_tasks_time_independent_of_history() {
         use std::time::Instant;
         let today = date("2026-06-15");

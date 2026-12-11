@@ -923,10 +923,7 @@ mod tests {
                         problem: None,
                         root_cause: None,
                         design: None,
-                        milestones: vec![crate::models::TemplateMilestone {
-                            day: 30,
-                            title: "Milestone 30".into(),
-                        }],
+                        milestones: vec![crate::models::TemplateMilestone { day: 30, title: "Milestone 30".into() }],
                         metrics: vec![crate::models::TemplateMetric {
                             name: format!("Metric {g}"),
                             unit: "u".into(),
@@ -934,10 +931,7 @@ mod tests {
                             target: 100.0,
                             direction: "up".into(),
                         }],
-                        habits: vec![crate::models::TemplateHabit {
-                            name: format!("Habit {g}"),
-                            target_per_week: 5,
-                        }],
+                        habits: vec![crate::models::TemplateHabit { name: format!("Habit {g}"), target_per_week: 5 }],
                         tasks: (0..per_goal)
                             .map(|i| crate::models::TemplateTask {
                                 title: format!("Bench g{g} task {i}"),
@@ -1014,9 +1008,6 @@ mod tests {
         let t_light = median_ms(&light);
         let t_heavy = median_ms(&heavy);
         println!("Cache::load light={t_light:.2} ms heavy(50k history)={t_heavy:.2} ms");
-        assert!(
-            t_heavy < t_light * 4.0 + 10.0,
-            "history drove Cache::load: light={t_light:.2} heavy={t_heavy:.2}"
-        );
+        assert!(t_heavy < t_light * 4.0 + 10.0, "history drove Cache::load: light={t_light:.2} heavy={t_heavy:.2}");
     }
 }

@@ -65,18 +65,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             let n = series.len();
                             for (i, p) in series.iter().enumerate() {
                                 let y = ui.cursor().min.y;
-                                if y > clip.max.y {
-                                    let rem = n - i;
-                                    if rem > 0 {
-                                        let h = rem as f32 * tasklist::ROW_HEIGHT
-                                            + (rem.saturating_sub(1)) as f32 * 2.0;
+                                match tasklist::cull(y, clip, false, false) {
+                                    tasklist::Cull::SkipRest => {
+                                        let rem = n - i;
+                                        let h = rem as f32 * tasklist::ROW_HEIGHT + rem.saturating_sub(1) as f32 * 2.0;
                                         ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+                                        break;
                                     }
-                                    break;
-                                }
-                                if y + tasklist::ROW_HEIGHT < clip.min.y {
-                                    ui.allocate_exact_size(egui::vec2(w, tasklist::ROW_HEIGHT), Sense::hover());
-                                    continue;
+                                    tasklist::Cull::SkipOne => {
+                                        ui.allocate_exact_size(egui::vec2(w, tasklist::ROW_HEIGHT), Sense::hover());
+                                        continue;
+                                    }
+                                    tasklist::Cull::Draw => {}
                                 }
                                 if series_preview_row(ui, cache, p) {
                                     open_series = Some(p.recurrence_id);

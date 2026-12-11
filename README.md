@@ -1,6 +1,6 @@
 # Vector
 
-A small native app for goals, tasks and daily effort. Rust + egui, local SQLite, no network. Runs on Windows, macOS and Linux. Local-first with idle CPU near zero — reproducible footprint numbers live in [BENCHMARKS.md](BENCHMARKS.md) (re-run the scripts in `bench/` on your machine to refresh).
+A small native app for goals, tasks and daily effort. Rust + egui, local SQLite, no network. Runs on Windows, macOS and Linux. Local-first with idle CPU near zero and lower idle memory than the Electron and Store apps tested on one machine — numbers in [BENCHMARKS.md](BENCHMARKS.md) (re-run `bench/` scripts to refresh).
 
 **Screens (1–5):** Dashboard (effort, habits, goals summary) · Inbox (triage + due today) · Today / My Day (tasks + upcoming) · Goals · Data (tabs: Data, Settings, Help, About). Focus mode (`F`) is tasks-only on Today.
 

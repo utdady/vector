@@ -15,6 +15,32 @@ const ACTIONS_SLOT: f32 = 148.0;
 /// Matches `theme::task_row` height; used to skip off-screen rows without laying them out.
 pub const ROW_HEIGHT: f32 = 44.0;
 
+/// What to do with a row whose top edge is at `y` inside a scroll area showing `clip`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Cull {
+    /// Build the row.
+    Draw,
+    /// Reserve one row of height without building it.
+    SkipOne,
+    /// Everything from here down is below the fold: reserve the remaining height and stop.
+    SkipRest,
+}
+
+/// Decide how to treat one row. `keep` forces a build (the selected row that needs
+/// `scroll_to_me`); `keep_ahead` says such a row exists further down, so we must not stop early.
+pub fn cull(y: f32, clip: eframe::egui::Rect, keep: bool, keep_ahead: bool) -> Cull {
+    if keep {
+        return Cull::Draw;
+    }
+    if y > clip.max.y {
+        return if keep_ahead { Cull::SkipOne } else { Cull::SkipRest };
+    }
+    if y + ROW_HEIGHT < clip.min.y {
+        return Cull::SkipOne;
+    }
+    Cull::Draw
+}
+
 pub enum Act {
     Toggle(i64, bool),
     Delete(i64),
@@ -41,20 +67,22 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
     for (i, t) in tasks.iter().enumerate() {
         let y = ui.cursor().min.y;
         let is_sel = opts.selected == Some(i) && !opts.overlay_open;
-        // Off-screen below: reserve remaining height (incl. spacing) and stop.
-        if y > clip.max.y {
-            let rem = n - i;
-            if rem > 0 {
-                let h = rem as f32 * ROW_HEIGHT + (rem.saturating_sub(1)) as f32 * 2.0;
+        // A selected row that must scroll into view is always built (so `scroll_to_me` runs),
+        // even when it is below the fold; rows between the viewport and it stay cheap.
+        let keep = is_sel && opts.scroll;
+        let keep_ahead = opts.scroll && !opts.overlay_open && opts.selected.is_some_and(|s| s > i);
+        match cull(y, clip, keep, keep_ahead) {
+            Cull::SkipRest => {
+                let rem = n - i;
+                let h = rem as f32 * ROW_HEIGHT + rem.saturating_sub(1) as f32 * 2.0;
                 ui.allocate_exact_size(vec2(w, h), eframe::egui::Sense::hover());
+                break;
             }
-            break;
-        }
-        // Off-screen above: keep scroll height without building text layouts (still paint
-        // the selected row when scrolling to it so `scroll_to_me` has a widget).
-        if y + ROW_HEIGHT < clip.min.y && !(is_sel && opts.scroll) {
-            ui.allocate_exact_size(vec2(w, ROW_HEIGHT), eframe::egui::Sense::hover());
-            continue;
+            Cull::SkipOne => {
+                ui.allocate_exact_size(vec2(w, ROW_HEIGHT), eframe::egui::Sense::hover());
+                continue;
+            }
+            Cull::Draw => {}
         }
 
         let id = ui.id().with(("task", t.id));
@@ -161,5 +189,39 @@ pub fn due_label(due: &str, today: NaiveDate) -> (String, Color32) {
         ("tomorrow".into(), theme::MUTED)
     } else {
         (d.format("%b %-d").to_string(), theme::MUTED)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{pos2, Rect};
+
+    fn clip() -> Rect {
+        Rect::from_min_max(pos2(0.0, 100.0), pos2(400.0, 600.0))
+    }
+
+    #[test]
+    fn rows_inside_the_viewport_are_drawn() {
+        assert_eq!(cull(300.0, clip(), false, false), Cull::Draw);
+        assert_eq!(cull(600.0, clip(), false, false), Cull::Draw); // top edge exactly at the bottom
+    }
+
+    #[test]
+    fn rows_below_the_fold_stop_the_loop_unless_a_selected_row_is_ahead() {
+        assert_eq!(cull(700.0, clip(), false, false), Cull::SkipRest);
+        assert_eq!(cull(700.0, clip(), false, true), Cull::SkipOne);
+    }
+
+    #[test]
+    fn selected_row_below_the_fold_is_still_built_to_scroll_to_it() {
+        assert_eq!(cull(5000.0, clip(), true, false), Cull::Draw);
+    }
+
+    #[test]
+    fn rows_above_the_viewport_are_skipped_one_at_a_time_unless_kept() {
+        assert_eq!(cull(0.0, clip(), false, false), Cull::SkipOne);
+        assert_eq!(cull(0.0, clip(), true, false), Cull::Draw);
+        assert_eq!(cull(0.0, clip(), false, true), Cull::SkipOne);
     }
 }
