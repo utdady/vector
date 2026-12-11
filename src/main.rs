@@ -139,12 +139,10 @@ fn plan_input_from_db(
     focus_session_active: bool,
     window_focused: bool,
 ) -> PlanInput {
-    let today_s = today.to_string();
     let tasks = db
-        .list_tasks(true)
+        .list_cache_tasks(today)
         .unwrap_or_default()
         .into_iter()
-        .filter(|t| t.done_at.as_deref().is_none_or(|d| d.starts_with(&today_s)))
         .map(|t| TaskSnap {
             id: t.id,
             title: t.title,

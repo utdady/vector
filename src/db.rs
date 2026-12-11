@@ -557,6 +557,22 @@ impl Db {
         rows.collect()
     }
 
+    /// Open tasks plus those completed on `today`. Filters in SQL so history size does not
+    /// dominate `Cache::load` (uses `idx_tasks_open` on `done_at`).
+    pub fn list_cache_tasks(&self, today: NaiveDate) -> rusqlite::Result<Vec<Task>> {
+        let start = today.to_string();
+        let end = (today + Duration::days(1)).to_string();
+        let mut st = self.conn.prepare(
+            "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
+                    recurrence_id,occurrence_date,detached,snooze_until FROM tasks
+             WHERE done_at IS NULL OR (done_at >= ?1 AND done_at < ?2)
+             ORDER BY done_at IS NOT NULL, due_date IS NULL, due_date,
+             CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id",
+        )?;
+        let rows = st.query_map(params![start, end], Self::map_task)?;
+        rows.collect()
+    }
+
     pub fn add_task(&self, t: &NewTask) -> rusqlite::Result<i64> {
         let priority = if t.priority.is_empty() { "medium" } else { t.priority.as_str() };
         self.conn.execute(
@@ -1428,6 +1444,86 @@ mod tests {
         assert_eq!(db.list_tasks(true).unwrap().last().unwrap().title, "undated");
         db.delete_task(undated).unwrap();
         assert_eq!(db.list_tasks(true).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn list_cache_tasks_keeps_open_and_done_today_only() {
+        let db = Db::open_in_memory().unwrap();
+        let today = date("2026-06-15");
+        let mk = |title: &str| NewTask { title: title.into(), priority: "medium".into(), ..Default::default() };
+        let open = db.add_task(&mk("open")).unwrap();
+        let done_today = db.add_task(&mk("done today")).unwrap();
+        let done_yesterday = db.add_task(&mk("done yesterday")).unwrap();
+        db.set_task_done(done_today, Some("2026-06-15T09:30:00")).unwrap();
+        db.set_task_done(done_yesterday, Some("2026-06-14T18:00:00")).unwrap();
+        // Extra history that must not appear.
+        db.conn.execute_batch("BEGIN;").unwrap();
+        for i in 0..200 {
+            db.conn
+                .execute(
+                    "INSERT INTO tasks (title, priority, done_at) VALUES (?1, 'medium', '2026-06-01T12:00:00')",
+                    [format!("old {i}")],
+                )
+                .unwrap();
+        }
+        db.conn.execute_batch("COMMIT;").unwrap();
+
+        let ids: Vec<_> = db.list_cache_tasks(today).unwrap().into_iter().map(|t| t.id).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&open));
+        assert!(ids.contains(&done_today));
+        assert!(!ids.contains(&done_yesterday));
+    }
+
+    #[test]
+    fn list_cache_tasks_time_independent_of_history() {
+        use std::time::Instant;
+        let today = date("2026-06-15");
+        let seed = |history: usize| {
+            let db = Db::open_in_memory().unwrap();
+            for i in 0..40 {
+                db.conn
+                    .execute(
+                        "INSERT INTO tasks (title, priority, due_date) VALUES (?1, 'medium', ?2)",
+                        params![format!("open {i}"), today.to_string()],
+                    )
+                    .unwrap();
+            }
+            db.conn.execute_batch("BEGIN;").unwrap();
+            for i in 0..history {
+                db.conn
+                    .execute(
+                        "INSERT INTO tasks (title, priority, done_at) VALUES (?1, 'medium', '2026-05-01T12:00:00')",
+                        [format!("hist {i}")],
+                    )
+                    .unwrap();
+            }
+            db.conn.execute_batch("COMMIT;").unwrap();
+            assert_eq!(db.list_cache_tasks(today).unwrap().len(), 40);
+            db
+        };
+        let light = seed(0);
+        let heavy = seed(25_000);
+        let median_ms = |db: &Db| {
+            let mut ms: Vec<f64> = (0..21)
+                .map(|_| {
+                    let s = Instant::now();
+                    let _ = db.list_cache_tasks(today).unwrap();
+                    s.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            ms[10]
+        };
+        // Warm up.
+        let _ = median_ms(&light);
+        let _ = median_ms(&heavy);
+        let t_light = median_ms(&light);
+        let t_heavy = median_ms(&heavy);
+        assert!(
+            t_heavy < t_light * 5.0 + 8.0,
+            "history should not drive list_cache_tasks: light={t_light:.3}ms heavy={t_heavy:.3}ms"
+        );
     }
 
     #[test]

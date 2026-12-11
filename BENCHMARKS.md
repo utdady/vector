@@ -1,17 +1,26 @@
 # Vector benchmarks
 
-Goal: show, with numbers anyone can reproduce, that Vector is light when idle and stays fast with a lot of data.
-These measure footprint and speed only. They say nothing about features or quality, so don't compare those here.
+Goal: show, with numbers anyone can reproduce, that Vector stays near-zero CPU when idle and stays responsive with a lot of data.
+These measure footprint and speed only. They say nothing about features or quality.
 
 Scripts live in [`bench/`](bench/). Result CSVs go under `bench/results/` (gitignored).
 
+| Script | Platform |
+|---|---|
+| `measure.ps1` | Windows |
+| `compare.ps1` | Windows (Vector vs To Do / Todoist / Obsidian) |
+| `measure.py` | Linux / macOS |
+| `gen_template.ps1` | Any (PowerShell); large import JSON |
+
 ## Rules
 
-- Same machine, same power plan (plugged in, "Balanced"), nothing else running, Defender scans idle.
-- 3 runs per scenario; report the **median**. Record machine specs once.
-- Measure the **whole process tree** (WebView2/Electron helper processes count toward the app).
-- Report both Working Set (what's in RAM, double counts shared pages across processes) and Private bytes (what the app alone allocated).
-- Compare against 2–3 apps you actually consider alternatives, under the same conditions and the same window state.
+- Same machine, same power plan (plugged in, "Balanced"), nothing else running, Defender/antivirus idle.
+- **3 runs** per scenario; report **median**, and for starts also **first run** + warm **min–max**.
+- Measure the **whole process tree** (Electron GPU/render helpers count).
+- Report Working Set / RSS **and** Private bytes where available. Units are **MiB** (PowerShell `1MB` is a MiB).
+- Compare against apps you actually consider alternatives, under the same window state.
+- Start timing is **window handle / process up**, not first paint. A true cold start needs a reboot; run 1 is only “first start” in a session.
+- Idle CPU below ~0.05% window average is typically **below measurement resolution** — say so instead of over-precise percentages.
 
 ## Machine
 
@@ -21,57 +30,65 @@ Scripts live in [`bench/`](bench/). Result CSVs go under `bench/results/` (gitig
 
 ## Scenarios and commands
 
-From the `bench` folder, after `cargo build --release`:
+From `bench/`, after `cargo build --release`:
 
 | ID | Scenario | How |
 |---|---|---|
-| S1 | Cold start to visible window | `.\measure.ps1 -Exe ..\target\release\vector.exe -Label s1 -Minutes 1` (10 runs, drop the first, median `cold_start_ms`) |
-| S2 | Idle, window open, 10 min | `.\measure.ps1 -Exe <exe> -Label s2 -Minutes 10` |
-| S3 | Idle, minimized, 10 min | add `-Minimize` |
-| S4 | Vector timer running, 10 min | start a timer in the app, then `.\measure.ps1 -Name vector -Label s4 -Minutes 10` |
-| S5 | 8-hour soak, minimized (memory growth) | `-Minutes 480 -IntervalSec 30` |
-| S6 | Data scale: 0 / 1k / 10k / 50k tasks | `.\gen_template.ps1 -Goals 50 -TasksPerGoal 200`, import via Data → Import into a fresh DB, repeat S1 and S2; plus the `perf_cache_load_scales` test |
-| S7 | Closed-app reminder | confirm no `vector.exe` process while closed; compare toast time to the scheduled time in Task Scheduler history |
+| S1 | First + warm start | `.\measure.ps1 -Exe ..\target\release\vector.exe -Label s1 -Minutes 1 -Runs 10` (report run 1 as first start; median of runs 2+ as warm) |
+| S2 | Idle, window open | `.\measure.ps1 -Exe <exe> -Label s2 -Minutes 10 -Runs 3` |
+| S3 | Idle, minimized | add `-Minimize -Runs 3` |
+| S4 | Timer running | start a timer, then `.\measure.ps1 -Name vector -Label s4 -Minutes 10 -Runs 3` |
+| S5 | 8-hour soak, minimized | `-Minutes 480 -IntervalSec 30` |
+| S6 | Data scale | `.\gen_template.ps1 -Goals 50 -TasksPerGoal 200` → 10k tasks; `-Goals 250` → 50k. Import into a **fresh** DB, then S1/S2 + `perf_cache_load_scales` |
+| S7 | Closed-app reminder | no `vector` process while closed; toast vs Task Scheduler history |
 
-Microbench (no GUI):
+Linux / macOS:
+
+```bash
+python3 measure.py --exe ../target/release/vector --label s2 --minutes 10 --runs 3
+```
+
+Competitors (Windows):
+
+```powershell
+.\compare.ps1 -Only Vector -Runs 1 -Minutes 1   # smoke first
+.\compare.ps1 -Runs 3 -Minutes 5                # edit $Apps paths first
+```
+
+Microbench (no GUI; dataset matches `gen_template.ps1` + `generate_recurrences`):
 
 ```
 cargo test --release perf_ -- --ignored --nocapture
 ```
 
-`Cache::load` times include a full `list_tasks` scan; the in-memory cache then keeps only open tasks plus those done today.
+`Cache::load` uses SQL `list_cache_tasks` (open + done today). Long lists skip off-screen row layout (44px stride).
 
-## Results
+## Results (Windows laptop, 2026-12-10)
 
-| App | Version | Exe MB | Cold start ms | Idle CPU % (mean / p95) | Idle WS MB | Idle private MB | Minimized WS MB | Procs |
-|---|---|---|---|---|---|---|---|---|
-| Vector | 0.1.15 | 7.68 | 92 | 0.008 / 0 | 113.6 | 52.4 | 92.7 | 1 |
-| App B | — | | | | | | | |
-| App C | — | | | | | | | |
+Caveats from that pass: S2–S4 were **one run** each (rules want three); start “median 92 ms” was **warm** after dropping the first run; CPU “0.008%” was one 1% tick — treat as **below resolution**.
 
-Notes for this fill:
+| App | Version | Exe MiB | First start ms | Warm start median (min–max) ms | Idle CPU % open | Idle CPU % min | Idle WS MiB | Idle private MiB | Minimized WS MiB | Procs |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Vector | 0.1.15 | 7.68 | 938 | 92 (34–550) | below resolution | below resolution | 113.6 | 52.4 | 92.7 | 1 |
+| Microsoft To Do | (Store) | | 2018 | 2848 (2221–3474) | 0.056 | 0.084† | 208.9 | 109.7 | 193.2† | 1 |
+| Todoist | | | | | | | | | | |
+| Obsidian | | | 613 | 511 (381–641) | 0.028 | 0.000 | 565.0 | 453.5 | 434.4 | 4 |
 
-- **S1** cold start: 10 runs `[938, 41, 34, 43, 45, 92, 392, 550, 204, 221]` ms; drop first → median **92** ms.
-- **S2** idle window open 10 min: cpu mean 0.008% (p95 0 — most samples were 0; max 1%), WS mean 113.6 MB, private mean 52.4 MB, 1 process.
-- **S3** idle minimized 10 min: cpu mean 0%, WS mean 92.7 MB, private mean 56.5 MB.
-- **S4** timer running 10 min: cpu mean 0%, WS mean 112.2 MB, private mean 50.7 MB (same ballpark as idle open).
-- **S5** 8-hour soak: not run.
-- **S7** after quit: **0** `vector.exe` processes. Toast-vs-scheduler latency not timed this pass.
-- Competitors (App B / C): not measured.
+Competitor pass: `compare.ps1 -Only @("Microsoft To Do","Obsidian") -Runs 3 -Minutes 5` on the same machine (2026-12-11). †Microsoft To Do is a Store app and is **suspended when minimized** — minimized CPU/WS are not comparable as a win. Do **not** claim a 20–40 MiB RAM target. Todoist not run this pass.
 
 ### Data scale (Vector)
 
-| Tasks | Cache::load median ms | Cold start ms | Idle WS MB |
+| Tasks | Cache::load median ms | GUI idle WS MiB | Notes |
 |---|---|---|---|
-| 0 | | | |
-| 1,000 | 7.27 | | |
-| 10,000 | 42.29 | | |
-| 50,000 | 167.59 | | |
+| 0 | | ~114 (this machine) | baseline idle |
+| 1,000 | *(re-run after filter)* | | |
+| 10,000 | *(re-run)* | ~216 (reviewer machine) | ~10 KiB/task WS growth observed elsewhere; re-measure after row culling |
+| 50,000 | *(re-run; use `-Goals 250`)* | | |
 
-`Cache::load` from `cargo test --release perf_cache_load_scales -- --ignored --nocapture` (p95: 11.06 / 67.73 / 310.58 ms). GUI cold start / idle WS at those scales not re-measured this pass.
+Older microbench (pre SQL filter, tasks-only template, no warm-up): 7.27 / 42.29 / 167.59 ms at 1k / 10k / 50k (p95 311 ms at 50k). Those numbers measured **all-open** loads on the UI thread via `reload()` — still a reason to keep open-set size sane. Re-run `perf_` to refresh.
 
 ## Reading the numbers
 
-- Idle CPU should be ~0.0%. A steady non-zero value means something is repainting or polling.
-- Memory that grows across S5 points to a leak.
-- Report limits honestly: single machine, Windows only, no sync or network cost measured.
+- Idle CPU should read as near zero / below resolution. Steady non-zero means repaint or polling.
+- Memory that grows across S5 points to a leak; memory that grows with **task count** is expected to some degree — check list virtualization if WS jumps hard.
+- Report limits honestly: single machine, start ≠ first paint, no sync/network cost measured.

@@ -58,9 +58,29 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                 a => a,
                             }));
                         }
-                        for p in &series {
-                            if series_preview_row(ui, cache, p) {
-                                open_series = Some(p.recurrence_id);
+                        {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            let clip = ui.clip_rect();
+                            let w = ui.available_width();
+                            let n = series.len();
+                            for (i, p) in series.iter().enumerate() {
+                                let y = ui.cursor().min.y;
+                                if y > clip.max.y {
+                                    let rem = n - i;
+                                    if rem > 0 {
+                                        let h = rem as f32 * tasklist::ROW_HEIGHT
+                                            + (rem.saturating_sub(1)) as f32 * 2.0;
+                                        ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+                                    }
+                                    break;
+                                }
+                                if y + tasklist::ROW_HEIGHT < clip.min.y {
+                                    ui.allocate_exact_size(egui::vec2(w, tasklist::ROW_HEIGHT), Sense::hover());
+                                    continue;
+                                }
+                                if series_preview_row(ui, cache, p) {
+                                    open_series = Some(p.recurrence_id);
+                                }
                             }
                         }
                     }

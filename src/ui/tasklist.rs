@@ -12,6 +12,8 @@ use crate::ui::overlay::Overlay;
 
 /// Reserved width for Timer / Schedule / Delete so due labels and pills don't jump on hover.
 const ACTIONS_SLOT: f32 = 148.0;
+/// Matches `theme::task_row` height; used to skip off-screen rows without laying them out.
+pub const ROW_HEIGHT: f32 = 44.0;
 
 pub enum Act {
     Toggle(i64, bool),
@@ -33,12 +35,32 @@ pub struct RowsOpts {
 
 pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &mut Vec<Act>) {
     ui.spacing_mut().item_spacing.y = 2.0;
+    let clip = ui.clip_rect();
+    let n = tasks.len();
+    let w = ui.available_width();
     for (i, t) in tasks.iter().enumerate() {
+        let y = ui.cursor().min.y;
+        let is_sel = opts.selected == Some(i) && !opts.overlay_open;
+        // Off-screen below: reserve remaining height (incl. spacing) and stop.
+        if y > clip.max.y {
+            let rem = n - i;
+            if rem > 0 {
+                let h = rem as f32 * ROW_HEIGHT + (rem.saturating_sub(1)) as f32 * 2.0;
+                ui.allocate_exact_size(vec2(w, h), eframe::egui::Sense::hover());
+            }
+            break;
+        }
+        // Off-screen above: keep scroll height without building text layouts (still paint
+        // the selected row when scrolling to it so `scroll_to_me` has a widget).
+        if y + ROW_HEIGHT < clip.min.y && !(is_sel && opts.scroll) {
+            ui.allocate_exact_size(vec2(w, ROW_HEIGHT), eframe::egui::Sense::hover());
+            continue;
+        }
+
         let id = ui.id().with(("task", t.id));
         let hov_id = id.with("hover");
         // Hover state from the previous frame decides whether row actions are shown.
         let hovered_before = ui.data(|d| d.get_temp::<bool>(hov_id)).unwrap_or(false);
-        let is_sel = opts.selected == Some(i) && !opts.overlay_open;
         let show_actions = !opts.overlay_open && (hovered_before || is_sel);
         let was_done = t.done_at.is_some();
         let mut done = was_done;

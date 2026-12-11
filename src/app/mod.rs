@@ -124,12 +124,8 @@ impl Cache {
                 habit,
             });
         }
+        let tasks = db.list_cache_tasks(today)?;
         let today_s = today.to_string();
-        let tasks = db
-            .list_tasks(true)?
-            .into_iter()
-            .filter(|t| t.done_at.as_deref().is_none_or(|d| d.starts_with(&today_s)))
-            .collect();
         Ok(Cache {
             today,
             areas: db.list_areas()?,
@@ -904,13 +900,15 @@ mod tests {
         assert!(!left_over);
     }
 
-    /// Scale microbench: times `Cache::load` (includes full `list_tasks` scan).
+    /// Scale microbench: same shape as `bench/gen_template.ps1`, then `generate_recurrences`.
     /// Run: `cargo test --release perf_ -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn perf_cache_load_scales() {
         use std::time::Instant;
         let today = chrono::Local::now().date_naive();
+        let cats = ["Career", "Education", "Fitness", "Personal", "Finance", "Social"];
+        let prio = ["high", "medium", "low"];
         for (goals, per_goal) in [(10usize, 100usize), (50, 200), (250, 200)] {
             let mut db = Db::open_in_memory().unwrap();
             let t = crate::models::Template {
@@ -918,27 +916,44 @@ mod tests {
                 goals: (0..goals)
                     .map(|g| crate::models::TemplateGoal {
                         title: format!("Bench goal {g}"),
-                        category: "Career".into(),
+                        category: cats[g % cats.len()].into(),
                         why: None,
                         start_date: None,
                         plan_days: 90,
                         problem: None,
                         root_cause: None,
                         design: None,
-                        milestones: vec![],
-                        metrics: vec![],
-                        habits: vec![],
+                        milestones: vec![crate::models::TemplateMilestone {
+                            day: 30,
+                            title: "Milestone 30".into(),
+                        }],
+                        metrics: vec![crate::models::TemplateMetric {
+                            name: format!("Metric {g}"),
+                            unit: "u".into(),
+                            baseline: Some(0.0),
+                            target: 100.0,
+                            direction: "up".into(),
+                        }],
+                        habits: vec![crate::models::TemplateHabit {
+                            name: format!("Habit {g}"),
+                            target_per_week: 5,
+                        }],
                         tasks: (0..per_goal)
                             .map(|i| crate::models::TemplateTask {
-                                title: format!("task {g}-{i}"),
+                                title: format!("Bench g{g} task {i}"),
                                 due_date: Some((today + chrono::Duration::days((i % 90) as i64)).to_string()),
-                                priority: "medium".into(),
+                                priority: prio[i % prio.len()].into(),
                             })
                             .collect(),
                     })
                     .collect(),
             };
             crate::template::import(&mut db, &t).unwrap();
+            db.generate_recurrences(today).unwrap();
+            // Warm up before sampling (first loads pay one-time costs).
+            for _ in 0..3 {
+                let _ = Cache::load(&db, today).unwrap();
+            }
             let mut ms: Vec<f64> = (0..30)
                 .map(|_| {
                     let s = Instant::now();
@@ -952,5 +967,56 @@ mod tests {
             let p95 = ms[28];
             println!("{} tasks: Cache::load median {:.2} ms, p95 {:.2} ms", goals * per_goal, median, p95);
         }
+    }
+
+    /// Same open-task count; large completed history must not inflate `Cache::load`.
+    /// Run: `cargo test --release perf_cache_load_ignores_history -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn perf_cache_load_ignores_history() {
+        use std::time::Instant;
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+        let seed = |history: usize| {
+            let db = Db::open_in_memory().unwrap();
+            for i in 0..80 {
+                db.conn
+                    .execute(
+                        "INSERT INTO tasks (title, priority, due_date) VALUES (?1, 'medium', ?2)",
+                        rusqlite::params![format!("open {i}"), today.to_string()],
+                    )
+                    .unwrap();
+            }
+            db.conn.execute_batch("BEGIN;").unwrap();
+            for i in 0..history {
+                db.conn
+                    .execute(
+                        "INSERT INTO tasks (title, priority, done_at) VALUES (?1, 'medium', '2026-05-01T12:00:00')",
+                        [format!("hist {i}")],
+                    )
+                    .unwrap();
+            }
+            db.conn.execute_batch("COMMIT;").unwrap();
+            db
+        };
+        let light = seed(0);
+        let heavy = seed(50_000);
+        let median_ms = |db: &Db| {
+            let mut ms: Vec<f64> = (0..30)
+                .map(|_| {
+                    let s = Instant::now();
+                    let _ = Cache::load(db, today).unwrap();
+                    s.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            (ms[14] + ms[15]) / 2.0
+        };
+        let t_light = median_ms(&light);
+        let t_heavy = median_ms(&heavy);
+        println!("Cache::load light={t_light:.2} ms heavy(50k history)={t_heavy:.2} ms");
+        assert!(
+            t_heavy < t_light * 4.0 + 10.0,
+            "history drove Cache::load: light={t_light:.2} heavy={t_heavy:.2}"
+        );
     }
 }
