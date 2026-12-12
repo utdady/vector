@@ -11,6 +11,9 @@
   Test on one app first (-Only Vector -Runs 1 -Minutes 1).
   It force-kills each app between runs, so save your work. Edit the $Apps block for your installs.
   Prepare each app the same way first: ~50 tasks, signed in, synced, same window size and view.
+  Exe-launched apps are stopped by the PID this script started (or by exact Launch path before the
+  first launch). Store apps still use process-name kills. That keeps a soak running from a
+  renamed temp copy (`vector-soak-*.exe`) alive.
 #>
 param(
   [string[]]$Only,
@@ -73,19 +76,53 @@ function Get-Tree($names) {
   } while ($added)
   @(Get-Process -Id ([int[]]@($ids)) -ErrorAction SilentlyContinue)
 }
-function Stop-App($names) {
-  Get-Process -Name $names -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+function Get-TreeFromPid([int]$RootPid) {
+  $all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId
+  $ids = New-Object 'System.Collections.Generic.HashSet[int]'; [void]$ids.Add($RootPid)
+  do {
+    $added = $false
+    foreach ($p in $all) {
+      if ($ids.Contains([int]$p.ParentProcessId) -and -not $ids.Contains([int]$p.ProcessId)) {
+        [void]$ids.Add([int]$p.ProcessId); $added = $true
+      }
+    }
+  } while ($added)
+  @(Get-Process -Id ([int[]]@($ids)) -ErrorAction SilentlyContinue)
+}
+function Stop-App($app, $RootPid) {
+  if ($app.StoreApp) {
+    Get-Process -Name $app.Names -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  } elseif ($null -ne $RootPid) {
+    foreach ($p in (Get-TreeFromPid ([int]$RootPid))) {
+      Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    }
+  } elseif (-not ($app.Launch -like "shell:*") -and (Test-Path -LiteralPath $app.Launch)) {
+    # Pre-first-run cleanup: only the Launch path, never every process named "vector".
+    $launch = (Resolve-Path -LiteralPath $app.Launch).Path
+    Get-Process -Name $app.Names -ErrorAction SilentlyContinue | Where-Object {
+      try { $_.Path -and ($_.Path -ieq $launch) } catch { $false }
+    } | Stop-Process -Force -ErrorAction SilentlyContinue
+  } else {
+    Get-Process -Name $app.Names -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  }
   Start-Sleep -Seconds 5
 }
 function Start-App($app) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  if ($app.Launch -like "shell:*") { Start-Process explorer.exe $app.Launch } else { Start-Process -FilePath $app.Launch | Out-Null }
+  $launchedPid = $null
+  if ($app.Launch -like "shell:*") {
+    Start-Process explorer.exe $app.Launch
+  } else {
+    $p = Start-Process -FilePath $app.Launch -PassThru
+    $launchedPid = $p.Id
+  }
   while ($sw.Elapsed.TotalSeconds -lt 60) {
     if (@(Get-Roots $app.Names | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero }).Count -gt 0) {
-      return [int]$sw.Elapsed.TotalMilliseconds
+      return @{ ms = [int]$sw.Elapsed.TotalMilliseconds; pid = $launchedPid }
     }
     Start-Sleep -Milliseconds 10
   }
+  if ($null -ne $launchedPid) { Stop-Process -Id $launchedPid -Force -ErrorAction SilentlyContinue }
   return $null
 }
 function Minimize-App($names) {
@@ -130,22 +167,26 @@ foreach ($app in $Apps) {
   }
   # Use $appRuns — PowerShell parameters are case-insensitive, so $runs would clobber $Runs.
   $appRuns = @()
+  $lastPid = $null
   for ($r = 1; $r -le $Runs; $r++) {
     Write-Host "== $($app.Label) run $r/$Runs"
-    Stop-App $app.Names
+    Stop-App $app $lastPid
+    $lastPid = $null
     $start = Start-App $app
     if ($null -eq $start) {
       Write-Warning "$($app.Label): no window within 60 s (check Names). Skipping."
       break
     }
+    $lastPid = $start.pid
     Start-Sleep -Seconds $SettleSec
     $open = Measure-Window $app.Names ($Minutes * 60) $IntervalSec
     Minimize-App $app.Names; Start-Sleep -Seconds 5
     $min = Measure-Window $app.Names ($Minutes * 60) $IntervalSec
-    Stop-App $app.Names
-    $appRuns += [pscustomobject]@{ run = $r; start_ms = $start; open = $open; min = $min }
+    Stop-App $app $lastPid
+    $lastPid = $null
+    $appRuns += [pscustomobject]@{ run = $r; start_ms = $start.ms; open = $open; min = $min }
     $flat += [pscustomobject]@{
-      app = $app.Label; run = $r; start_ms = $start
+      app = $app.Label; run = $r; start_ms = $start.ms
       open_cpu = $open.cpu_pct; open_ws = $open.ws_mib; open_private = $open.private_mib; open_procs = $open.procs
       min_cpu = $min.cpu_pct; min_ws = $min.ws_mib; min_private = $min.private_mib
     }

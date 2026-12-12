@@ -108,11 +108,12 @@ Same ballpark as default-view 10k (91.2 / 56.6). One run only.
 
 ### S5 soak
 
-First attempt 2026-12-12 aborted after ~8 min (`Vector exited during wait`; WS had settled ~55 MiB minimized). Restarted same day. Fill after it finishes (summary next to series CSV).
+Two incomplete runs on 2026-12-12 both ended with `Vector exited during wait` (not a growth flag). Longest: ~4.2 h wall / 100 samples (`soak-s5-20261212-183333.csv`); ~154 min gap mid-run (likely sleep). Post-hoc peak/slope: peak 87.4 / 51.2 MiB; private slope **−1.01 MiB/h** (10% warm-up skipped). Δ private −3.4 MiB. Application log: **no evidence of a crash** for `vector.exe` that day; **cause not captured** (WER can be disabled; exit code + `crash.log` will settle a repeat). Restarted for a full 8 h. Soak prints exit code on wait-exit; panics append `crash.log` (no backtrace — release is stripped).
 
-| Hours | Interval | First WS / private MiB | Last WS / private MiB | Grew (>20 MiB)? | Series CSV |
-|---|---|---|---|---|---|
-| 8 | 1 min | *(restarted…)* | | | `bench/results/soak-s5-*.csv` |
+| Hours | Interval | First WS / private MiB | Last WS / private MiB | Peak WS / private | Private slope MiB/h | Grew? | Series |
+|---|---|---|---|---|---|---|---|
+| ~4.2 (partial) | 1 min | 87.4 / 51.2 | 53.8 / 47.8 | 87.4 / 51.2 | −1.01 | no | `soak-s5-20261212-183333.csv` |
+| 8 | 1 min | *(restarted…)* | | | | | `bench/results/soak-s5-*.csv` |
 
 History-independence microbench: `Cache::load` light 0.26 ms vs 50k done history 0.32 ms. Toast latency still unmeasured.
 

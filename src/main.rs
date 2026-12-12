@@ -14,11 +14,57 @@ mod timer;
 mod toast;
 mod ui;
 
+use std::io::Write;
+use std::path::Path;
+
 use chrono::Local;
 use eframe::egui;
 
 use crate::db::Db;
 use crate::notify::{HabitSnap, PlanInput, TaskSnap};
+
+/// Soft cap for `crash.log` — over this size the file is cleared before the next append.
+const CRASH_LOG_MAX_BYTES: u64 = 256 * 1024;
+
+/// Append a panic report. Never panics: all I/O errors are ignored. `path` is injectable for tests.
+fn append_crash_report(path: &Path, body: &str) {
+    let _ = (|| -> std::io::Result<()> {
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.len() >= CRASH_LOG_MAX_BYTES {
+                std::fs::write(path, b"")?;
+            }
+        }
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+        f.write_all(body.as_bytes())?;
+        Ok(())
+    })();
+}
+
+/// Write panics to `crash.log` in the data folder (and stderr). Runs even with `panic = "abort"`.
+/// No backtrace: release builds use `strip = true`. Access violations never reach this hook.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let loc =
+            info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_else(|| "?".into());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "unknown panic".into()
+        };
+        let thread = std::thread::current().name().unwrap_or("<unnamed>").to_string();
+        let stamp = Local::now().format("%Y-%m-%d %H:%M:%S");
+        let body = format!(
+            "--- {stamp}\nversion={}\nthread={thread}\nlocation={loc}\nmessage={payload}\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        let _ = write!(std::io::stderr(), "{body}");
+        if let Ok(dir) = db::data_dir() {
+            append_crash_report(&dir.join("crash.log"), &body);
+        }
+    }));
+}
 
 /// Opens the database. If that fails the app starts on a scratch in-memory database behind a
 /// blocking screen (see `App::blocked`): nothing entered on it survives closing the app.
@@ -47,6 +93,7 @@ fn import_file(db: &mut Db, path: &std::path::Path) -> Result<String, String> {
 }
 
 fn main() -> eframe::Result {
+    install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(i) = args.iter().position(|a| a == "--import") {
         let result = match args.get(i + 1) {
@@ -208,6 +255,20 @@ fn plan_input_from_db(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_crash_report_writes_and_respects_size_cap() {
+        let path = std::env::temp_dir().join(format!("vector-crash-test-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        append_crash_report(&path, "first\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\n");
+        append_crash_report(&path, "second\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\nsecond\n");
+        std::fs::write(&path, vec![b'x'; CRASH_LOG_MAX_BYTES as usize]).unwrap();
+        append_crash_report(&path, "after-cap\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after-cap\n");
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn headless_import_loads_a_template_file() {

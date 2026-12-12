@@ -9,6 +9,9 @@
   (default 20), or if private slope exceeds -SlopeMiBPerHour (default 2) on runs of 1h+.
   Slope uses private bytes (WS is trimmed when minimized). First 10% of samples are warm-up.
   Uses VECTOR_DATA_DIR when -DataDir is set. Same tree/MiB rules as measure.ps1 / scale.ps1.
+  Copies -Exe to a temp `vector-soak-*.exe` so the release binary stays unlocked for rebuilds and
+  so compare.ps1 kill-by-name (`vector`) cannot take the soak down. Caveat: that copy briefly
+  re-registers vector:// / scheduled wake to the temp path until a normal Vector starts again.
 #>
 param(
   [Parameter(Mandatory)][string]$Exe,
@@ -85,9 +88,13 @@ if ($DataDir) {
 
 $proc = $null
 $exitCode = 0
+$runExe = $null
 try {
+  $Exe = (Resolve-Path -LiteralPath $Exe).Path
+  $runExe = Join-Path $env:TEMP ("vector-soak-{0}.exe" -f $stamp)
+  Copy-Item -LiteralPath $Exe -Destination $runExe -Force
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  $proc = Start-Process -FilePath $Exe -PassThru
+  $proc = Start-Process -FilePath $runExe -PassThru
   while ($sw.ElapsedMilliseconds -lt 15000 -and -not $proc.MainWindowHandle) { Start-Sleep -Milliseconds 100 }
   $startMs = $sw.ElapsedMilliseconds
   if ($Minimize -and $proc.MainWindowHandle) { [void][Win32Soak]::ShowWindowAsync($proc.MainWindowHandle, 6) }
@@ -119,7 +126,7 @@ try {
     $samples += $row
     $next = (Get-Date).AddMinutes($IntervalMin)
     while ((Get-Date) -lt $next -and (Get-Date) -lt $end) {
-      if ($proc.HasExited) { throw "Vector exited during wait" }
+      if ($proc.HasExited) { throw "Vector exited during wait (code $($proc.ExitCode))" }
       Start-Sleep -Seconds 5
     }
   }
@@ -177,6 +184,10 @@ series=$seriesPath
   }
 } finally {
   if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+  if ($runExe -and (Test-Path -LiteralPath $runExe)) {
+    Start-Sleep -Seconds 1
+    Remove-Item -LiteralPath $runExe -Force -ErrorAction SilentlyContinue
+  }
   if ($null -ne $envBackup) { $env:VECTOR_DATA_DIR = $envBackup } else { Remove-Item Env:VECTOR_DATA_DIR -ErrorAction SilentlyContinue }
 }
 exit $exitCode
