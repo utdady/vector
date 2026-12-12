@@ -2,7 +2,9 @@
 
 use chrono::NaiveDateTime;
 
-use crate::notify::{Kind, Notification};
+#[cfg(windows)]
+use crate::notify::Kind;
+use crate::notify::Notification;
 
 /// Unpackaged App User Model ID — registered under HKCU on first toast / app start.
 #[cfg(windows)]
