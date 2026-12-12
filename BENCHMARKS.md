@@ -10,6 +10,8 @@ Scripts live in [`bench/`](bench/). Result CSVs go under `bench/results/` (gitig
 | `measure.ps1` | Windows |
 | `compare.ps1` | Windows (Vector vs To Do / Todoist / Notion / Obsidian) |
 | `scale.ps1` | Windows (0 / 1k / 10k / 50k via `VECTOR_DATA_DIR` + `--import`) |
+| `inbox-at.ps1` | Windows (Inbox with N open tasks all due today; `VECTOR_SCREEN=inbox`) |
+| `soak.ps1` | Windows (S5 series CSV + growth flag over hours) |
 | `measure.py` | Linux / macOS |
 | `gen_template.ps1` | Any (PowerShell); large import JSON |
 
@@ -27,7 +29,7 @@ Scripts live in [`bench/`](bench/). Result CSVs go under `bench/results/` (gitig
 
 | CPU | RAM | OS | Power plan | Date | Vector |
 |---|---|---|---|---|---|
-| 12th Gen Intel Core i7-1255U | 15.7 GB | Windows 11 Home | Balanced | 2026-12-12 | 0.1.15 (working tree: scale/`--import`/cull; not a new tag) |
+| 12th Gen Intel Core i7-1255U | 15.7 GB | Windows 11 Home | Balanced | 2026-12-12 | 0.1.15 (soak/`VECTOR_SCREEN`/inbox-at on this commit) |
 
 ## Scenarios and commands
 
@@ -39,8 +41,9 @@ From `bench/`, after `cargo build --release`:
 | S2 | Idle, window open | `.\measure.ps1 -Exe <exe> -Label s2 -Minutes 10 -Runs 3` |
 | S3 | Idle, minimized | add `-Minimize -Runs 3` |
 | S4 | Timer running | start a timer, then `.\measure.ps1 -Name vector -Label s4 -Minutes 10 -Runs 3` |
-| S5 | 8-hour soak, minimized | `-Minutes 480 -IntervalSec 30` |
+| S5 | 8-hour soak, minimized | `.\soak.ps1 -Exe <exe> -Hours 8 -Minimize -DataDir .\results\_soak` (1m series + growth flag; exit 1 if ΔWS/private > 20 MiB) |
 | S6 | Data scale | `.\scale.ps1 -Runs 1 -Minutes 1 -Sizes 0,1000` (smoke), then `.\scale.ps1 -RunCargoBench` |
+| S6b | Inbox @ 10k open | `.\inbox-at.ps1 -Tasks 10000 -Minutes 3` |
 | S7 | Closed-app reminder | no `vector` process while closed; toast vs Task Scheduler history |
 
 Linux / macOS:
@@ -91,10 +94,30 @@ On this machine, Vector’s idle working set and private bytes were lower than t
 | 10,000 | 0.9 | 1.0 | 77 | 91.2 | 56.6 | below resolution | 21.22 |
 | 50,000 | 3.9 | 1.1 | 46 | 106.2 | 74.1 | below resolution | 171.56 |
 
-Pre-cull reviewer figure (~216 MiB at 10k) is superseded: **91.2 MiB** idle WS here at 10k on the default view. Inbox / Goals / Upcoming with the list scrolled were not auto-sampled — re-check those views by hand if needed. History-independence microbench: `Cache::load` light 0.26 ms vs 50k done history 0.32 ms. S5 soak and toast latency still unmeasured.
+Pre-cull reviewer figure (~216 MiB at 10k) is superseded: **91.2 MiB** idle WS here at 10k on the default (Today) view. Start ms in the table is noisy (session cache / Defender); treat relative order loosely, not as a start-time claim. Design / comfort range for this build is roughly **≤10k open tasks** in the default view; 50k still idle-OK on this machine but `Cache::load` is ~172 ms.
+
+### Inbox @ 10k (open, all due today)
+
+`inbox-at.ps1 -Tasks 10000 -Minutes 3 -Runs 1` on 2026-12-12 (`VECTOR_SCREEN=inbox`, throwaway dir).
+
+| Tasks | Idle WS MiB | Idle private MiB | Idle CPU % | Start ms |
+|---|---|---|---|---|
+| 10,000 | 90.1 | 57.1 | below resolution | 118 |
+
+Same ballpark as default-view 10k (91.2 / 56.6). One run only.
+
+### S5 soak
+
+Started overnight 2026-12-12 via `.\soak.ps1 -Exe ..\target\release\vector.exe -Hours 8 -Minimize -IntervalMin 1 -DataDir .\results\_soak_s5 -Label s5`. Fill after it finishes (summary next to series CSV).
+
+| Hours | Interval | First WS / private MiB | Last WS / private MiB | Grew (>20 MiB)? | Series CSV |
+|---|---|---|---|---|---|
+| 8 | 1 min | *(running…)* | | | `bench/results/soak-s5-*.csv` |
+
+History-independence microbench: `Cache::load` light 0.26 ms vs 50k done history 0.32 ms. Toast latency still unmeasured.
 
 ## Reading the numbers
 
 - Idle CPU should read as near zero / below resolution. Steady non-zero means repaint or polling.
 - Memory that grows across S5 points to a leak; mild growth with open-task count is expected.
-- Report limits honestly: single machine, start ≠ first paint, no sync/network cost measured.
+- Report limits honestly: single machine, start ≠ first paint, Start ms is noisy, no sync/network cost measured.

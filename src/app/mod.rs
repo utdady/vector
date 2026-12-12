@@ -374,13 +374,23 @@ const FOCUS_SIZE: [f32; 2] = [380.0, 560.0];
 /// in-app bar there only holds the logo, search and the app's own buttons.
 pub const CUSTOM_CHROME: bool = cfg!(windows);
 
+fn screen_from_env() -> Screen {
+    match std::env::var("VECTOR_SCREEN").unwrap_or_default().to_ascii_lowercase().as_str() {
+        "dashboard" | "1" => Screen::Dashboard,
+        "inbox" | "2" => Screen::Inbox,
+        "goals" | "4" => Screen::Goals,
+        "data" | "5" => Screen::Data,
+        _ => Screen::Today,
+    }
+}
+
 impl App {
     pub fn new(db: Db, startup_warning: Option<String>) -> App {
         let today = Local::now().date_naive();
         let mut app = App {
             cache: Cache::empty(today),
             db,
-            screen: Screen::Today,
+            screen: screen_from_env(),
             selected: None,
             scroll_to_selected: false,
             draft: Draft::default(),
