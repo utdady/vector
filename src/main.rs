@@ -44,7 +44,7 @@ fn session_log_path() -> Option<std::path::PathBuf> {
     db::data_dir().ok().map(|d| d.join("sessions.log"))
 }
 
-fn log_session(kind: &str, extra: &str) {
+pub(crate) fn log_session(kind: &str, extra: &str) {
     let stamp = Local::now().format("%Y-%m-%d %H:%M:%S");
     let body = format!("{stamp}\tversion={}\tkind={kind}\t{extra}\n", env!("CARGO_PKG_VERSION"));
     if let Some(path) = session_log_path() {
@@ -150,6 +150,7 @@ fn main() -> eframe::Result {
         log_session("skip", "reason=single_instance_contended");
         return Ok(());
     }
+    // Instant may pause across Modern Standby; prefer wall-clock stamps in sessions.log for elapsed time.
     let started = std::time::Instant::now();
     log_session("start", "mode=gui");
     let options = eframe::NativeOptions {

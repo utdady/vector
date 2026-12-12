@@ -356,6 +356,8 @@ pub struct App {
     /// Inner size before entering focus mode, restored on exit.
     full_inner: Option<egui::Vec2>,
     was_focused: bool,
+    /// Once we have logged a close request to `sessions.log`, stay quiet.
+    close_logged: bool,
 }
 
 /// Storage key for `App::pinned`.
@@ -410,6 +412,7 @@ impl App {
             focus_mode: false,
             full_inner: None,
             was_focused: true,
+            close_logged: false,
         };
         app.reload();
         #[cfg(not(test))]
@@ -724,6 +727,16 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.close_logged {
+            let (closing, minimized) = ctx.input(|i| {
+                let v = i.viewport();
+                (v.close_requested(), v.minimized.unwrap_or(false))
+            });
+            if closing {
+                self.close_logged = true;
+                crate::log_session("close_requested", &format!("minimized={minimized}"));
+            }
+        }
         // One timed repaint at midnight; refresh when the date has changed.
         theme::repaint_at_midnight(ctx);
         if Local::now().date_naive() != self.cache.today {
