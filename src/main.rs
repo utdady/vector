@@ -42,8 +42,10 @@ fn append_crash_report(path: &Path, body: &str) {
 
 /// Write panics to `crash.log` in the data folder (and stderr). Runs even with `panic = "abort"`.
 /// No backtrace: release builds use `strip = true`. Access violations never reach this hook.
+/// Chains to the previous hook so debug runs keep the default message/backtrace.
 fn install_panic_hook() {
-    std::panic::set_hook(Box::new(|info| {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
         let loc =
             info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_else(|| "?".into());
         let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
@@ -63,7 +65,18 @@ fn install_panic_hook() {
         if let Ok(dir) = db::data_dir() {
             append_crash_report(&dir.join("crash.log"), &body);
         }
+        prev(info);
     }));
+}
+
+/// Log a clean `eframe::run_native` failure (e.g. display/GL lost across sleep) — no panic hook fires.
+fn log_run_native_error(err: &eframe::Error) {
+    let stamp = Local::now().format("%Y-%m-%d %H:%M:%S");
+    let body = format!("--- {stamp}\nversion={}\nkind=run_native\nmessage={err}\n", env!("CARGO_PKG_VERSION"));
+    let _ = write!(std::io::stderr(), "{body}");
+    if let Ok(dir) = db::data_dir() {
+        append_crash_report(&dir.join("crash.log"), &body);
+    }
 }
 
 /// Opens the database. If that fails the app starts on a scratch in-memory database behind a
@@ -133,7 +146,7 @@ fn main() -> eframe::Result {
             .with_decorations(!app::CUSTOM_CHROME), // Windows: custom 36px titlebar (see app.rs)
         ..Default::default()
     };
-    eframe::run_native(
+    match eframe::run_native(
         "Vector",
         options,
         Box::new(|cc| {
@@ -148,7 +161,13 @@ fn main() -> eframe::Result {
             }
             Ok(Box::new(app))
         }),
-    )
+    ) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            log_run_native_error(&e);
+            Err(e)
+        }
+    }
 }
 
 fn run_notify_once() {

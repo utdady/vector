@@ -108,7 +108,7 @@ Same ballpark as default-view 10k (91.2 / 56.6). One run only.
 
 ### S5 soak
 
-Two incomplete runs on 2026-12-12 both ended with `Vector exited during wait` (not a growth flag). Longest: ~4.2 h wall / 100 samples (`soak-s5-20261212-183333.csv`); ~154 min gap mid-run (likely sleep). Post-hoc peak/slope: peak 87.4 / 51.2 MiB; private slope **−1.01 MiB/h** (10% warm-up skipped). Δ private −3.4 MiB. Application log: **no evidence of a crash** for `vector.exe` that day; **cause not captured** (WER can be disabled; exit code + `crash.log` will settle a repeat). Restarted for a full 8 h. Soak prints exit code on wait-exit; panics append `crash.log` (no backtrace — release is stripped).
+Two incomplete runs on 2026-12-12 both ended with `Vector exited during wait` (not a growth flag). Longest: ~4.2 h wall / 100 samples (`soak-s5-20261212-183333.csv`); ~154 min gap mid-run. System Power-Troubleshooter (Id=1) had **no resume** in that gap window (last resume earlier that morning) — so not a clear S3 sleep match; display/GL loss or an external end remains possible. Post-hoc peak/slope: peak 87.4 / 51.2 MiB; private slope **−1.01 MiB/h** (10% warm-up skipped). Δ private −3.4 MiB. Application log: **no evidence of a crash**; **cause not captured**. Restarted for a full 8 h. Diagnostics: wait-exit prints exit code + `crash.log` tail; panics and `run_native` errors append `crash.log`; `VECTOR_DATA_DIR` skips global protocol/schtasks registration.
 
 | Hours | Interval | First WS / private MiB | Last WS / private MiB | Peak WS / private | Private slope MiB/h | Grew? | Series |
 |---|---|---|---|---|---|---|---|

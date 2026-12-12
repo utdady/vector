@@ -34,7 +34,11 @@ pub fn show(n: &Notification) -> Result<(), String> {
 }
 
 /// Register AUMID display name / icon and the `vector://` protocol handler (idempotent).
+/// No-op when [`crate::db::global_integration_enabled`] is false (sandbox / `VECTOR_DATA_DIR`).
 pub fn ensure_identity() -> Result<(), String> {
+    if !crate::db::global_integration_enabled() {
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -126,6 +130,10 @@ pub fn build_task_xml(exe: &str, when: NaiveDateTime) -> String {
 /// Uses XML so the start boundary is ISO-8601 (avoids locale `/SD` traps). `/F` replaces the task,
 /// so both triggers are always written together.
 pub fn schedule_wake(when: NaiveDateTime) -> Result<(), String> {
+    if !crate::db::global_integration_enabled() {
+        let _ = when;
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;

@@ -229,6 +229,17 @@ pub fn data_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Whether HKCU protocol/AUMID registration and Task Scheduler wakes are allowed.
+/// Off when `VECTOR_DATA_DIR` is set (sandbox / bench) so throwaway runs cannot retarget the real exe.
+pub fn global_integration_enabled() -> bool {
+    global_integration_enabled_from(std::env::var_os("VECTOR_DATA_DIR").as_deref())
+}
+
+/// Pure form of [`global_integration_enabled`] for tests.
+pub fn global_integration_enabled_from(data_dir: Option<&std::ffi::OsStr>) -> bool {
+    data_dir.filter(|v| !v.is_empty()).is_none()
+}
+
 /// Open tasks plus those completed in [?1, ?2). Shared by `list_cache_tasks` and the query-plan test.
 const CACHE_TASKS_SQL: &str = "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
                     recurrence_id,occurrence_date,detached,snooze_until FROM tasks
@@ -1237,9 +1248,17 @@ pub fn add_days(start: NaiveDate, days: i64) -> Option<NaiveDate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     fn date(s: &str) -> NaiveDate {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn global_integration_off_when_data_dir_set() {
+        assert!(global_integration_enabled_from(None));
+        assert!(global_integration_enabled_from(Some(OsStr::new(""))));
+        assert!(!global_integration_enabled_from(Some(OsStr::new(r"C:\tmp\vector-bench"))));
     }
 
     fn seed_goal(db: &Db) -> i64 {

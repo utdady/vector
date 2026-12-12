@@ -10,8 +10,8 @@
   Slope uses private bytes (WS is trimmed when minimized). First 10% of samples are warm-up.
   Uses VECTOR_DATA_DIR when -DataDir is set. Same tree/MiB rules as measure.ps1 / scale.ps1.
   Copies -Exe to a temp `vector-soak-*.exe` so the release binary stays unlocked for rebuilds and
-  so compare.ps1 kill-by-name (`vector`) cannot take the soak down. Caveat: that copy briefly
-  re-registers vector:// / scheduled wake to the temp path until a normal Vector starts again.
+  so compare.ps1 kill-by-name (`vector`) cannot take the soak down. Prefer -DataDir: with
+  VECTOR_DATA_DIR set, Vector skips HKCU/protocol/Task Scheduler registration entirely.
 #>
 param(
   [Parameter(Mandatory)][string]$Exe,
@@ -79,6 +79,20 @@ function Get-SlopePerHour($rows, [string]$YProp) {
   if ($den -eq 0) { return 0.0 }
   return ($num / $den) * 60.0
 }
+function Show-CrashLogTail([string]$Dir) {
+  if (-not $Dir) { return }
+  $p = Join-Path $Dir "crash.log"
+  if (Test-Path -LiteralPath $p) {
+    Write-Host "--- crash.log (tail) ---"
+    Get-Content -LiteralPath $p -Tail 40
+  } else {
+    Write-Host "no crash.log under $Dir"
+  }
+}
+function Fail-Soak([string]$Msg) {
+  if ($DataDir) { Show-CrashLogTail ((Resolve-Path -LiteralPath $DataDir -ErrorAction SilentlyContinue).Path) }
+  throw $Msg
+}
 
 $envBackup = $env:VECTOR_DATA_DIR
 if ($DataDir) {
@@ -108,9 +122,9 @@ try {
     $proc.Id, $Hours, $IntervalMin, $GrowthMiB, $SlopeMiBPerHour, $seriesPath)
 
   while ((Get-Date) -lt $end) {
-    if ($proc.HasExited) { throw "Vector exited early (code $($proc.ExitCode))" }
+    if ($proc.HasExited) { Fail-Soak "Vector exited early (code $($proc.ExitCode))" }
     $m = Get-TreeMem $proc.Id
-    if (-not $m) { throw "Process tree gone" }
+    if (-not $m) { Fail-Soak "Process tree gone" }
     $tMin = [math]::Round(((Get-Date) - $t0).TotalMinutes, 2)
     $flag = ""
     if ($samples.Count -gt 0) {
@@ -126,7 +140,7 @@ try {
     $samples += $row
     $next = (Get-Date).AddMinutes($IntervalMin)
     while ((Get-Date) -lt $next -and (Get-Date) -lt $end) {
-      if ($proc.HasExited) { throw "Vector exited during wait (code $($proc.ExitCode))" }
+      if ($proc.HasExited) { Fail-Soak "Vector exited during wait (code $($proc.ExitCode))" }
       Start-Sleep -Seconds 5
     }
   }
