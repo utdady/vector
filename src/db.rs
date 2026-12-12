@@ -209,8 +209,9 @@ pub fn ensure_area(conn: &Connection, name: &str) -> rusqlite::Result<String> {
 /// The per-user data folder, created if needed:
 /// `%APPDATA%\Vector` (Windows), `~/Library/Application Support/Vector` (macOS) or
 /// `$XDG_DATA_HOME/vector` (`~/.local/share/vector`, Linux).
-/// `VECTOR_DATA_DIR` overrides all of these (database, backups and the single-instance lock move
-/// together); bench/scale.ps1 uses it to run against throwaway data.
+/// `VECTOR_DATA_DIR` overrides all of these (database, backups and, off Windows, the single-instance
+/// lock file; on Windows the session mutex name gets a hash of the folder, so a sandbox can run next
+/// to a normal Vector). bench/scale.ps1 uses it to run against throwaway data.
 pub fn data_dir() -> Result<PathBuf, String> {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let dir = if let Some(d) = env("VECTOR_DATA_DIR") {

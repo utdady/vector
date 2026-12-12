@@ -39,6 +39,24 @@ pub fn ensure() -> LockOutcome {
     }
 }
 
+/// Name of the per-session mutex. A sandbox (`VECTOR_DATA_DIR` set) gets its own name derived from
+/// the folder, so throwaway runs never collide with a real instance; the real app keeps the
+/// original name. FNV-1a over the lowercased path text: stable across runs, no extra dependency.
+#[cfg(any(windows, test))]
+pub(crate) fn mutex_name(data_dir_override: Option<&std::ffi::OsStr>) -> String {
+    match data_dir_override.filter(|v| !v.is_empty()) {
+        None => "Local\\VectorSingleInstance".to_string(),
+        Some(dir) => {
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in dir.to_string_lossy().to_lowercase().bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            format!("Local\\VectorSingleInstance-{h:016x}")
+        }
+    }
+}
+
 #[cfg(windows)]
 fn try_acquire() -> LockOutcome {
     use std::ffi::c_void;
@@ -62,7 +80,7 @@ fn try_acquire() -> LockOutcome {
 
     // SAFETY: plain Win32 calls with NUL-terminated UTF-16 strings that outlive each call.
     unsafe {
-        let name = wide("Local\\VectorSingleInstance");
+        let name = wide(&mutex_name(std::env::var_os("VECTOR_DATA_DIR").as_deref()));
         let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if handle.is_null() {
             return LockOutcome::Unavailable;
@@ -126,5 +144,17 @@ mod tests {
         // so a later ensure() can still take the lock once the data folder exists.
         assert!(!matches!(LockOutcome::Unavailable, LockOutcome::Contended));
         assert!(!HELD.load(Ordering::Relaxed) || ensure() == LockOutcome::Acquired);
+    }
+
+    #[test]
+    fn mutex_name_is_per_data_dir() {
+        use std::ffi::OsStr;
+        assert_eq!(mutex_name(None), "Local\\VectorSingleInstance");
+        assert_eq!(mutex_name(Some(OsStr::new(""))), "Local\\VectorSingleInstance");
+        let a = mutex_name(Some(OsStr::new(r"C:\tmp\a")));
+        let b = mutex_name(Some(OsStr::new(r"C:\tmp\b")));
+        assert_ne!(a, b);
+        assert_eq!(a, mutex_name(Some(OsStr::new(r"C:\TMP\A")))); // Windows paths are case-insensitive
+        assert!(a.starts_with("Local\\VectorSingleInstance-"));
     }
 }

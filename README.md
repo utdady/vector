@@ -59,7 +59,7 @@ Window size, position and the pin setting are saved by the app's UI framework in
 
 | Variable / flag | Purpose |
 |---|---|
-| `VECTOR_DATA_DIR` | Use this folder for `vector.db` and backups instead of the OS default. Bench scripts use a throwaway path so your real data is never touched. When set, Vector also skips HKCU `vector://` / AUMID registration and Task Scheduler wakes so sandbox runs cannot retarget the real install. On Linux/macOS the single-instance lock file lives here too; on Windows the lock is a session mutex, so only one Vector GUI runs regardless of data dir. |
+| `VECTOR_DATA_DIR` | Use this folder for `vector.db` and backups instead of the OS default. Bench scripts use a throwaway path so your real data is never touched. When set, Vector also skips HKCU `vector://` / AUMID registration and Task Scheduler wakes so sandbox runs cannot retarget the real install. On Linux/macOS the single-instance lock file lives here too; on Windows the session mutex name includes a hash of this folder, so a sandbox run can start next to a normal Vector (two runs with the same folder still block each other). |
 | `VECTOR_SCREEN` | Start on a given screen: `dashboard` / `1`, `inbox` / `2`, `today` / `3` (default), `goals` / `4`, `data` / `5`. |
 | `vector --import <file.json>` | Headless import into the active data dir, then exit. Same merge rules as Data → Import. |
 
