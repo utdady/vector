@@ -41,7 +41,7 @@ From `bench/`, after `cargo build --release`:
 | S2 | Idle, window open | `.\measure.ps1 -Exe <exe> -Label s2 -Minutes 10 -Runs 3` |
 | S3 | Idle, minimized | add `-Minimize -Runs 3` |
 | S4 | Timer running | start a timer, then `.\measure.ps1 -Name vector -Label s4 -Minutes 10 -Runs 3` |
-| S5 | 8-hour soak, minimized | `.\soak.ps1 -Exe <exe> -Hours 8 -Minimize -DataDir .\results\_soak` (1m series + growth flag; exit 1 if ΔWS/private > 20 MiB) |
+| S5 | 8-hour soak, minimized | `.\soak.ps1 -Exe <exe> -Hours 8 -Minimize -DataDir .\results\_soak` (1m series; peak + private MiB/h slope; exit 1 if Δ > 20 MiB or private slope > 2 MiB/h on runs ≥1h) |
 | S6 | Data scale | `.\scale.ps1 -Runs 1 -Minutes 1 -Sizes 0,1000` (smoke), then `.\scale.ps1 -RunCargoBench` |
 | S6b | Inbox @ 10k open | `.\inbox-at.ps1 -Tasks 10000 -Minutes 3` |
 | S7 | Closed-app reminder | no `vector` process while closed; toast vs Task Scheduler history |
@@ -108,11 +108,11 @@ Same ballpark as default-view 10k (91.2 / 56.6). One run only.
 
 ### S5 soak
 
-Started overnight 2026-12-12 via `.\soak.ps1 -Exe ..\target\release\vector.exe -Hours 8 -Minimize -IntervalMin 1 -DataDir .\results\_soak_s5 -Label s5`. Fill after it finishes (summary next to series CSV).
+First attempt 2026-12-12 aborted after ~8 min (`Vector exited during wait`; WS had settled ~55 MiB minimized). Restarted same day. Fill after it finishes (summary next to series CSV).
 
 | Hours | Interval | First WS / private MiB | Last WS / private MiB | Grew (>20 MiB)? | Series CSV |
 |---|---|---|---|---|---|
-| 8 | 1 min | *(running…)* | | | `bench/results/soak-s5-*.csv` |
+| 8 | 1 min | *(restarted…)* | | | `bench/results/soak-s5-*.csv` |
 
 History-independence microbench: `Cache::load` light 0.26 ms vs 50k done history 0.32 ms. Toast latency still unmeasured.
 

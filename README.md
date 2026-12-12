@@ -55,6 +55,14 @@ Everything is stored in one SQLite file, `vector.db`:
 
 Window size, position and the pin setting are saved by the app's UI framework in a `data/app.ron` file under the same folder. Only one copy of the app runs at a time; on Windows, starting a second one brings the first to the front.
 
+### Environment variables
+
+| Variable / flag | Purpose |
+|---|---|
+| `VECTOR_DATA_DIR` | Use this folder for `vector.db` and backups instead of the OS default. Bench scripts use a throwaway path so your real data is never touched. On Linux/macOS the single-instance lock file lives here too; on Windows the lock is a session mutex, so only one Vector GUI runs regardless of data dir. |
+| `VECTOR_SCREEN` | Start on a given screen: `dashboard` / `1`, `inbox` / `2`, `today` / `3` (default), `goals` / `4`, `data` / `5`. |
+| `vector --import <file.json>` | Headless import into the active data dir, then exit. Same merge rules as Data → Import. |
+
 **Import** (Data screen) never deletes rows. Matching titles/names update existing goals and children; anything removed from the JSON stays in the database. Renaming a goal in the file creates a new goal (no stable ids). Before each import of an on-disk database, Vector writes a `vector.db.bak-import-<timestamp>` backup and aborts if that fails.
 
 **Recurring tasks:** Edit a generated task as *This instance* (detaches), *This and following* (ends the old series and starts a new one), or *Whole series*. Data → Recurring: Edit, pause, delete, lead days, end date, and “Reset lead days to 0”. New series default to lead 0 (materialize when due); raise lead days to plan ahead. Missed open instances roll forward (marked missed). Upcoming shows one-off futures plus a computed next date per series. Custom Repeat supports monthly last-day / nth-weekday and after-completion anchoring.

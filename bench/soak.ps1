@@ -5,7 +5,9 @@
   .\soak.ps1 -Exe ..\target\release\vector.exe -Hours 8 -Minimize
   .\soak.ps1 -Exe ..\target\release\vector.exe -Hours 0.05 -DataDir .\results\_soak_smoke   # ~3 min smoke
 .NOTES
-  Writes series CSV + summary. Exit 1 if WS growth (last − first) exceeds -GrowthMiB (default 20).
+  Writes series CSV + summary (peak + MiB/h slope). Exit 1 if last−first exceeds -GrowthMiB
+  (default 20), or if private slope exceeds -SlopeMiBPerHour (default 2) on runs of 1h+.
+  Slope uses private bytes (WS is trimmed when minimized). First 10% of samples are warm-up.
   Uses VECTOR_DATA_DIR when -DataDir is set. Same tree/MiB rules as measure.ps1 / scale.ps1.
 #>
 param(
@@ -14,6 +16,7 @@ param(
   [int]$IntervalMin = 1,
   [int]$SettleSec = 30,
   [double]$GrowthMiB = 20,
+  [double]$SlopeMiBPerHour = 2,
   [switch]$Minimize,
   [string]$DataDir,
   [string]$Label = "s5",
@@ -27,6 +30,7 @@ $OutDir = (Resolve-Path $OutDir).Path
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $seriesPath = Join-Path $OutDir ("soak-{0}-{1}.csv" -f $Label, $stamp)
 $summaryPath = Join-Path $OutDir ("soak-{0}-{1}-summary.txt" -f $Label, $stamp)
+$utf8Bom = New-Object System.Text.UTF8Encoding $true
 
 Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -57,6 +61,22 @@ function Get-TreeMem([int]$RootPid) {
   }
 }
 
+function Get-SlopePerHour($rows, [string]$YProp) {
+  # Least-squares slope of Y vs t_min (minutes), then * 60 → MiB/h. Needs ≥2 points.
+  if ($null -eq $rows -or @($rows).Count -lt 2) { return $null }
+  $list = @($rows)
+  $mx = ($list | Measure-Object t_min -Average).Average
+  $my = ($list | ForEach-Object { $_.$YProp } | Measure-Object -Average).Average
+  $num = 0.0; $den = 0.0
+  foreach ($r in $list) {
+    $dx = [double]$r.t_min - $mx
+    $num += $dx * ([double]$r.$YProp - $my)
+    $den += $dx * $dx
+  }
+  if ($den -eq 0) { return 0.0 }
+  return ($num / $den) * 60.0
+}
+
 $envBackup = $env:VECTOR_DATA_DIR
 if ($DataDir) {
   New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
@@ -73,12 +93,12 @@ try {
   if ($Minimize -and $proc.MainWindowHandle) { [void][Win32Soak]::ShowWindowAsync($proc.MainWindowHandle, 6) }
   Start-Sleep -Seconds $SettleSec
 
-  "t_min,ws_mib,private_mib,procs,flag" | Set-Content -Path $seriesPath -Encoding utf8
+  [System.IO.File]::WriteAllText($seriesPath, "t_min,ws_mib,private_mib,procs,flag`r`n", $utf8Bom)
   $samples = @()
   $end = (Get-Date).AddHours($Hours)
   $t0 = Get-Date
-  Write-Host ("soak start: pid={0} hours={1} interval={2}m growth_flag>{3} MiB series={4}" -f `
-    $proc.Id, $Hours, $IntervalMin, $GrowthMiB, $seriesPath)
+  Write-Host ("soak start: pid={0} hours={1} interval={2}m growth>{3} MiB slope>{4} MiB/h (private, ≥1h) series={5}" -f `
+    $proc.Id, $Hours, $IntervalMin, $GrowthMiB, $SlopeMiBPerHour, $seriesPath)
 
   while ((Get-Date) -lt $end) {
     if ($proc.HasExited) { throw "Vector exited early (code $($proc.ExitCode))" }
@@ -92,10 +112,11 @@ try {
       $dPv = $m.pv - $base.pv
       if ($dWs -gt $GrowthMiB -or $dPv -gt $GrowthMiB) { $flag = "GROWTH" }
     }
+    $row = [pscustomobject]@{ t_min = $tMin; ws = $m.ws; pv = $m.pv; procs = $m.procs }
     $line = "{0},{1:N1},{2:N1},{3},{4}" -f $tMin, $m.ws, $m.pv, $m.procs, $flag
-    Add-Content -Path $seriesPath -Value $line -Encoding utf8
+    [System.IO.File]::AppendAllText($seriesPath, $line + "`r`n", $utf8Bom)
     Write-Host $line
-    $samples += $m
+    $samples += $row
     $next = (Get-Date).AddMinutes($IntervalMin)
     while ((Get-Date) -lt $next -and (Get-Date) -lt $end) {
       if ($proc.HasExited) { throw "Vector exited during wait" }
@@ -106,6 +127,21 @@ try {
   $first = $samples[0]; $last = $samples[-1]
   $dWs = $last.ws - $first.ws; $dPv = $last.pv - $first.pv
   $grew = ($dWs -gt $GrowthMiB) -or ($dPv -gt $GrowthMiB)
+  $peakWs = ($samples | Measure-Object ws -Maximum).Maximum
+  $peakPv = ($samples | Measure-Object pv -Maximum).Maximum
+
+  $skip = [int][math]::Floor($samples.Count * 0.1)
+  $fit = @($samples | Select-Object -Skip $skip)
+  $slopeWs = Get-SlopePerHour $fit "ws"
+  $slopePv = Get-SlopePerHour $fit "pv"
+  $slopeWsS = if ($null -eq $slopeWs) { "n/a" } else { [math]::Round($slopeWs, 2) }
+  $slopePvS = if ($null -eq $slopePv) { "n/a" } else { [math]::Round($slopePv, 2) }
+
+  $slopeFlagged = $false
+  if ($Hours -ge 1 -and $null -ne $slopePv -and $slopePv -gt $SlopeMiBPerHour) {
+    $slopeFlagged = $true
+  }
+
   $summary = @"
 label=$Label
 start_ms=$startMs
@@ -114,19 +150,30 @@ first_ws_mib=$([math]::Round($first.ws,1))
 first_private_mib=$([math]::Round($first.pv,1))
 last_ws_mib=$([math]::Round($last.ws,1))
 last_private_mib=$([math]::Round($last.pv,1))
+peak_ws_mib=$([math]::Round($peakWs,1))
+peak_private_mib=$([math]::Round($peakPv,1))
 delta_ws_mib=$([math]::Round($dWs,1))
 delta_private_mib=$([math]::Round($dPv,1))
+slope_ws_mib_per_hour=$slopeWsS
+slope_private_mib_per_hour=$slopePvS
 growth_flag_mib=$GrowthMiB
+slope_flag_mib_per_hour=$SlopeMiBPerHour
 grew=$grew
+slope_grew=$slopeFlagged
 series=$seriesPath
 "@
-  Set-Content -Path $summaryPath -Value $summary -Encoding utf8
+  [System.IO.File]::WriteAllText($summaryPath, $summary + "`r`n", $utf8Bom)
   Write-Host $summary
   if ($grew) {
     Write-Warning ("Growth over {0} MiB (WS Δ={1:N1} private Δ={2:N1})" -f $GrowthMiB, $dWs, $dPv)
     $exitCode = 1
-  } else {
-    Write-Host "OK: no growth flag"
+  }
+  if ($slopeFlagged) {
+    Write-Warning ("Private slope {0:N2} MiB/h exceeds {1} (runs ≥1h)" -f $slopePv, $SlopeMiBPerHour)
+    $exitCode = 1
+  }
+  if ($exitCode -eq 0) {
+    Write-Host "OK: no growth / slope flag"
   }
 } finally {
   if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
