@@ -23,10 +23,10 @@ use eframe::egui;
 use crate::db::Db;
 use crate::notify::{HabitSnap, PlanInput, TaskSnap};
 
-/// Soft cap for `crash.log` — over this size the file is cleared before the next append.
+/// Soft cap for `crash.log` / `sessions.log` — over this size the file is cleared before the next append.
 const CRASH_LOG_MAX_BYTES: u64 = 256 * 1024;
 
-/// Append a panic report. Never panics: all I/O errors are ignored. `path` is injectable for tests.
+/// Append a line-oriented report. Never panics: all I/O errors are ignored. `path` is injectable for tests.
 fn append_crash_report(path: &Path, body: &str) {
     let _ = (|| -> std::io::Result<()> {
         if let Ok(meta) = std::fs::metadata(path) {
@@ -38,6 +38,18 @@ fn append_crash_report(path: &Path, body: &str) {
         f.write_all(body.as_bytes())?;
         Ok(())
     })();
+}
+
+fn session_log_path() -> Option<std::path::PathBuf> {
+    db::data_dir().ok().map(|d| d.join("sessions.log"))
+}
+
+fn log_session(kind: &str, extra: &str) {
+    let stamp = Local::now().format("%Y-%m-%d %H:%M:%S");
+    let body = format!("{stamp}\tversion={}\tkind={kind}\t{extra}\n", env!("CARGO_PKG_VERSION"));
+    if let Some(path) = session_log_path() {
+        append_crash_report(&path, &body);
+    }
 }
 
 /// Write panics to `crash.log` in the data folder (and stderr). Runs even with `panic = "abort"`.
@@ -135,8 +147,11 @@ fn main() -> eframe::Result {
     }
     let _ = toast::ensure_identity();
     if !single_instance::acquire() {
+        log_session("skip", "reason=single_instance_contended");
         return Ok(());
     }
+    let started = std::time::Instant::now();
+    log_session("start", "mode=gui");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Vector")
@@ -162,9 +177,13 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     ) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            log_session("exit", &format!("result=ok\tuptime_s={}", started.elapsed().as_secs()));
+            Ok(())
+        }
         Err(e) => {
             log_run_native_error(&e);
+            log_session("exit", &format!("result=err\tuptime_s={}", started.elapsed().as_secs()));
             Err(e)
         }
     }
