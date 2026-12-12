@@ -521,20 +521,22 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         let current = if st.unlinked { None } else { st.edit.and_then(|e| e.1) };
         ui.add_space(4.0);
         // Date chips mirror the Schedule dialog so N can set due without memorising @tokens.
+        // Pointer-only: keyboard Enter/Space on a focused chip must not set due or steal the
+        // Enter that saves the task (Tab cycles action rows; egui can still focus these buttons).
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let has_due = quickadd::parse(&st.text, today).due.is_some();
             let mut due_chip: Option<Option<&str>> = None;
-            if ui.button("Today").clicked() {
+            if ui.button("Today").clicked_by(egui::PointerButton::Primary) {
                 due_chip = Some(Some("today"));
             }
-            if ui.button("Tomorrow").clicked() {
+            if ui.button("Tomorrow").clicked_by(egui::PointerButton::Primary) {
                 due_chip = Some(Some("tomorrow"));
             }
-            if ui.button("Next week").clicked() {
+            if ui.button("Next week").clicked_by(egui::PointerButton::Primary) {
                 due_chip = Some(Some("nextweek"));
             }
-            if has_due && ui.button("No date").clicked() {
+            if has_due && ui.button("No date").clicked_by(egui::PointerButton::Primary) {
                 due_chip = Some(None);
             }
             if let Some(token) = due_chip {
@@ -758,8 +760,9 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         // Consumed so egui doesn't activate its own focused action row (Tab moves that focus
         // one behind st.action). handle_keys already ate the Enter that opened this dialog, so
         // any Enter that reaches here is a real in-dialog press. The goal × restores focus, so
-        // Enter after an unlink still runs st.action (save).
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+        // Enter after an unlink still runs st.action (save). Skip save when a chip/button stole
+        // focus and action is still "add" — otherwise Enter both toggles a date and adds.
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) && (input.has_focus() || st.action != 0) {
             run = Some(st.action);
         }
         footer_hints(ui, &[("Tab", "Next action"), ("Esc", "Close")]);

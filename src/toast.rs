@@ -5,6 +5,7 @@ use chrono::NaiveDateTime;
 use crate::notify::{Kind, Notification};
 
 /// Unpackaged App User Model ID — registered under HKCU on first toast / app start.
+#[cfg(windows)]
 pub const AUMID: &str = "com.utdady.vector";
 
 /// Show a desktop toast. No-op on non-Windows builds.
@@ -74,6 +75,7 @@ pub fn xml_escape(s: &str) -> String {
 }
 
 /// Escape text for Toast XML attribute / text nodes.
+#[cfg(windows)]
 fn toast_xml_escape(s: &str) -> String {
     xml_escape(s)
 }

@@ -37,8 +37,33 @@ fn window_icon() -> egui::IconData {
     egui::IconData { rgba: include_bytes!("../assets/icon_128.rgba").to_vec(), width: 128, height: 128 }
 }
 
+/// Headless template import (`vector --import file.json`), used by bench/scale.ps1.
+/// Honors `VECTOR_DATA_DIR` so it can seed a throwaway database.
+fn import_file(db: &mut Db, path: &std::path::Path) -> Result<String, String> {
+    let json = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let t = template::parse(&json)?;
+    let p = template::import(db, &t)?;
+    Ok(format!("imported: {} goals, {} tasks", p.goals, p.tasks))
+}
+
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "--import") {
+        let result = match args.get(i + 1) {
+            None => Err("usage: vector --import <template.json>".to_string()),
+            Some(path) => Db::open_default().and_then(|mut db| import_file(&mut db, std::path::Path::new(path))),
+        };
+        return match result {
+            Ok(msg) => {
+                println!("{msg}");
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1)
+            }
+        };
+    }
     if args.iter().any(|a| a == "--notify") {
         let _ = toast::ensure_identity();
         run_notify_once();
@@ -177,5 +202,31 @@ fn plan_input_from_db(
         shown_today: shown,
         focus_session_active,
         window_focused,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headless_import_loads_a_template_file() {
+        let path = std::env::temp_dir().join(format!("vector-import-test-{}.json", std::process::id()));
+        let json = concat!(
+            r#"{"version":2,"goals":[{"title":"G","category":"Career","plan_days":90,"#,
+            r#""tasks":[{"title":"t","priority":"medium"}]}]}"#,
+        );
+        std::fs::write(&path, json).unwrap();
+        let mut db = Db::open_in_memory().unwrap();
+        let msg = import_file(&mut db, &path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(msg, "imported: 1 goals, 1 tasks");
+    }
+
+    #[test]
+    fn headless_import_reports_a_missing_file() {
+        let mut db = Db::open_in_memory().unwrap();
+        let err = import_file(&mut db, std::path::Path::new("definitely-not-here.json")).unwrap_err();
+        assert!(err.contains("cannot read"), "{err}");
     }
 }
