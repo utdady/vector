@@ -113,7 +113,7 @@ Two incomplete runs on 2026-12-12 both ended with `Vector exited during wait` (n
 | Hours | Interval | First WS / private MiB | Last WS / private MiB | Peak WS / private | Private slope MiB/h | Grew? | Series |
 |---|---|---|---|---|---|---|---|
 | ~4.2 (partial) | 1 min | 87.4 / 51.2 | 53.8 / 47.8 | 87.4 / 51.2 | −1.01 | no | `soak-s5-20261212-183333.csv` |
-| 8 | 1 min | *(restarted…)* | | | | | `bench/results/soak-s5-*.csv` |
+| ~7.6 of 8 | 1 min | 87.4 / 51.2 | 58.2 / 51.2 | 87.4 / 51.2 | +0.83 | no | `soak-s5-20261212-224922.csv` (421 samples; one 29 min Modern Standby gap ~00:54–01:22; stopped ~06:26 with no soak.ps1 summary — host/Cursor likely gone; old binary so no `sessions.log`) |
 
 History-independence microbench: `Cache::load` light 0.26 ms vs 50k done history 0.32 ms. Toast latency still unmeasured.
 
