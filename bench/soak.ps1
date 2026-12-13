@@ -12,6 +12,8 @@
   Copies -Exe to a temp `vector-soak-*.exe` so the release binary stays unlocked for rebuilds and
   so compare.ps1 kill-by-name (`vector`) cannot take the soak down. Prefer -DataDir: with
   VECTOR_DATA_DIR set, Vector skips HKCU/protocol/Task Scheduler registration entirely.
+  Starts the copy via Win32_Process.Create + cmd start so an IDE/agent job object closing does
+  not kill the soak (earlier overnight runs died when the host went away).
 #>
 param(
   [Parameter(Mandatory)][string]$Exe,
@@ -107,11 +109,29 @@ try {
   $Exe = (Resolve-Path -LiteralPath $Exe).Path
   $runExe = Join-Path $env:TEMP ("vector-soak-{0}.exe" -f $stamp)
   Copy-Item -LiteralPath $Exe -Destination $runExe -Force
+  $dataEnv = if ($env:VECTOR_DATA_DIR) { "set VECTOR_DATA_DIR=$($env:VECTOR_DATA_DIR)&& " } else { "" }
+  $screenEnv = if ($env:VECTOR_SCREEN) { "set VECTOR_SCREEN=$($env:VECTOR_SCREEN)&& " } else { "" }
+  $launch = "cmd.exe /c `"$dataEnv$screenEnv" + "start `"`" `"$runExe`"`""
+  $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $launch }
+  if ($created.ReturnValue -ne 0) { throw "detached start failed: $($created.ReturnValue)" }
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  $proc = Start-Process -FilePath $runExe -PassThru
-  while ($sw.ElapsedMilliseconds -lt 15000 -and -not $proc.MainWindowHandle) { Start-Sleep -Milliseconds 100 }
+  $stem = [IO.Path]::GetFileNameWithoutExtension($runExe)
+  $proc = $null
+  while ($sw.ElapsedMilliseconds -lt 20000 -and -not $proc) {
+    $cand = Get-Process -Name $stem -ErrorAction SilentlyContinue |
+      Sort-Object StartTime -Descending | Select-Object -First 1
+    if ($cand) { $proc = $cand; break }
+    Start-Sleep -Milliseconds 200
+  }
+  if (-not $proc) { throw "detached Vector process not found ($stem)" }
+  while ($sw.ElapsedMilliseconds -lt 25000 -and -not $proc.MainWindowHandle) {
+    Start-Sleep -Milliseconds 100
+    $proc.Refresh()
+  }
   $startMs = $sw.ElapsedMilliseconds
-  if ($Minimize -and $proc.MainWindowHandle) { [void][Win32Soak]::ShowWindowAsync($proc.MainWindowHandle, 6) }
+  if ($Minimize -and $proc.MainWindowHandle) {
+    [void][Win32Soak]::ShowWindowAsync($proc.MainWindowHandle, 6)
+  }
   Start-Sleep -Seconds $SettleSec
 
   [System.IO.File]::WriteAllText($seriesPath, "t_min,ws_mib,private_mib,procs,flag`r`n", $utf8Bom)
