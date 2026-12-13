@@ -108,12 +108,22 @@ Same ballpark as default-view 10k (91.2 / 56.6). One run only.
 
 ### S5 soak
 
-Two incomplete runs on 2026-12-12 both ended with `Vector exited during wait` (not a growth flag). Longest: ~4.2 h wall / 100 samples (`soak-s5-20261212-183333.csv`); ~154 min gap mid-run. Power-Troubleshooter Id=1 had no match, but **Kernel-Power 506/507 (Modern Standby)** did: enter Lid **20:07**, exit Lid **22:41** — brackets the gap. Process died minutes after resume (~22:47) with no Application Error → clean `run_native`/`Ok` exit across standby is the leading guess (now logged via `crash.log` / `sessions.log`). Post-hoc: peak 87.4 / 51.2 MiB; private slope **−1.01 MiB/h**; Δ private −3.4. Restarted for a full 8 h. Diagnostics: exit code + `crash.log` tail on soak fail; panics/`run_native` Err → `crash.log`; GUI start/exit → `sessions.log`; `VECTOR_DATA_DIR` skips global registration.
+Two incomplete runs on 2026-12-12 both ended with `Vector exited during wait` (not a growth flag). Longest: ~4.2 h wall / 100 samples (`soak-s5-20261212-183333.csv`); ~154 min gap mid-run. Power-Troubleshooter Id=1 had no match, but **Kernel-Power 506/507 (Modern Standby)** did: enter Lid **20:07**, exit Lid **22:41** — brackets the gap. Process died minutes after resume (~22:47) with no Application Error. Lid/Modern Standby repros later (detached from the IDE) **survived** with `sessions.log` `start` only and no `crash.log`, so resume/GL is not the cause. Early exits match a **harness artifact**: Vector/soak started under Cursor/agent was killed when the host died (job object); no Application Error / no `exit` line. `soak.ps1` / `lid-test.ps1` now start via `Win32_Process.Create` + `cmd start`. Diagnostics: exit code + `crash.log` tail on soak fail; panics/`run_native` Err → `crash.log`; GUI start/exit → `sessions.log`; `VECTOR_DATA_DIR` skips global registration.
 
 | Hours | Interval | First WS / private MiB | Last WS / private MiB | Peak WS / private | Private slope MiB/h | Grew? | Series |
 |---|---|---|---|---|---|---|---|
 | ~4.2 (partial) | 1 min | 87.4 / 51.2 | 53.8 / 47.8 | 87.4 / 51.2 | −1.01 | no | `soak-s5-20261212-183333.csv` |
 | ~7.6 of 8 | 1 min | 87.4 / 51.2 | 58.2 / 51.2 | 87.4 / 51.2 | +0.83 | no | `soak-s5-20261212-224922.csv` (421 samples; one 29 min Modern Standby gap ~00:54–01:22; stopped ~06:26 with no soak.ps1 summary — host/Cursor likely gone; old binary so no `sessions.log`) |
+| 8 (in progress) | 1 min | — | — | — | — | — | `soak-s5-20261213-113618.csv` (detached Vector + detached soak host; started 2026-12-13 ~11:36) |
+
+#### Lid / Modern Standby (detached)
+
+`lid-test.ps1` on 2026-12-13 (`target\release\vector.exe` 0.1.15). Close lid ~10 min, open, wait ~15. Both passes: process still alive, `sessions.log` = `start` only, no `crash.log`.
+
+| Mode | Result | Data dir |
+|---|---|---|
+| Minimized | survived | `_lid_lid-min_20261213-102510` |
+| Open window | survived | `_lid_lid-open_20261213-110139` |
 
 History-independence microbench: `Cache::load` light 0.26 ms vs 50k done history 0.32 ms. Toast latency still unmeasured.
 

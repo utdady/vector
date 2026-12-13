@@ -26,22 +26,22 @@ public class Win32Lid {
 
 function Start-DetachedVector([string]$ExePath, [string]$DataDir) {
   # cmd /c start breaks away from this process tree; Win32_Process.Create parents under WMI, not the IDE.
+  # Paths with & or ^ break `cmd set … &&` — keep DataDir/Exe free of those chars.
+  $launchedAt = Get-Date
   $inner = "set VECTOR_DATA_DIR=$DataDir&& start `"`" `"$ExePath`""
   $line = "cmd.exe /c `"$inner`""
   $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $line }
   if ($r.ReturnValue -ne 0) { throw "Win32_Process.Create failed: $($r.ReturnValue)" }
-  # Resolve the Vector that wrote sessions.log start into DataDir (not an unrelated instance).
+  # Prefer the newest vector.exe started at/after this launch (avoids latching onto a normal Vector).
   $deadline = (Get-Date).AddSeconds(30)
   $log = Join-Path $DataDir "sessions.log"
   while ((Get-Date) -lt $deadline) {
     if (Test-Path -LiteralPath $log) {
-      $procs = @(Get-Process vector -ErrorAction SilentlyContinue)
-      foreach ($p in $procs) {
-        try {
-          $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)").CommandLine
-          if ($cmd -and $cmd -like "*vector.exe*") { return $p }
-        } catch {}
-      }
+      $cand = @(Get-Process vector -ErrorAction SilentlyContinue) |
+        Where-Object { $_.StartTime -ge $launchedAt.AddSeconds(-2) } |
+        Sort-Object StartTime -Descending |
+        Select-Object -First 1
+      if ($cand) { return $cand }
     }
     Start-Sleep -Milliseconds 400
   }
@@ -81,8 +81,9 @@ $waitScript = Join-Path $dir "wait.ps1"
 while ((Get-Date) -lt `$end -and (Get-Process -Id `$pidv -EA SilentlyContinue)) { Start-Sleep 30 }
 `$alive = [bool](Get-Process -Id `$pidv -EA SilentlyContinue)
 `$out = Join-Path `$dir 'waiter.out'
+# No exit code for a detached kill — cause lives in sessions.log / crash.log.
 @(
-  "done alive=`$alive exit=`$(if(-not `$alive){ try { (Get-Process -Id `$pidv -EA Stop) } catch { 'gone' } } else { 'n/a' })"
+  "done alive=`$alive status=`$(if(`$alive){'running'}else{'gone'})"
 ) | Set-Content `$out
 foreach (`$n in @('sessions.log','crash.log')) {
   `$f = Join-Path `$dir `$n
