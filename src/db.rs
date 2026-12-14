@@ -867,10 +867,9 @@ impl Db {
 
     pub fn set_task_due(&self, id: i64, due: Option<NaiveDate>) -> rusqlite::Result<()> {
         if due.is_none() {
+            // Match Quick Add: clearing due also clears any remind (absolute or offset).
             self.conn.execute(
-                "UPDATE tasks SET due_date=NULL, due_time=NULL,
-                     remind_at=CASE WHEN remind_offset_min IS NULL THEN remind_at ELSE NULL END,
-                     remind_offset_min=NULL WHERE id=?1",
+                "UPDATE tasks SET due_date=NULL, due_time=NULL, remind_at=NULL, remind_offset_min=NULL WHERE id=?1",
                 [id],
             )?;
             return Ok(());
@@ -2499,6 +2498,27 @@ mod tests {
         let t = db.list_tasks(false).unwrap().into_iter().find(|t| t.id == id).unwrap();
         assert_eq!(t.due_date.as_deref(), Some("2026-03-08"));
         assert_eq!(t.remind_at.as_deref(), Some("2026-03-08T08:00:00"));
+        assert!(t.remind_offset_min.is_none());
+    }
+
+    #[test]
+    fn set_task_due_none_clears_absolute_remind() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db
+            .add_task(&NewTask {
+                title: "Imported".into(),
+                priority: "medium".into(),
+                due_date: Some("2026-03-05".into()),
+                remind_at: Some("2026-03-05T08:00:00".into()),
+                remind_offset_min: None,
+                ..Default::default()
+            })
+            .unwrap();
+        db.set_task_due(id, None).unwrap();
+        let t = db.list_tasks(false).unwrap().into_iter().find(|t| t.id == id).unwrap();
+        assert!(t.due_date.is_none());
+        assert!(t.due_time.is_none());
+        assert!(t.remind_at.is_none());
         assert!(t.remind_offset_min.is_none());
     }
 

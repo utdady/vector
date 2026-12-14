@@ -146,7 +146,16 @@ fn main() -> eframe::Result {
         match (std::fs::read_to_string(path), Db::open_default()) {
             (Ok(json), Ok(db)) => match mstodo::import_list_json(&db, &json) {
                 Ok(r) => {
-                    println!("--import-todo: created={} updated={} skipped={}", r.created, r.updated, r.skipped.len())
+                    println!(
+                        "--import-todo: created={} updated={} skipped={} warnings={}",
+                        r.created,
+                        r.updated,
+                        r.skipped.len(),
+                        r.warnings.len()
+                    );
+                    for w in &r.warnings {
+                        eprintln!("--import-todo warning: {w}");
+                    }
                 }
                 Err(e) => eprintln!("--import-todo: {e}"),
             },

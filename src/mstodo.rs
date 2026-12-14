@@ -1,6 +1,6 @@
 //! Microsoft To Do (Graph) JSON import. List names become tags; re-import upserts by ext ids.
 
-use chrono::{DateTime, Local, NaiveDateTime, NaiveTime};
+use chrono::{DateTime, Local, NaiveDateTime};
 use serde::Deserialize;
 
 use crate::db::Db;
@@ -12,6 +12,8 @@ pub struct ImportReport {
     pub created: usize,
     pub updated: usize,
     pub skipped: Vec<String>,
+    /// Non-UTC reminder timeZone values treated as local wall time (no conversion).
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,6 +87,9 @@ pub fn import_list_json(db: &Db, json: &str) -> Result<ImportReport, String> {
         .unwrap_or_else(|| "todo".into());
     let mut report = ImportReport::default();
     for task in &list.value {
+        if task.is_reminder_on {
+            note_unmapped_tz(&mut report, task.reminder.as_ref(), "reminderDateTime", task.title.as_deref());
+        }
         match upsert_task(db, task, &list_tag) {
             Ok(true) => report.created += 1,
             Ok(false) => report.updated += 1,
@@ -92,6 +97,26 @@ pub fn import_list_json(db: &Db, json: &str) -> Result<ImportReport, String> {
         }
     }
     Ok(report)
+}
+
+fn is_utc_zone(tz: &str, date_time: &str) -> bool {
+    tz.eq_ignore_ascii_case("UTC")
+        || tz.eq_ignore_ascii_case("Etc/UTC")
+        || date_time.ends_with('Z')
+        || date_time.ends_with('z')
+}
+
+fn note_unmapped_tz(report: &mut ImportReport, dt: Option<&GraphDateTime>, field: &str, title: Option<&str>) {
+    let Some(dt) = dt else { return };
+    let tz = dt.time_zone.as_deref().unwrap_or("").trim();
+    if tz.is_empty() || is_utc_zone(tz, &dt.date_time) {
+        return;
+    }
+    let label = title.unwrap_or("(untitled)");
+    let msg = format!("{label}: {field} timeZone \"{tz}\" treated as local (no conversion)");
+    if !report.warnings.iter().any(|w| w == &msg) {
+        report.warnings.push(msg);
+    }
 }
 
 fn upsert_task(db: &Db, task: &GraphTask, list_tag: &str) -> Result<bool, String> {
@@ -206,27 +231,20 @@ fn upsert_task(db: &Db, task: &GraphTask, list_tag: &str) -> Result<bool, String
     }
 }
 
+/// To Do due dates are calendar dates. Graph often sends midnight UTC — take the date prefix only;
+/// never convert time zones or invent a local due_time.
 fn parse_due(dt: Option<&GraphDateTime>) -> (Option<String>, Option<String>) {
-    let Some(local) = parse_remind_at(dt) else {
+    let Some(dt) = dt else {
         return (None, None);
     };
-    let date = local.date().to_string();
-    let time = if local.time() == NaiveTime::from_hms_opt(0, 0, 0).unwrap() {
-        None
-    } else {
-        Some(local.format("%H:%M").to_string())
-    };
-    (Some(date), time)
+    let date = dt.date_time.get(..10).and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+    (date.map(|d| d.to_string()), None)
 }
 
 fn parse_remind_at(dt: Option<&GraphDateTime>) -> Option<NaiveDateTime> {
     let dt = dt?;
     let tz = dt.time_zone.as_deref().unwrap_or("");
-    let utc = tz.eq_ignore_ascii_case("UTC")
-        || tz.eq_ignore_ascii_case("Etc/UTC")
-        || dt.date_time.ends_with('Z')
-        || dt.date_time.ends_with('z');
-    if utc {
+    if is_utc_zone(tz, &dt.date_time) {
         // Graph often sends UTC wall time without a Z suffix — honor timeZone.
         let base = dt.date_time.trim_end_matches('Z').trim_end_matches('z');
         let base = match base.split_once('.') {
@@ -277,27 +295,25 @@ mod tests {
             "importance": "high",
             "categories": ["Focus Area"],
             "checklistItems": [{"displayName": "Write tests", "isChecked": false}],
-            "dueDateTime": {"dateTime": "2026-12-20T17:30:00", "timeZone": "UTC"},
+            "dueDateTime": {"dateTime": "2026-12-20T00:00:00.0000000", "timeZone": "UTC"},
             "isReminderOn": true,
             "reminderDateTime": {"dateTime": "2026-12-20T17:00:00", "timeZone": "UTC"}
           }]
         }"#;
         let report = import_list_json(&db, json).unwrap();
         assert_eq!(report.created, 1);
+        assert!(report.warnings.is_empty());
         let t = db.list_tasks(true).unwrap().into_iter().find(|t| t.title == "Ship Vector").unwrap();
         assert!(t.tags.contains("work-stuff") || t.tags.contains("work"));
         assert_eq!(t.priority, "high");
         assert_eq!(t.step_total, 1);
         assert_eq!(t.ext_source.as_deref(), Some("microsoft_todo"));
-        // UTC Graph times convert to local (not treated as naive local).
-        let expected_due =
-            DateTime::parse_from_rfc3339("2026-12-20T17:30:00Z").unwrap().with_timezone(&Local).naive_local();
+        // Due is date-only (no TZ convert / no invented due_time).
+        assert_eq!(t.due_date.as_deref(), Some("2026-12-20"));
+        assert!(t.due_time.is_none());
+        // Reminder UTC converts to local.
         let expected_remind =
             DateTime::parse_from_rfc3339("2026-12-20T17:00:00Z").unwrap().with_timezone(&Local).naive_local();
-        assert_eq!(t.due_date, Some(expected_due.date().to_string()));
-        if expected_due.time() != NaiveTime::from_hms_opt(0, 0, 0).unwrap() {
-            assert_eq!(t.due_time, Some(expected_due.format("%H:%M").to_string()));
-        }
         assert_eq!(t.remind_at, Some(expected_remind.format("%Y-%m-%dT%H:%M:%S").to_string()));
         // Re-import updates.
         let report2 = import_list_json(&db, json).unwrap();
@@ -311,5 +327,31 @@ mod tests {
         let got = parse_remind_at(Some(&dt)).unwrap();
         let expect = DateTime::parse_from_rfc3339("2026-12-20T17:00:00Z").unwrap().with_timezone(&Local).naive_local();
         assert_eq!(got, expect);
+    }
+
+    #[test]
+    fn due_date_keeps_calendar_day_even_for_midnight_utc() {
+        let dt = GraphDateTime { date_time: "2026-12-20T00:00:00.0000000".into(), time_zone: Some("UTC".into()) };
+        assert_eq!(parse_due(Some(&dt)), (Some("2026-12-20".into()), None));
+    }
+
+    #[test]
+    fn unmapped_reminder_timezone_is_warned() {
+        let db = Db::open_in_memory().unwrap();
+        let json = r#"{
+          "displayName": "Work",
+          "value": [{
+            "id": "t1",
+            "title": "Call",
+            "isReminderOn": true,
+            "reminderDateTime": {"dateTime": "2026-12-20T17:00:00", "timeZone": "India Standard Time"}
+          }]
+        }"#;
+        let report = import_list_json(&db, json).unwrap();
+        assert_eq!(report.created, 1);
+        assert!(report.warnings.iter().any(|w| w.contains("India Standard Time")));
+        let t = db.list_tasks(true).unwrap().into_iter().find(|t| t.title == "Call").unwrap();
+        // Treated as local wall clock — no UTC shift.
+        assert_eq!(t.remind_at.as_deref(), Some("2026-12-20T17:00:00"));
     }
 }
