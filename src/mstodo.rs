@@ -50,7 +50,7 @@ struct GraphDateTime {
     #[serde(rename = "dateTime")]
     date_time: String,
     #[serde(default, rename = "timeZone")]
-    _time_zone: Option<String>,
+    time_zone: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,15 +221,28 @@ fn parse_due(dt: Option<&GraphDateTime>) -> (Option<String>, Option<String>) {
 
 fn parse_remind_at(dt: Option<&GraphDateTime>) -> Option<NaiveDateTime> {
     let dt = dt?;
-    // Prefer parsing as local-naive; fall back to RFC3339 with timezone → local.
+    let tz = dt.time_zone.as_deref().unwrap_or("");
+    let utc = tz.eq_ignore_ascii_case("UTC")
+        || tz.eq_ignore_ascii_case("Etc/UTC")
+        || dt.date_time.ends_with('Z')
+        || dt.date_time.ends_with('z');
+    if utc {
+        // Graph often sends UTC wall time without a Z suffix — honor timeZone.
+        let base = dt.date_time.trim_end_matches('Z').trim_end_matches('z');
+        let base = match base.split_once('.') {
+            Some((head, _)) => head,
+            None => base,
+        };
+        let with_z = format!("{base}Z");
+        return DateTime::parse_from_rfc3339(&with_z).ok().map(|d| d.with_timezone(&Local).naive_local());
+    }
     if let Ok(n) = NaiveDateTime::parse_from_str(&dt.date_time, "%Y-%m-%dT%H:%M:%S") {
         return Some(n);
     }
     if let Ok(n) = NaiveDateTime::parse_from_str(&dt.date_time, "%Y-%m-%dT%H:%M:%S%.f") {
         return Some(n);
     }
-    let with_z = if dt.date_time.ends_with('Z') { dt.date_time.clone() } else { format!("{}Z", dt.date_time) };
-    DateTime::parse_from_rfc3339(&with_z).ok().map(|d| d.with_timezone(&Local).naive_local())
+    None
 }
 
 fn strip_simple_html(s: &str) -> String {
@@ -276,9 +289,27 @@ mod tests {
         assert_eq!(t.priority, "high");
         assert_eq!(t.step_total, 1);
         assert_eq!(t.ext_source.as_deref(), Some("microsoft_todo"));
+        // UTC Graph times convert to local (not treated as naive local).
+        let expected_due =
+            DateTime::parse_from_rfc3339("2026-12-20T17:30:00Z").unwrap().with_timezone(&Local).naive_local();
+        let expected_remind =
+            DateTime::parse_from_rfc3339("2026-12-20T17:00:00Z").unwrap().with_timezone(&Local).naive_local();
+        assert_eq!(t.due_date, Some(expected_due.date().to_string()));
+        if expected_due.time() != NaiveTime::from_hms_opt(0, 0, 0).unwrap() {
+            assert_eq!(t.due_time, Some(expected_due.format("%H:%M").to_string()));
+        }
+        assert_eq!(t.remind_at, Some(expected_remind.format("%Y-%m-%dT%H:%M:%S").to_string()));
         // Re-import updates.
         let report2 = import_list_json(&db, json).unwrap();
         assert_eq!(report2.updated, 1);
         assert_eq!(report2.created, 0);
+    }
+
+    #[test]
+    fn parse_utc_graph_datetime_converts_to_local() {
+        let dt = GraphDateTime { date_time: "2026-12-20T17:00:00".into(), time_zone: Some("UTC".into()) };
+        let got = parse_remind_at(Some(&dt)).unwrap();
+        let expect = DateTime::parse_from_rfc3339("2026-12-20T17:00:00Z").unwrap().with_timezone(&Local).naive_local();
+        assert_eq!(got, expect);
     }
 }

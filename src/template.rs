@@ -409,20 +409,28 @@ pub fn export(db: &Db) -> Result<Template, String> {
                 .filter(|h| h.goal_id == g.id)
                 .map(|h| TemplateHabit { name: h.name.clone(), target_per_week: h.target_per_week })
                 .collect(),
-            tasks: tasks
-                .iter()
-                .filter(|t| t.goal_id == Some(g.id))
-                .map(|t| TemplateTask {
-                    title: t.title.clone(),
-                    due_date: t.due_date.clone(),
-                    priority: t.priority.clone(),
-                    notes: (!t.notes.is_empty()).then(|| t.notes.clone()),
-                    tags: t.tags.split_whitespace().map(str::to_string).collect(),
-                    steps: Vec::new(),
-                    due_time: t.due_time.clone(),
-                    remind_at: t.remind_at.clone(),
-                })
-                .collect(),
+            tasks: {
+                let mut out = Vec::new();
+                for t in tasks.iter().filter(|t| t.goal_id == Some(g.id)) {
+                    let steps = db
+                        .list_task_steps(t.id)
+                        .map_err(db_err)?
+                        .into_iter()
+                        .map(|s| TemplateStep { title: s.title, done: s.done_at.is_some() })
+                        .collect();
+                    out.push(TemplateTask {
+                        title: t.title.clone(),
+                        due_date: t.due_date.clone(),
+                        priority: t.priority.clone(),
+                        notes: (!t.notes.is_empty()).then(|| t.notes.clone()),
+                        tags: t.tags.split_whitespace().map(str::to_string).collect(),
+                        steps,
+                        due_time: t.due_time.clone(),
+                        remind_at: t.remind_at.clone(),
+                    });
+                }
+                out
+            },
             title: g.title,
             category: g.category,
             why: g.why,
@@ -634,5 +642,10 @@ mod tests {
         let task = db.list_tasks(false).unwrap().into_iter().find(|x| x.title == "Buy shoes").unwrap();
         assert_eq!(task.notes, "lace tips");
         assert!(task.tags.contains("gear"));
+        let exported = export(&db).unwrap();
+        let steps = &exported.goals[0].tasks[0].steps;
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].title, "Measure");
+        assert!(!steps[0].done);
     }
 }

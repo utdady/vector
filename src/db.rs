@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::*;
@@ -873,10 +873,34 @@ impl Db {
                      remind_offset_min=NULL WHERE id=?1",
                 [id],
             )?;
-        } else {
-            self.conn.execute("UPDATE tasks SET due_date=?1 WHERE id=?2", params![due.map(|d| d.to_string()), id])?;
-            self.recompute_reminder(id)?;
+            return Ok(());
         }
+        let new_due = due.unwrap();
+        let prev: Option<(Option<String>, Option<String>, Option<i64>)> = self
+            .conn
+            .query_row("SELECT due_date, remind_at, remind_offset_min FROM tasks WHERE id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        self.conn.execute("UPDATE tasks SET due_date=?1 WHERE id=?2", params![new_due.to_string(), id])?;
+        let Some((old_due, old_remind, offset)) = prev else {
+            return Ok(());
+        };
+        if offset.is_some() {
+            return self.recompute_reminder(id);
+        }
+        // Absolute / imported remind: shift by day delta; never wipe.
+        let Some(old_at) = old_remind else {
+            return Ok(());
+        };
+        let Some(old_due) = old_due.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) else {
+            return Ok(());
+        };
+        let Ok(old_dt) = NaiveDateTime::parse_from_str(&old_at, "%Y-%m-%dT%H:%M:%S") else {
+            return Ok(());
+        };
+        let shifted = (old_dt + Duration::days((new_due - old_due).num_days())).format("%Y-%m-%dT%H:%M:%S").to_string();
+        self.conn.execute("UPDATE tasks SET remind_at=?1 WHERE id=?2", params![shifted, id])?;
         Ok(())
     }
 
@@ -1509,7 +1533,7 @@ impl Db {
     }
 
     /// Rows with `action = 'shown'` today — used for both de-dupe and the daily cap.
-    /// Done/Snooze/dismiss clicks do not consume cap slots.
+    /// Done/Snooze/dismiss clicks do not consume cap slots. Reminder claims bypass the ambient cap.
     pub fn notification_shown_today(
         &self,
         today: NaiveDate,
@@ -1517,7 +1541,7 @@ impl Db {
         let prefix = today.to_string();
         let mut st = self.conn.prepare(
             "SELECT kind, subject_id FROM notification_log
-             WHERE fire_at LIKE ?1 AND action = 'shown'",
+             WHERE fire_at LIKE ?1 AND action = 'shown' AND kind != 'reminder'",
         )?;
         let rows = st.query_map([format!("{prefix}%")], |r| {
             let kind = r.get::<_, String>(0)?;
@@ -2444,6 +2468,38 @@ mod tests {
         assert!(stored.len() <= 20_000);
         assert!(stored.is_char_boundary(stored.len()));
         assert!(stored.ends_with('ि') || stored.ends_with('ह'));
+    }
+
+    #[test]
+    fn reminder_claims_do_not_fill_ambient_cap() {
+        let db = Db::open_in_memory().unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 3, 5).unwrap();
+        let id = db.add_task(&NewTask { title: "X".into(), priority: "medium".into(), ..Default::default() }).unwrap();
+        assert!(db.claim_reminder(id, "2026-03-05T09:00:00", "2026-03-05T09:00:00").unwrap());
+        db.log_notification(crate::notify::Kind::DueTask, Some(id), "2026-03-05T10:00:00", "shown").unwrap();
+        let shown = db.notification_shown_today(day).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].0, crate::notify::Kind::DueTask);
+    }
+
+    #[test]
+    fn set_task_due_shifts_absolute_remind_instead_of_wiping() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db
+            .add_task(&NewTask {
+                title: "Imported".into(),
+                priority: "medium".into(),
+                due_date: Some("2026-03-05".into()),
+                remind_at: Some("2026-03-05T08:00:00".into()),
+                remind_offset_min: None,
+                ..Default::default()
+            })
+            .unwrap();
+        db.set_task_due(id, Some(NaiveDate::from_ymd_opt(2026, 3, 8).unwrap())).unwrap();
+        let t = db.list_tasks(false).unwrap().into_iter().find(|t| t.id == id).unwrap();
+        assert_eq!(t.due_date.as_deref(), Some("2026-03-08"));
+        assert_eq!(t.remind_at.as_deref(), Some("2026-03-08T08:00:00"));
+        assert!(t.remind_offset_min.is_none());
     }
 
     #[test]
