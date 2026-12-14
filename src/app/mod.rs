@@ -415,10 +415,14 @@ impl App {
             close_logged: false,
         };
         app.reload();
+        // schtasks (Windows) on the GUI thread delayed first paint — run the wake off-thread.
         #[cfg(not(test))]
         {
-            let wake = notify::next_wake(Local::now().naive_local(), &app.notify_settings);
-            let _ = toast::schedule_wake(wake);
+            let settings = app.notify_settings.clone();
+            std::thread::spawn(move || {
+                let wake = notify::next_wake(Local::now().naive_local(), &settings);
+                let _ = toast::schedule_wake(wake);
+            });
         }
         app
     }
