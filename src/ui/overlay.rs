@@ -78,6 +78,7 @@ pub struct QuickAddState {
     series_start: Option<String>,
     /// Notes / time / remind are edited in Details, not Quick Add — keep them across Save.
     kept_notes: String,
+    kept_due_date: Option<String>,
     kept_due_time: Option<String>,
     kept_remind_at: Option<String>,
     kept_remind_offset_min: Option<i64>,
@@ -106,6 +107,7 @@ impl QuickAddState {
             edit_scope: EditScope::Instance,
             series_start: None,
             kept_notes: String::new(),
+            kept_due_date: None,
             kept_due_time: None,
             kept_remind_at: None,
             kept_remind_offset_min: None,
@@ -145,6 +147,7 @@ impl QuickAddState {
             edit_scope: EditScope::Instance,
             series_start: None,
             kept_notes: t.notes.clone(),
+            kept_due_date: t.due_date.clone(),
             kept_due_time: t.due_time.clone(),
             kept_remind_at: t.remind_at.clone(),
             kept_remind_offset_min: t.remind_offset_min,
@@ -181,6 +184,7 @@ impl QuickAddState {
             edit_scope: EditScope::Series,
             series_start: Some(r.start_date.clone()),
             kept_notes: r.notes.clone(),
+            kept_due_date: None,
             kept_due_time: r.due_time.clone(),
             kept_remind_at: None,
             kept_remind_offset_min: r.remind_offset_min,
@@ -1159,7 +1163,7 @@ fn new_task_from_quickadd(parsed: &quickadd::Parsed, goal: Option<i64>, st: &Qui
             let at = due.and_time(time).format("%Y-%m-%dT%H:%M:%S").to_string();
             (Some(at), Some(0))
         }
-        _ if editing => (st.kept_remind_at.clone(), st.kept_remind_offset_min),
+        _ if editing => remind_after_due_edit(st, parsed.due, due_time.as_deref()),
         _ => (None, None),
     };
     NewTask {
@@ -1174,6 +1178,39 @@ fn new_task_from_quickadd(parsed: &quickadd::Parsed, goal: Option<i64>, st: &Qui
         remind_at,
         remind_offset_min,
     }
+}
+
+/// When Quick Add changes/clears due without a `~` token: move offset/absolute remind, or clear.
+fn remind_after_due_edit(
+    st: &QuickAddState,
+    new_due: Option<NaiveDate>,
+    due_time: Option<&str>,
+) -> (Option<String>, Option<i64>) {
+    let Some(new_due) = new_due else {
+        return (None, None);
+    };
+    let new_due_key = new_due.to_string();
+    if st.kept_due_date.as_deref() == Some(new_due_key.as_str()) {
+        return (st.kept_remind_at.clone(), st.kept_remind_offset_min);
+    }
+    let time = due_time
+        .and_then(|t| chrono::NaiveTime::parse_from_str(t, "%H:%M").ok())
+        .unwrap_or_else(|| chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap());
+    if let Some(offset) = st.kept_remind_offset_min {
+        let at = (new_due.and_time(time) - chrono::Duration::minutes(offset)).format("%Y-%m-%dT%H:%M:%S").to_string();
+        return (Some(at), Some(offset));
+    }
+    let Some(old_at) = st.kept_remind_at.as_deref() else {
+        return (None, None);
+    };
+    let Some(old_due) = st.kept_due_date.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) else {
+        return (st.kept_remind_at.clone(), None);
+    };
+    let Ok(old_remind) = chrono::NaiveDateTime::parse_from_str(old_at, "%Y-%m-%dT%H:%M:%S") else {
+        return (st.kept_remind_at.clone(), None);
+    };
+    let shifted = old_remind + chrono::Duration::days((new_due - old_due).num_days());
+    (Some(shifted.format("%Y-%m-%dT%H:%M:%S").to_string()), None)
 }
 
 #[cfg(test)]
@@ -1225,9 +1262,8 @@ mod tests {
         assert!(!Overlay::Search(SearchState::new()).has_unsaved_input());
     }
 
-    #[test]
-    fn quickadd_edit_preserves_notes_due_time_and_remind() {
-        let task = Task {
+    fn sample_task() -> Task {
+        Task {
             id: 7,
             goal_id: None,
             milestone_id: None,
@@ -1248,8 +1284,12 @@ mod tests {
             step_done: 0,
             ext_source: None,
             ext_id: None,
-        };
-        let st = QuickAddState::editing(&task);
+        }
+    }
+
+    #[test]
+    fn quickadd_edit_preserves_notes_due_time_and_remind() {
+        let st = QuickAddState::editing(&sample_task());
         // Title-only re-save (no @time / ~remind tokens) must not blank Details fields.
         let parsed =
             quickadd::parse("Call dentist @2026-12-20", chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
@@ -1258,5 +1298,40 @@ mod tests {
         assert_eq!(out.due_time.as_deref(), Some("15:30"));
         assert_eq!(out.remind_at.as_deref(), Some("2026-12-20T15:00:00"));
         assert_eq!(out.remind_offset_min, Some(30));
+    }
+
+    #[test]
+    fn quickadd_edit_moves_offset_remind_when_due_changes() {
+        let st = QuickAddState::editing(&sample_task());
+        let parsed =
+            quickadd::parse("Call dentist @2026-12-22", chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+        let out = new_task_from_quickadd(&parsed, None, &st);
+        assert_eq!(out.due_time.as_deref(), Some("15:30"));
+        assert_eq!(out.remind_offset_min, Some(30));
+        assert_eq!(out.remind_at.as_deref(), Some("2026-12-22T15:00:00"));
+    }
+
+    #[test]
+    fn quickadd_edit_shifts_absolute_remind_when_due_changes() {
+        let mut task = sample_task();
+        task.remind_offset_min = None;
+        task.remind_at = Some("2026-12-20T08:00:00".into());
+        let st = QuickAddState::editing(&task);
+        let parsed =
+            quickadd::parse("Call dentist @2026-12-23", chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+        let out = new_task_from_quickadd(&parsed, None, &st);
+        assert_eq!(out.remind_offset_min, None);
+        assert_eq!(out.remind_at.as_deref(), Some("2026-12-23T08:00:00"));
+    }
+
+    #[test]
+    fn quickadd_edit_clears_remind_when_due_removed() {
+        let st = QuickAddState::editing(&sample_task());
+        let parsed = quickadd::parse("Call dentist", chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+        let out = new_task_from_quickadd(&parsed, None, &st);
+        assert!(out.due_date.is_none());
+        assert!(out.due_time.is_none());
+        assert!(out.remind_at.is_none());
+        assert!(out.remind_offset_min.is_none());
     }
 }

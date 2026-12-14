@@ -194,6 +194,13 @@ SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
        recurrence_id,occurrence_date,detached,snooze_until FROM tasks;
 DROP TABLE tasks;
 ALTER TABLE tasks_v8 RENAME TO tasks;
+-- Pre-existing orphans (FK was off / deletes without CASCADE) — null to match ON DELETE SET NULL.
+UPDATE tasks SET goal_id = NULL
+ WHERE goal_id IS NOT NULL AND goal_id NOT IN (SELECT id FROM goals);
+UPDATE tasks SET milestone_id = NULL
+ WHERE milestone_id IS NOT NULL AND milestone_id NOT IN (SELECT id FROM milestones);
+UPDATE tasks SET recurrence_id = NULL
+ WHERE recurrence_id IS NOT NULL AND recurrence_id NOT IN (SELECT id FROM recurrences);
 CREATE INDEX idx_tasks_open ON tasks(done_at, due_date);
 CREATE UNIQUE INDEX idx_tasks_occurrence ON tasks(recurrence_id, occurrence_date)
     WHERE recurrence_id IS NOT NULL AND occurrence_date IS NOT NULL;
@@ -2446,5 +2453,52 @@ mod tests {
         assert_eq!(truncate_utf8(s, 1), "a");
         assert_eq!(truncate_utf8(s, 2), "a"); // would land inside 'ह'
         assert_eq!(truncate_utf8(s, 4), "aह");
+    }
+
+    #[test]
+    fn v8_nulls_dangling_task_foreign_keys() {
+        let path = std::env::temp_dir().join(format!("vector_orphan_v7_{}.db", std::process::id()));
+        let cleanup = || {
+            for ext in ["", "-wal", "-shm", ".pre-v8"] {
+                let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+            }
+        };
+        cleanup();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=OFF;").unwrap();
+            for (sql, ver) in [
+                (SCHEMA_V1, 1),
+                (SCHEMA_V2, 2),
+                (SCHEMA_V3, 3),
+                (SCHEMA_V4, 4),
+                (SCHEMA_V5, 5),
+                (SCHEMA_V6, 6),
+                (SCHEMA_V7, 7),
+            ] {
+                conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version={ver}; COMMIT;")).unwrap();
+            }
+            // Orphan goal_id / recurrence_id that old builds tolerated with FK enforcement off.
+            conn.execute(
+                "INSERT INTO tasks (id, goal_id, title, priority, recurrence_id)
+                 VALUES (1, 999, 'Orphan', 'medium', 888)",
+                [],
+            )
+            .unwrap();
+            let bad: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+            assert!(bad > 0, "fixture must have FK violations before migrate");
+        }
+        let db = Db::open(&path).expect("v8 should null orphans and open");
+        let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, LATEST_VERSION);
+        let (goal, rid): (Option<i64>, Option<i64>) = db
+            .conn
+            .query_row("SELECT goal_id, recurrence_id FROM tasks WHERE id=1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((goal, rid), (None, None));
+        let bad: i64 = db.conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(bad, 0);
+        drop(db);
+        cleanup();
     }
 }

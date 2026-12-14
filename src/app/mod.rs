@@ -415,25 +415,6 @@ impl App {
             close_logged: false,
         };
         app.reload();
-        // schtasks (Windows) on the GUI thread delayed first paint — run the wake off-thread.
-        #[cfg(not(test))]
-        {
-            let settings = app.notify_settings.clone();
-            let now = Local::now().naive_local();
-            let fire = now.format("%Y-%m-%dT%H:%M:%S").to_string();
-            let pending: Vec<chrono::NaiveDateTime> = app
-                .db
-                .next_pending_remind_at(&fire)
-                .ok()
-                .flatten()
-                .and_then(|s| chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M:%S").ok())
-                .into_iter()
-                .collect();
-            std::thread::spawn(move || {
-                let wake = notify::next_wake_with(now, &settings, &pending);
-                let _ = toast::schedule_wake(wake);
-            });
-        }
         app
     }
 
@@ -520,6 +501,30 @@ impl App {
             }
         }
         self.refresh_notifications(false);
+        // Mutations (add/edit remind) go through reload — reschedule so we don't wait up to ~1h.
+        self.schedule_wake_async();
+    }
+
+    /// Off the GUI thread: `schtasks` (Windows) must not block first paint / reload.
+    pub fn schedule_wake_async(&self) {
+        #[cfg(not(test))]
+        {
+            let settings = self.notify_settings.clone();
+            let now = Local::now().naive_local();
+            let fire = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+            let pending: Vec<NaiveDateTime> = self
+                .db
+                .next_pending_remind_at(&fire)
+                .ok()
+                .flatten()
+                .and_then(|s| NaiveDateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M:%S").ok())
+                .into_iter()
+                .collect();
+            std::thread::spawn(move || {
+                let wake = notify::next_wake_with(now, &settings, &pending);
+                let _ = toast::schedule_wake(wake);
+            });
+        }
     }
 
     /// Recompute in-app notices. `window_focused` suppresses when the window has focus.
