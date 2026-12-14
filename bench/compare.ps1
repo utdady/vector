@@ -5,7 +5,9 @@
   For each app: kill it, launch it, time until a window handle exists, settle, sample the window
   open, minimize it (SW_MINIMIZE, then FORCEMINIMIZE if needed), require IsIconic before the
   minimized sample (warns and tags the Note column if not), sample again, kill it. Repeat -Runs
-  times, then print a markdown table. CSV includes min_verified.
+  times, then print a markdown table. CSV includes min_verified. Writes timestamped
+  compare-runs-<stamp>.csv / compare-table-<stamp>.md and copies them to the unstamped
+  names so a later -Only run cannot erase the prior record.
   CPU is total CPU seconds consumed / wall time / cores, so it resolves far below the 1% tick of a
   single sample. Run 1 is labelled "first start" (the script cannot flush the OS file cache; reboot
   first if you need a true cold start). Window handle is not first paint.
@@ -254,11 +256,16 @@ foreach ($app in $Apps) {
     (($appRuns | ForEach-Object { $_.open.procs } | Measure-Object -Maximum).Maximum), $minNote
 }
 
-$flat | Export-Csv -NoTypeInformation -Path (Join-Path $OutDir "compare-runs.csv")
+# Timestamped files are the record; compare-runs.csv / compare-table.md are copies of the latest run.
+$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$flat | Export-Csv -NoTypeInformation -Path (Join-Path $OutDir "compare-runs-$stamp.csv")
+Copy-Item (Join-Path $OutDir "compare-runs-$stamp.csv") (Join-Path $OutDir "compare-runs.csv") -Force
 $md = @(
   "| App | Runs | First start ms | Warm start median (min-max) ms | Idle CPU % open | Idle CPU % minimized | WS MiB open | Private MiB open | WS MiB minimized | Procs | Note |",
   "|---|---|---|---|---|---|---|---|---|---|---|"
 ) + $rows
-$md | Set-Content -Encoding utf8 (Join-Path $OutDir "compare-table.md")
+$md | Set-Content -Encoding utf8 (Join-Path $OutDir "compare-table-$stamp.md")
+Copy-Item (Join-Path $OutDir "compare-table-$stamp.md") (Join-Path $OutDir "compare-table.md") -Force
 $md | ForEach-Object { Write-Host $_ }
 Write-Host "`nMachine: $((Get-CimInstance Win32_Processor | Select-Object -First 1).Name), $([math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1)) GB, $((Get-CimInstance Win32_OperatingSystem).Caption)"
+Write-Host "Wrote compare-runs-$stamp.csv and compare-table-$stamp.md (also copied to unstamped names)."

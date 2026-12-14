@@ -71,19 +71,23 @@ cargo test --release perf_ -- --ignored --nocapture
 
 All tables below are **Windows 11 only** on the machine above. CI compiles on macOS/Linux; those platforms have no soak or compare numbers here yet.
 
-Competitor rows use `compare.ps1` (−Runs 3 −Minutes 5). **Vector** row re-measured on the 0.1.16 release build (2026-12-14) with plain `ShowWindowAsync` minimize (pre-`SC_MINIMIZE` / pre-`IsIconic`); that run’s **59.5 MiB** minimized WS matches the soak’s ~55–65 MiB band (the older 83.3 figure was likely not truly minimized). Obsidian / Microsoft To Do / Todoist / Notion minimized columns are from 2026-12-11 with the same pre-verify script — **not** re-measured with `SC_MINIMIZE`+`IsIconic`. Current `compare.ps1` minimizes via `WM_SYSCOMMAND`/`SC_MINIMIZE` (what a real title-bar click does; egui often ignores plain `ShowWindow`), checks `IsIconic` on the **captured HWND** (`.MainWindowHandle` clears after minimize), and writes `min_verified` to the CSV. A 1‑minute verified Vector smoke still sits near ~83 MiB WS until the working set trims; the published **59.5 MiB** is from the 5‑minute median.
+Full `compare.ps1` run, 3 runs × 5 min per app, 2026-12-14. Vector, Todoist, Obsidian and Microsoft To Do come from the full run (summary rows kept in `bench/results/_compare_full.log`; the per-run CSV from that run was overwritten by the Notion-only re-run). Notion comes from the clean Notion-only re-run, because its full-run row was interrupted. Minimized columns use `SC_MINIMIZE` + `IsIconic` and were verified in every run except Microsoft To Do (run 2), which suspends when minimized anyway.
 
-| App | First start ms | Warm start median (min–max) ms | Idle CPU % open | Idle CPU % min | Idle WS MiB | Idle private MiB | Minimized WS MiB | Procs |
-|---|---|---|---|---|---|---|---|---|
-| Vector | 993 | 102 (92–112) | below resolution | below resolution | 86.5 | 50.8 | 59.5 | 1 |
-| Microsoft To Do | 2018 | 2848 (2221–3474) | 0.056 | 0.084† | 208.9 | 109.7 | 193.2† | 1 |
-| Todoist (MSIX) | 6957 | 5006 (4897–5116) | 1.546 | 0.028 | 980.3 | 611.8 | 917.8 | 6 |
-| Notion | 1757 | 1467 (1298–1636) | 0.028 | 0.000 | 1121.1 | 923.4 | 1021.7 | 16 |
-| Obsidian | 613 | 511 (381–641) | 0.028 | 0.000 | 565.0 | 453.5 | 434.4 | 4 |
+| App | First start ms | Warm start median (min-max) ms | Idle CPU % open / min | Idle WS MiB | Idle private MiB | Minimized WS MiB |
+|---|---|---|---|---|---|---|
+| Vector | 153 | 118 (110-125) | below resolution / below resolution | 87.3 | 50.8 | 64.4 |
+| Microsoft To Do | 1702 | 1546 (1295-1797) | 0.028 / 0 | 203.9 | 108.4 | n/a (suspends) |
+| Obsidian | 1653 | 736 (663-808) | below resolution / 0.056 | 424.1 | 351.2 | 458.9 |
+| Todoist (MSIX) | 5592 | 4113 (3866-4360) | 1.77 / 1.77 | 962.1 | 598.0 | 917.6 |
+| Notion | 2447 | 1580 (1380-1780) | 0.14 / 0 | 1131.9 | 727.8 | 1123.1 |
 
-†Microsoft To Do is a Store app and is **suspended when minimized** — minimized CPU/WS are not comparable as a win. Do **not** claim a 20–40 MiB RAM target. Store/AppsFolder starts (To Do, Todoist) include activation overhead. Do **not** claim fastest first start (Obsidian’s first start was lower).
+Notes:
+- **Memory is stable enough to quote; Obsidian is the exception.** Its working set was 565.0 MiB in an earlier session (this table: 424.1), so quote it as a range, about 420-565 MiB. Its minimized figure is above its open figure here: minimizing does not trim every app.
+- **Start times vary a lot between sessions, so there is no first-start claim.** Earlier batch: Vector first 993 / warm 102 ms, Obsidian first 613 / warm 511 ms. This batch: Vector first 153 / warm 118 ms, Obsidian first 1653 / warm 736 ms. Vector's *warm* start was lower than every competitor's in both batches. Store/AppsFolder starts (To Do, Todoist) include activation overhead. "Start" here is window-handle time, not first paint.
+- Process counts this batch (from full-run log / Notion re-run): Vector 1, To Do 1, Obsidian 4, Todoist 6, Notion 13.
+- Do **not** claim a 20-40 MiB RAM target.
 
-On this machine, Vector’s idle working set and private bytes were lower than the Electron and Store apps tested above. That claim is single-machine and method-bound; competitor rows were not re-run for 0.1.16 — re-run full `compare.ps1` before repeating the comparison elsewhere.
+On this machine, in both batches, Vector's idle working set and private bytes were lower than every app tested: about 2× To Do, 5–7× Obsidian, 11× Todoist and 13–14× Notion (working set and private bytes). That claim is single-machine and method-bound: the competitors are cloud-synced apps with broader features, and datasets were not matched.
 
 ### Data scale (Vector)
 
