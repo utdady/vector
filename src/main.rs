@@ -141,9 +141,17 @@ fn main() -> eframe::Result {
         run_notify_once();
         return Ok(());
     }
-    if let Some(uri) = args.iter().find(|a| a.starts_with("vector://")) {
-        run_uri(uri);
+    if args.iter().any(|a| a == "--notify-test") {
+        let _ = toast::ensure_identity();
+        run_notify_test();
         return Ok(());
+    }
+    if let Some(uri) = args.iter().find(|a| a.starts_with("vector://")) {
+        // Body click is vector://open — fall through and start/focus the GUI.
+        if toast::parse_uri(uri) != Some(toast::UriAction::Open) {
+            run_uri(uri);
+            return Ok(());
+        }
     }
     let _ = toast::ensure_identity();
     if !single_instance::acquire() {
@@ -218,12 +226,57 @@ fn run_notify_once() {
     }
 }
 
+/// Dev helper: one throwaway due-task toast in the real DB, skipping planner/cap/quiet hours.
+/// Done / Snooze (or the next `--notify-test`) deletes the row. Use Desktop/release exe so
+/// `vector://` hits the same database.
+fn run_notify_test() {
+    let Ok(db) = Db::open_default() else {
+        eprintln!("--notify-test: could not open database");
+        return;
+    };
+    let _ = db.delete_tasks_with_title(toast::TOAST_TEST_TITLE);
+    let today = Local::now().naive_local().date().to_string();
+    let id = match db.add_task(&models::NewTask {
+        title: toast::TOAST_TEST_TITLE.into(),
+        due_date: Some(today),
+        priority: "medium".into(),
+        ..Default::default()
+    }) {
+        Ok(id) => id,
+        Err(e) => {
+            eprintln!("--notify-test: insert failed: {e}");
+            return;
+        }
+    };
+    let n = notify::Notification {
+        kind: notify::Kind::DueTask,
+        subject_id: Some(id),
+        title: "Due today".into(),
+        body: format!("Toast test (id {id}) — Done / Snooze, or dismiss and re-run --notify-test to clean up"),
+        score: 0,
+    };
+    match toast::show(&n) {
+        Ok(()) => {
+            println!("--notify-test: showed toast for task id={id} title={}", toast::TOAST_TEST_TITLE);
+            println!("Click Done or Snooze on the toast (cleans up). Body click opens Vector only.");
+        }
+        Err(e) => {
+            let _ = db.delete_task(id);
+            eprintln!("--notify-test: toast failed: {e}");
+        }
+    }
+}
+
 fn run_uri(uri: &str) {
     let Some(action) = toast::parse_uri(uri) else { return };
+    if matches!(action, toast::UriAction::Open) {
+        return;
+    }
     let Ok(db) = Db::open_default() else { return };
     let wall = Local::now().naive_local();
     let now = wall.format("%Y-%m-%dT%H:%M:%S").to_string();
     match action {
+        toast::UriAction::Open => return, // handled by falling through to the GUI in main
         toast::UriAction::Done(id) => {
             // Separate process: no dialog — stop and save the matching timer if any.
             if let Ok(Some(t)) = db.active_timer() {
@@ -232,13 +285,22 @@ fn run_uri(uri: &str) {
                     let _ = db.finish_timer(t.id, timer::default_minutes(secs) * 60);
                 }
             }
+            let test = db.task_title(id).ok().flatten().as_deref() == Some(toast::TOAST_TEST_TITLE);
             let _ = db.set_task_done(id, Some(&now));
             let _ = db.log_notification(notify::Kind::DueTask, Some(id), &now, "done");
+            if test {
+                let _ = db.delete_task(id);
+            }
         }
         toast::UriAction::Snooze(id) => {
+            let test = db.task_title(id).ok().flatten().as_deref() == Some(toast::TOAST_TEST_TITLE);
             let until = (wall + chrono::Duration::hours(1)).format("%Y-%m-%dT%H:%M:%S").to_string();
             let _ = db.set_task_snooze_until(id, &until);
             let _ = db.log_notification(notify::Kind::DueTask, Some(id), &now, "snooze");
+            if test {
+                // Snooze verified; remove the throwaway so it cannot collide with a reused id.
+                let _ = db.delete_task(id);
+            }
         }
     }
 }

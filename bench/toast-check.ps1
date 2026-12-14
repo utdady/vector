@@ -1,15 +1,16 @@
 ﻿<#
 .SYNOPSIS
-  Checklist helper for closed-app toast delivery (Done / Snooze / latency).
+  Checklist for closed-app toast delivery (identity, Done / Snooze, scheduler).
 .EXAMPLE
   .\toast-check.ps1
-  .\toast-check.ps1 -DueInMin 3
+  ..\target\release\vector.exe --notify-test
+  schtasks /Run /TN VectorNotifyWake
 .NOTES
-  You still create the task and click the toast; this prints the protocol and
-  can show the VectorNotifyWake task's next run time.
+  Due dates are calendar days only — there is no "due in 3 minutes." Toasts appear when
+  VectorNotifyWake runs `vector --notify` (one-shot after launch / daily ~08:00, plus planner
+  windows such as evening review), subject to quiet hours and the daily cap (default 3).
 #>
 param(
-  [double]$DueInMin = 3,
   [string]$Exe = (Join-Path $env:USERPROFILE "Desktop\vector.exe")
 )
 $ErrorActionPreference = "Continue"
@@ -17,24 +18,32 @@ if (-not (Test-Path -LiteralPath $Exe)) {
   $Exe = (Resolve-Path (Join-Path $PSScriptRoot "..\target\release\vector.exe")).Path
 }
 
-$due = (Get-Date).AddMinutes($DueInMin)
 Write-Host @"
 
-=== Vector closed-app toast checklist ===
-Exe (expected handler): $Exe
-Suggested due time: $($due.ToString('yyyy-MM-dd HH:mm'))  (+$DueInMin min)
+=== Vector toast checklist ===
+Exe (expected handler / wake target): $Exe
 
-1. Open Vector from that exe (so AUMID + vector:// + wake retarget it).
-2. Create a one-off task due at the time above (title e.g. ToastProbe-Done).
-3. Quit Vector completely (no tray / no process). Confirm: Get-Process vector
-4. Wait for the toast.
-   - Header must say **Vector** (not PowerShell).
-   - Note wall-clock when it appears vs due time (latency).
-5. Click **Done**. Re-open Vector; task should be completed.
-6. Repeat with a new task; click **Snooze 1h**. Confirm snooze in DB / no immediate re-toast;
-   or advance by editing snooze_until if you need a faster re-fire check.
-7. Optional lid: schedule due while lid closed ~10 min; open lid; toast should appear on wake
-   (Task Scheduler usually does not fire during Modern Standby — document, don't "fix").
+A) Identity + button path (preferred)
+  1. Build/copy release to that path; launch once so AUMID + vector:// + wake retarget.
+  2. Quit Vector completely:  Get-Process vector
+  3. Run:  & '$Exe' --notify-test
+     - Header must say **Vector** (AUMID com.utdady.vector).
+     - Body click opens Vector only (does NOT complete the task).
+     - **Done** / **Snooze 1h** go through vector:// → this exe → real DB.
+     - Test task title is __vector_toast_test__; Done/Snooze deletes it.
+  4. Clear any leftover test toasts from Action Center after the check
+     (tasks table reuses ids; a stale toast can hit the wrong row later).
+
+B) Real scheduler path (separate)
+  schtasks /Run /TN VectorNotifyWake
+  Fires the registered wake immediately (may show real due/evening toasts within cap).
+  Check Task Scheduler Operational log for VectorNotifyWake start time vs toast time.
+
+C) Lid / Modern Standby (optional)
+  Due dates that pass while the lid is closed typically toast on wake — document, don't "fix".
+
+Do NOT click Done/Snooze on toasts generated under VECTOR_DATA_DIR (sandbox): the handler
+launches without that env var and mutates the real database.
 
 "@
 
@@ -43,18 +52,15 @@ $aumid = Get-ItemProperty "HKCU:\SOFTWARE\Classes\AppUserModelId\com.utdady.vect
 $proto = (Get-ItemProperty "HKCU:\SOFTWARE\Classes\vector\shell\open\command" -EA SilentlyContinue).'(default)'
 Write-Host ("DisplayName={0}" -f $aumid.DisplayName)
 Write-Host ("Protocol={0}" -f $proto)
-if ($proto -and ($proto -notlike "*$([IO.Path]::GetFileName($Exe))*") -and ($proto -notlike "*vector.exe*")) {
-  Write-Warning "Protocol handler does not look like vector.exe — launch the intended build once."
-}
-
-Write-Host "`n--- VectorNotifyWake (schtasks) ---"
-schtasks /Query /TN "VectorNotifyWake" /V /FO LIST 2>$null | Select-String -Pattern "Task Name|Status|Next Run|Task To Run|Start Time|Start Date"
+$wake = schtasks /Query /TN "VectorNotifyWake" /V /FO LIST 2>$null |
+  Select-String -Pattern "Task To Run|Next Run Time|Status"
+Write-Host "`n--- VectorNotifyWake ---"
+$wake
 
 Write-Host @"
 
---- after the run, useful checks ---
-Get-WinEvent -LogName 'Microsoft-Windows-TaskScheduler/Operational' -MaxEvents 30 |
+--- after ---
+Get-WinEvent -LogName 'Microsoft-Windows-TaskScheduler/Operational' -MaxEvents 40 |
   Where-Object { `$_.Message -match 'VectorNotifyWake' }
-# sessions.log / notification log in %APPDATA%\Vector if present
 
 "@

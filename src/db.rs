@@ -639,6 +639,15 @@ impl Db {
         Ok(())
     }
 
+    pub fn task_title(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        self.conn.query_row("SELECT title FROM tasks WHERE id=?1", [id], |r| r.get(0)).optional()
+    }
+
+    /// Delete every row with this exact title (used to clean `--notify-test` leftovers).
+    pub fn delete_tasks_with_title(&self, title: &str) -> rusqlite::Result<usize> {
+        self.conn.execute("DELETE FROM tasks WHERE title=?1", [title])
+    }
+
     pub fn delete_task(&self, id: i64) -> rusqlite::Result<()> {
         // Skip even when detached — otherwise regenerate recreates the freed unique slot.
         let link: Option<(i64, String)> = self

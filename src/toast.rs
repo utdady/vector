@@ -13,7 +13,11 @@ pub const AUMID: &str = "com.utdady.vector";
 /// Show a desktop toast. No-op on non-Windows builds.
 ///
 /// Due/overdue toasts use protocol action buttons (`vector://done|snooze/<id>`) so they work
-/// after `--notify` exits. Other kinds are plain banners.
+/// after `--notify` exits. The toast body launches `vector://open` (opens the app; does not
+/// complete the task). Other kinds are plain banners.
+
+/// Title used by `vector --notify-test` so Done/Snooze can delete the throwaway row.
+pub const TOAST_TEST_TITLE: &str = "__vector_toast_test__";
 pub fn show(n: &Notification) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -166,14 +170,19 @@ pub fn schedule_wake(when: NaiveDateTime) -> Result<(), String> {
     }
 }
 
-/// Handle `vector://done/<task_id>` style actions from toast buttons (best-effort).
+/// Handle `vector://done|snooze/<task_id>` and `vector://open` (best-effort).
 pub fn parse_uri(uri: &str) -> Option<UriAction> {
     let rest = uri.strip_prefix("vector://")?;
+    let rest = rest.trim_end_matches('/');
+    if rest.is_empty() || rest == "open" {
+        return Some(UriAction::Open);
+    }
     let (kind, id) = rest.split_once('/')?;
     let id: i64 = id.parse().ok()?;
     match kind {
         "done" => Some(UriAction::Done(id)),
         "snooze" => Some(UriAction::Snooze(id)),
+        "open" => Some(UriAction::Open),
         _ => None,
     }
 }
@@ -182,6 +191,8 @@ pub fn parse_uri(uri: &str) -> Option<UriAction> {
 pub enum UriAction {
     Done(i64),
     Snooze(i64),
+    /// Open / focus the GUI (toast body click).
+    Open,
 }
 
 #[cfg(windows)]
@@ -246,7 +257,8 @@ fn show_winrt_toast(title: &str, body: &str, task_id: Option<i64>) -> Result<(),
     } else {
         String::new()
     };
-    let launch = task_id.map(|id| format!("vector://done/{id}")).unwrap_or_else(|| "vector://open".into());
+    // Body click opens the app; only the Done / Snooze buttons mutate the task.
+    let launch = "vector://open";
     let xml = format!(
         r#"<toast activationType="protocol" launch="{launch}" duration="long">
   <visual>
@@ -295,9 +307,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_uri_done_and_snooze() {
+    fn parse_uri_done_snooze_and_open() {
         assert_eq!(parse_uri("vector://done/42"), Some(UriAction::Done(42)));
         assert_eq!(parse_uri("vector://snooze/7"), Some(UriAction::Snooze(7)));
+        assert_eq!(parse_uri("vector://open"), Some(UriAction::Open));
+        assert_eq!(parse_uri("vector://open/"), Some(UriAction::Open));
+        assert_eq!(parse_uri("vector://"), Some(UriAction::Open));
         assert_eq!(parse_uri("vector://nope/1"), None);
         assert_eq!(parse_uri("https://done/1"), None);
     }

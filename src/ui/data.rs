@@ -236,7 +236,8 @@ fn show_settings_tab(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
             RichText::new(
                 "In-app banners on open and after changes. On Windows, Task Scheduler wakes \
                  `vector --notify` while the app is closed; toasts use Vector’s AUMID with \
-                 Done / Snooze via `vector://`. Quiet hours and a daily cap keep noise down.",
+                 Done / Snooze via `vector://` (body click opens the app). Quiet hours and a \
+                 daily cap keep noise down. Dev: `vector --notify-test` shows one throwaway toast.",
             )
             .size(12.0)
             .color(theme::MUTED),
