@@ -184,16 +184,7 @@ fn insert_template_task(tx: &Connection, gid: i64, task: &TemplateTask) -> Resul
     tx.execute(
         "INSERT INTO tasks (goal_id,title,due_date,priority,tags,notes,due_time,remind_at)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-        rusqlite::params![
-            gid,
-            task.title,
-            task.due_date,
-            task.priority,
-            tags,
-            notes,
-            task.due_time,
-            task.remind_at
-        ],
+        rusqlite::params![gid, task.title, task.due_date, task.priority, tags, notes, task.due_time, task.remind_at],
     )
     .map_err(db_err)?;
     let task_id = tx.last_insert_rowid();
@@ -221,8 +212,7 @@ fn apply_optional_task_fields(tx: &Connection, id: i64, task: &TemplateTask) -> 
             .map_err(db_err)?;
     }
     if task.due_time.is_some() {
-        tx.execute("UPDATE tasks SET due_time=?1 WHERE id=?2", rusqlite::params![task.due_time, id])
-            .map_err(db_err)?;
+        tx.execute("UPDATE tasks SET due_time=?1 WHERE id=?2", rusqlite::params![task.due_time, id]).map_err(db_err)?;
     }
     if task.remind_at.is_some() {
         tx.execute("UPDATE tasks SET remind_at=?1 WHERE id=?2", rusqlite::params![task.remind_at, id])

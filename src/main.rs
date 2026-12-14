@@ -146,12 +146,7 @@ fn main() -> eframe::Result {
         match (std::fs::read_to_string(path), Db::open_default()) {
             (Ok(json), Ok(db)) => match mstodo::import_list_json(&db, &json) {
                 Ok(r) => {
-                    println!(
-                        "--import-todo: created={} updated={} skipped={}",
-                        r.created,
-                        r.updated,
-                        r.skipped.len()
-                    )
+                    println!("--import-todo: created={} updated={} skipped={}", r.created, r.updated, r.skipped.len())
                 }
                 Err(e) => eprintln!("--import-todo: {e}"),
             },
@@ -320,13 +315,7 @@ fn run_notify_test(mode: &str) {
                 1,
             )
         }
-        "summary" => (
-            notify::Kind::Reminder,
-            "Reminders".into(),
-            "5 reminders while you were away".into(),
-            None,
-            5,
-        ),
+        "summary" => (notify::Kind::Reminder, "Reminders".into(), "5 reminders while you were away".into(), None, 5),
         "quiet" => {
             eprintln!("--notify-test quiet: create a reminder inside quiet hours, then schtasks /Run after quiet end");
             let id = db
@@ -338,7 +327,9 @@ fn run_notify_test(mode: &str) {
                     ..Default::default()
                 })
                 .unwrap_or(0);
-            println!("--notify-test quiet: inserted task id={id} with remind_at=now; planner stays quiet until quiet end");
+            println!(
+                "--notify-test quiet: inserted task id={id} with remind_at=now; planner stays quiet until quiet end"
+            );
             return;
         }
         other => {
@@ -438,8 +429,7 @@ fn run_uri(uri: &str) {
         toast::UriAction::Snooze { id, minutes } => {
             let Ok(Some(title)) = db.task_title(id) else { return };
             let test = title.as_str() == toast::TOAST_TEST_TITLE;
-            let until =
-                (wall + chrono::Duration::minutes(minutes)).format("%Y-%m-%dT%H:%M:%S").to_string();
+            let until = (wall + chrono::Duration::minutes(minutes)).format("%Y-%m-%dT%H:%M:%S").to_string();
             let _ = db.set_task_snooze_until(id, &until);
             // Reminder snooze moves remind_at forward (absolute) and clears offset.
             let _ = db.set_task_remind_at(id, Some(&until));

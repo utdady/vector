@@ -44,24 +44,30 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: DetailsState) -> Overlay
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             ui.label(RichText::new(&st.title).size(16.0).color(theme::TEXT));
-            ui.label(RichText::new("Press Enter on the row to edit the title in Quick Add.").size(11.0).color(theme::TEXT_2));
+            ui.label(
+                RichText::new("Press Enter on the row to edit the title in Quick Add.").size(11.0).color(theme::TEXT_2),
+            );
             ui.add_space(8.0);
 
             ui.label(RichText::new("Tags").size(12.0).color(theme::TEXT_2));
             if ui.text_edit_singleline(&mut st.tags).lost_focus() {
                 let normalized = crate::quickadd::normalize_tags(&st.tags);
                 st.tags = normalized.clone();
-                let _ = app.db.conn.execute(
-                    "UPDATE tasks SET tags=?1 WHERE id=?2",
-                    rusqlite::params![normalized, st.task_id],
-                );
+                let _ = app
+                    .db
+                    .conn
+                    .execute("UPDATE tasks SET tags=?1 WHERE id=?2", rusqlite::params![normalized, st.task_id]);
                 app.reload();
             }
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Notes").size(12.0).color(theme::TEXT_2));
-                ui.label(RichText::new(format!("{}/20000", st.notes.chars().count().min(20_000))).size(11.0).color(theme::TEXT_2));
+                ui.label(
+                    RichText::new(format!("{}/20000", st.notes.chars().count().min(20_000)))
+                        .size(11.0)
+                        .color(theme::TEXT_2),
+                );
             });
             let notes = egui::TextEdit::multiline(&mut st.notes).desired_rows(6).desired_width(f32::INFINITY);
             if ui.add(notes).lost_focus() {

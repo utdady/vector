@@ -125,7 +125,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             app.run(|db| db.save_notification_settings(&s));
             #[cfg(not(test))]
             {
-                let wake = crate::notify::next_wake(chrono::Local::now().naive_local(), &app.notify_settings);
+                let now = chrono::Local::now().naive_local();
+                let fire = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+                let pending: Vec<chrono::NaiveDateTime> = app
+                    .db
+                    .next_pending_remind_at(&fire)
+                    .ok()
+                    .flatten()
+                    .and_then(|s| chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M:%S").ok())
+                    .into_iter()
+                    .collect();
+                let wake = crate::notify::next_wake_with(now, &app.notify_settings, &pending);
                 let _ = crate::toast::schedule_wake(wake);
             }
         }

@@ -650,10 +650,10 @@ mod tests {
             done: false,
             priority: "high".into(),
             snooze_until: None,
-                due_time: None,
-                remind_at: None,
-                step_done: 0,
-                step_total: 0,
+            due_time: None,
+            remind_at: None,
+            step_done: 0,
+            step_total: 0,
         }];
         let settings = Settings::default(); // 22:00–07:00
         assert!(plan(&input, dt("2026-03-05 23:00"), &settings).is_empty());
@@ -669,10 +669,10 @@ mod tests {
             done: false,
             priority: "high".into(),
             due_time: None,
-                remind_at: None,
-                step_done: 0,
-                step_total: 0,
-                snooze_until: Some(dt("2026-03-05 12:00")),
+            remind_at: None,
+            step_done: 0,
+            step_total: 0,
+            snooze_until: Some(dt("2026-03-05 12:00")),
         }];
         let mut settings = Settings::default();
         settings.enabled.morning_briefing = false;
@@ -693,10 +693,10 @@ mod tests {
             done: false,
             priority: "high".into(),
             due_time: None,
-                remind_at: None,
-                step_done: 0,
-                step_total: 0,
-                snooze_until: Some(dt("2026-03-05 11:00")),
+            remind_at: None,
+            step_done: 0,
+            step_total: 0,
+            snooze_until: Some(dt("2026-03-05 11:00")),
         }];
         let mut settings = Settings::default();
         settings.enabled.morning_briefing = false;
@@ -760,10 +760,10 @@ mod tests {
             done: false,
             priority: "high".into(),
             snooze_until: None,
-                due_time: None,
-                remind_at: None,
-                step_done: 0,
-                step_total: 0,
+            due_time: None,
+            remind_at: None,
+            step_done: 0,
+            step_total: 0,
         }];
         assert!(plan(&input, dt("2026-03-05 10:00"), &Settings::default()).is_empty());
     }
@@ -775,5 +775,39 @@ mod tests {
         assert!(in_quiet_hours(NaiveTime::from_hms_opt(23, 0, 0).unwrap(), Some(s), Some(e)));
         assert!(in_quiet_hours(NaiveTime::from_hms_opt(6, 0, 0).unwrap(), Some(s), Some(e)));
         assert!(!in_quiet_hours(NaiveTime::from_hms_opt(8, 0, 0).unwrap(), Some(s), Some(e)));
+    }
+
+    #[test]
+    fn reminder_summary_skips_already_claimed() {
+        let due: Vec<DueReminder> = (1..=4)
+            .map(|i| DueReminder {
+                id: i,
+                remind_at: format!("2026-03-05T08:0{i}:00"),
+                title: format!("T{i}"),
+                due_time: None,
+                step_done: 0,
+                step_total: 0,
+            })
+            .collect();
+        let now = dt("2026-03-05 10:00");
+        let settings = Settings::default();
+        let first = plan_reminders(&due, now, &settings, &[]);
+        assert_eq!(first.len(), 1);
+        assert!(first[0].body.contains("4 reminders while you were away"));
+
+        let claimed: Vec<(i64, String)> = due.iter().map(|r| (r.id, r.remind_at.clone())).collect();
+        let again = plan_reminders(&due, now, &settings, &claimed);
+        assert!(again.is_empty(), "claimed backlog must not re-summary: {again:?}");
+    }
+
+    #[test]
+    fn next_wake_with_fires_before_hourly_fallback() {
+        let now = dt("2026-03-05 10:00");
+        let settings = Settings::default();
+        let hourly = next_wake(now, &settings);
+        let soon = dt("2026-03-05 10:15");
+        let wake = next_wake_with(now, &settings, &[soon]);
+        assert_eq!(wake, soon);
+        assert!(wake < hourly);
     }
 }

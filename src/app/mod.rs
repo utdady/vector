@@ -419,8 +419,18 @@ impl App {
         #[cfg(not(test))]
         {
             let settings = app.notify_settings.clone();
+            let now = Local::now().naive_local();
+            let fire = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+            let pending: Vec<chrono::NaiveDateTime> = app
+                .db
+                .next_pending_remind_at(&fire)
+                .ok()
+                .flatten()
+                .and_then(|s| chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M:%S").ok())
+                .into_iter()
+                .collect();
             std::thread::spawn(move || {
-                let wake = notify::next_wake(Local::now().naive_local(), &settings);
+                let wake = notify::next_wake_with(now, &settings, &pending);
                 let _ = toast::schedule_wake(wake);
             });
         }

@@ -76,6 +76,11 @@ pub struct QuickAddState {
     edit_scope: EditScope,
     /// Series start date (YYYY-MM-DD), loaded for series edits so instance due cannot hijack it.
     series_start: Option<String>,
+    /// Notes / time / remind are edited in Details, not Quick Add — keep them across Save.
+    kept_notes: String,
+    kept_due_time: Option<String>,
+    kept_remind_at: Option<String>,
+    kept_remind_offset_min: Option<i64>,
 }
 
 impl QuickAddState {
@@ -100,6 +105,10 @@ impl QuickAddState {
             repeat_seeded: true,
             edit_scope: EditScope::Instance,
             series_start: None,
+            kept_notes: String::new(),
+            kept_due_time: None,
+            kept_remind_at: None,
+            kept_remind_offset_min: None,
         }
     }
 
@@ -135,6 +144,10 @@ impl QuickAddState {
             repeat_seeded: t.recurrence_id.is_none(),
             edit_scope: EditScope::Instance,
             series_start: None,
+            kept_notes: t.notes.clone(),
+            kept_due_time: t.due_time.clone(),
+            kept_remind_at: t.remind_at.clone(),
+            kept_remind_offset_min: t.remind_offset_min,
         }
     }
 
@@ -167,6 +180,10 @@ impl QuickAddState {
             repeat_seeded: false,
             edit_scope: EditScope::Series,
             series_start: Some(r.start_date.clone()),
+            kept_notes: r.notes.clone(),
+            kept_due_time: r.due_time.clone(),
+            kept_remind_at: None,
+            kept_remind_offset_min: r.remind_offset_min,
         }
     }
 
@@ -778,35 +795,7 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                 input.request_focus();
             }
             Some(0) => {
-                let due_time = parsed.time.map(|t| t.format("%H:%M").to_string());
-                let (remind_at, remind_offset_min) = match (&parsed.remind, parsed.due, parsed.time) {
-                    (Some(crate::quickadd::RemindSpec::Off), _, _) => (None, None),
-                    (Some(crate::quickadd::RemindSpec::BeforeDue { minutes }), Some(due), time) => {
-                        let t = time.unwrap_or_else(|| chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap());
-                        let at = (due.and_time(t) - chrono::Duration::minutes(*minutes))
-                            .format("%Y-%m-%dT%H:%M:%S")
-                            .to_string();
-                        (Some(at), Some(*minutes))
-                    }
-                    (None, Some(due), Some(time)) => {
-                        // Default: remind at due time when a time token is present.
-                        let at = due.and_time(time).format("%Y-%m-%dT%H:%M:%S").to_string();
-                        (Some(at), Some(0))
-                    }
-                    _ => (None, None),
-                };
-                let task = NewTask {
-                    goal_id: goal,
-                    milestone_id: None,
-                    title: parsed.title.clone(),
-                    due_date: parsed.due.map(|d| d.to_string()),
-                    priority: parsed.priority.unwrap_or("medium").to_string(),
-                    tags: parsed.tags.join(" "),
-                    due_time,
-                    remind_at,
-                    remind_offset_min,
-                    ..Default::default()
-                };
+                let task = new_task_from_quickadd(&parsed, goal, &st);
                 let instance_only = st.recurrence_id.is_some() && st.edit_scope == EditScope::Instance;
                 let following = st.recurrence_id.is_some() && st.edit_scope == EditScope::Following;
                 let series_start =
@@ -1149,6 +1138,44 @@ fn log_metric(app: &mut App, ctx: &egui::Context, mut st: LogMetricState) -> Opt
     Some(st)
 }
 
+/// Build a `NewTask` from Quick Add parse output, preserving Details-only fields on edit.
+fn new_task_from_quickadd(parsed: &quickadd::Parsed, goal: Option<i64>, st: &QuickAddState) -> NewTask {
+    let editing = st.edit.is_some();
+    let due_date = parsed.due.map(|d| d.to_string());
+    let due_time = match (parsed.time, editing, due_date.is_some()) {
+        (Some(t), _, _) => Some(t.format("%H:%M").to_string()),
+        (None, true, true) => st.kept_due_time.clone(),
+        _ => None,
+    };
+    let (remind_at, remind_offset_min) = match (&parsed.remind, parsed.due, parsed.time) {
+        (Some(crate::quickadd::RemindSpec::Off), _, _) => (None, None),
+        (Some(crate::quickadd::RemindSpec::BeforeDue { minutes }), Some(due), time) => {
+            let t = time.unwrap_or_else(|| chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap());
+            let at = (due.and_time(t) - chrono::Duration::minutes(*minutes)).format("%Y-%m-%dT%H:%M:%S").to_string();
+            (Some(at), Some(*minutes))
+        }
+        (None, Some(due), Some(time)) => {
+            // Default: remind at due time when a time token is present.
+            let at = due.and_time(time).format("%Y-%m-%dT%H:%M:%S").to_string();
+            (Some(at), Some(0))
+        }
+        _ if editing => (st.kept_remind_at.clone(), st.kept_remind_offset_min),
+        _ => (None, None),
+    };
+    NewTask {
+        goal_id: goal,
+        milestone_id: None,
+        title: parsed.title.clone(),
+        due_date,
+        priority: parsed.priority.unwrap_or("medium").to_string(),
+        tags: parsed.tags.join(" "),
+        notes: if editing { st.kept_notes.clone() } else { String::new() },
+        due_time,
+        remind_at,
+        remind_offset_min,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1196,5 +1223,40 @@ mod tests {
         assert!(!metric.has_unsaved_input());
 
         assert!(!Overlay::Search(SearchState::new()).has_unsaved_input());
+    }
+
+    #[test]
+    fn quickadd_edit_preserves_notes_due_time_and_remind() {
+        let task = Task {
+            id: 7,
+            goal_id: None,
+            milestone_id: None,
+            title: "Call dentist".into(),
+            due_date: Some("2026-12-20".into()),
+            priority: "medium".into(),
+            tags: String::new(),
+            done_at: None,
+            recurrence_id: None,
+            occurrence_date: None,
+            detached: false,
+            snooze_until: None,
+            notes: "Bring insurance card".into(),
+            due_time: Some("15:30".into()),
+            remind_at: Some("2026-12-20T15:00:00".into()),
+            remind_offset_min: Some(30),
+            step_total: 0,
+            step_done: 0,
+            ext_source: None,
+            ext_id: None,
+        };
+        let st = QuickAddState::editing(&task);
+        // Title-only re-save (no @time / ~remind tokens) must not blank Details fields.
+        let parsed =
+            quickadd::parse("Call dentist @2026-12-20", chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+        let out = new_task_from_quickadd(&parsed, None, &st);
+        assert_eq!(out.notes, "Bring insurance card");
+        assert_eq!(out.due_time.as_deref(), Some("15:30"));
+        assert_eq!(out.remind_at.as_deref(), Some("2026-12-20T15:00:00"));
+        assert_eq!(out.remind_offset_min, Some(30));
     }
 }

@@ -286,6 +286,18 @@ fn backup_pre_v8(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("VACUUM INTO ?1", [backup]).map(|_| ())
 }
 
+/// Cap `s` at `max_bytes` without splitting a UTF-8 codepoint (byte slicing would panic).
+fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// Copies an on-disk database to `<file>.bak-import-<timestamp>` before an import.
 /// In-memory databases are skipped. Fails if the backup cannot be written.
 pub fn backup_before_import(conn: &Connection) -> Result<(), String> {
@@ -418,16 +430,32 @@ impl Db {
         }
         if version < 8 {
             // Rebuild needs foreign_keys OFF before BEGIN (no-op inside a transaction).
+            // BEGIN IMMEDIATE so two Vector processes cannot both rebuild on first launch.
             backup_pre_v8(&conn)?;
             conn.execute_batch("PRAGMA foreign_keys=OFF;")?;
-            conn.execute_batch(&format!("BEGIN; {SCHEMA_V8} PRAGMA user_version=8; COMMIT;"))?;
-            let bad: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+            conn.execute_batch("BEGIN IMMEDIATE;")?;
+            if let Err(e) = conn.execute_batch(&format!("{SCHEMA_V8} PRAGMA user_version=8;")) {
+                let _ = conn.execute_batch("ROLLBACK;");
+                let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
+                return Err(e);
+            }
+            let bad: i64 = match conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)) {
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK;");
+                    let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
+                    return Err(e);
+                }
+            };
             if bad > 0 {
+                let _ = conn.execute_batch("ROLLBACK;");
+                let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
                 return Err(rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
                     Some(format!("v8 migration left {bad} foreign key violation(s)")),
                 ));
             }
+            conn.execute_batch("COMMIT;")?;
             conn.execute_batch("PRAGMA foreign_keys=ON;")?;
         }
         if version < 9 {
@@ -792,10 +820,8 @@ impl Db {
             })
             .optional()?
             .and_then(|(rid, occ): (Option<i64>, Option<String>)| rid.map(|id| (id, occ)));
-        self.conn.execute(
-            "UPDATE tasks SET done_at=?1, snooze_until=NULL, remind_at=NULL WHERE id=?2",
-            params![now, id],
-        )?;
+        self.conn
+            .execute("UPDATE tasks SET done_at=?1, snooze_until=NULL, remind_at=NULL WHERE id=?2", params![now, id])?;
         if let (Some(now), Some((rid, _))) = (now, link) {
             if let Some(series) = self.get_recurrence(rid)? {
                 if let Ok(rule) = serde_json::from_str::<crate::recur::Rule>(&series.rule_json) {
@@ -830,7 +856,7 @@ impl Db {
     }
 
     pub fn set_task_notes(&self, id: i64, notes: &str) -> rusqlite::Result<()> {
-        let notes = if notes.len() > 20_000 { &notes[..20_000] } else { notes };
+        let notes = truncate_utf8(notes, 20_000);
         self.conn.execute("UPDATE tasks SET notes=?1 WHERE id=?2", params![notes, id])?;
         Ok(())
     }
@@ -940,11 +966,9 @@ impl Db {
     pub fn recompute_reminder(&self, id: i64) -> rusqlite::Result<()> {
         let row: Option<(Option<String>, Option<String>, Option<i64>)> = self
             .conn
-            .query_row(
-                "SELECT due_date, due_time, remind_offset_min FROM tasks WHERE id=?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
+            .query_row("SELECT due_date, due_time, remind_offset_min FROM tasks WHERE id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .optional()?;
         let Some((due_date, due_time, offset)) = row else { return Ok(()) };
         let remind = due_date.as_deref().and_then(|d| Self::compute_remind_at(d, due_time.as_deref(), offset));
@@ -988,6 +1012,11 @@ impl Db {
                     (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id)
              FROM tasks
              WHERE remind_at IS NOT NULL AND done_at IS NULL AND remind_at <= ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM notification_log
+                    WHERE kind = 'reminder' AND action = 'shown'
+                      AND subject_id = tasks.id AND ref = tasks.remind_at
+               )
              ORDER BY remind_at",
         )?;
         let rows = st.query_map([now], |r| {
@@ -1004,10 +1033,8 @@ impl Db {
     }
 
     pub fn set_task_remind_at(&self, id: i64, remind_at: Option<&str>) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE tasks SET remind_at=?1, remind_offset_min=NULL WHERE id=?2",
-            params![remind_at, id],
-        )?;
+        self.conn
+            .execute("UPDATE tasks SET remind_at=?1, remind_offset_min=NULL WHERE id=?2", params![remind_at, id])?;
         Ok(())
     }
 
@@ -1046,13 +1073,11 @@ impl Db {
                 Some("At most 100 steps".into()),
             ));
         }
-        let pos: i64 = self
-            .conn
-            .query_row(
-                "SELECT COALESCE(MAX(position), -1) + 1 FROM task_steps WHERE task_id=?1",
-                [task_id],
-                |r| r.get(0),
-            )?;
+        let pos: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM task_steps WHERE task_id=?1",
+            [task_id],
+            |r| r.get(0),
+        )?;
         self.conn.execute(
             "INSERT INTO task_steps (task_id, title, position) VALUES (?1, ?2, ?3)",
             params![task_id, title, pos],
@@ -1074,10 +1099,7 @@ impl Db {
     pub fn reorder_task_steps(&self, task_id: i64, ordered_ids: &[i64]) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for (i, id) in ordered_ids.iter().enumerate() {
-            tx.execute(
-                "UPDATE task_steps SET position=?1 WHERE id=?2 AND task_id=?3",
-                params![i as i64, id, task_id],
-            )?;
+            tx.execute("UPDATE task_steps SET position=?1 WHERE id=?2 AND task_id=?3", params![i as i64, id, task_id])?;
         }
         tx.commit()
     }
@@ -1141,9 +1163,7 @@ impl Db {
     }
 
     pub fn get_recurrence(&self, id: i64) -> rusqlite::Result<Option<Recurrence>> {
-        self.conn
-            .query_row(&format!("{RECURRENCE_SELECT} WHERE id=?1"), [id], Self::map_recurrence)
-            .optional()
+        self.conn.query_row(&format!("{RECURRENCE_SELECT} WHERE id=?1"), [id], Self::map_recurrence).optional()
     }
 
     /// Updates series metadata without moving `start_date` (instance due must not hijack the anchor).
@@ -1490,11 +1510,7 @@ impl Db {
     }
 
     /// Drop today's `shown` rows for a task so a snooze can re-fire after `snooze_until`.
-    pub fn clear_shown_notifications_for_subject(
-        &self,
-        subject_id: i64,
-        today: NaiveDate,
-    ) -> rusqlite::Result<usize> {
+    pub fn clear_shown_notifications_for_subject(&self, subject_id: i64, today: NaiveDate) -> rusqlite::Result<usize> {
         let prefix = format!("{}%", today);
         self.conn.execute(
             "DELETE FROM notification_log
@@ -1776,11 +1792,9 @@ mod tests {
         db.delete_task(id).unwrap();
         let due: i64 = db
             .conn
-            .query_row(
-                "SELECT COUNT(*) FROM notification_log WHERE kind='due_task' AND subject_id=?1",
-                [id],
-                |r| r.get(0),
-            )
+            .query_row("SELECT COUNT(*) FROM notification_log WHERE kind='due_task' AND subject_id=?1", [id], |r| {
+                r.get(0)
+            })
             .unwrap();
         let habit: i64 = db
             .conn
@@ -2389,5 +2403,48 @@ mod tests {
             .unwrap();
         db.conn.execute_batch(SCHEMA_V2).unwrap();
         assert_eq!(db.list_areas().unwrap(), ["Career", "Education"]);
+    }
+
+    #[test]
+    fn set_task_notes_truncates_on_utf8_boundary() {
+        let db = Db::open_in_memory().unwrap();
+        let id =
+            db.add_task(&NewTask { title: "Note".into(), priority: "medium".into(), ..Default::default() }).unwrap();
+        // 3-byte Devanagari chars; a raw byte cut at 20_000 would panic.
+        let unit = "हि"; // 6 bytes
+        let notes = unit.repeat(20_000 / 6 + 2);
+        assert!(notes.len() > 20_000);
+        db.set_task_notes(id, &notes).unwrap();
+        let stored = db.get_task_notes(id).unwrap().unwrap();
+        assert!(stored.len() <= 20_000);
+        assert!(stored.is_char_boundary(stored.len()));
+        assert!(stored.ends_with('ि') || stored.ends_with('ह'));
+    }
+
+    #[test]
+    fn claimed_reminders_drop_out_of_list_due() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db
+            .add_task(&NewTask {
+                title: "Remind me".into(),
+                priority: "medium".into(),
+                remind_at: Some("2026-03-05T09:00:00".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let due = db.list_due_reminders("2026-03-05T10:00:00").unwrap();
+        assert_eq!(due.len(), 1);
+        assert!(db.claim_reminder(id, "2026-03-05T09:00:00", "2026-03-05T10:00:00").unwrap());
+        let due_again = db.list_due_reminders("2026-03-05T11:00:00").unwrap();
+        assert!(due_again.is_empty(), "claimed reminders must not reappear: {due_again:?}");
+    }
+
+    #[test]
+    fn truncate_utf8_never_splits_a_char() {
+        let s = "aहिb"; // 'ह' and 'ि' are multi-byte
+        assert_eq!(truncate_utf8(s, 100), s);
+        assert_eq!(truncate_utf8(s, 1), "a");
+        assert_eq!(truncate_utf8(s, 2), "a"); // would land inside 'ह'
+        assert_eq!(truncate_utf8(s, 4), "aह");
     }
 }

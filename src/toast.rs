@@ -247,7 +247,10 @@ pub fn parse_uri(uri: &str) -> Option<UriAction> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UriAction {
     Done(i64),
-    Snooze { id: i64, minutes: i64 },
+    Snooze {
+        id: i64,
+        minutes: i64,
+    },
     /// Open / focus the GUI (toast body click).
     Open,
 }

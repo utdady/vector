@@ -150,17 +150,7 @@ fn upsert_task(db: &Db, task: &GraphTask, list_tag: &str) -> Result<bool, String
             .execute(
                 "UPDATE tasks SET title=?1, due_date=?2, due_time=?3, priority=?4, tags=?5, notes=?6,
                      remind_at=?7, remind_offset_min=NULL, done_at=?8 WHERE id=?9",
-                rusqlite::params![
-                    title,
-                    due_date,
-                    due_time,
-                    priority,
-                    tags.join(" "),
-                    notes,
-                    remind_at,
-                    done_at,
-                    id
-                ],
+                rusqlite::params![title, due_date, due_time, priority, tags.join(" "), notes, remind_at, done_at, id],
             )
             .map_err(|e| e.to_string())?;
         if !task.checklist.is_empty() {
@@ -238,11 +228,7 @@ fn parse_remind_at(dt: Option<&GraphDateTime>) -> Option<NaiveDateTime> {
     if let Ok(n) = NaiveDateTime::parse_from_str(&dt.date_time, "%Y-%m-%dT%H:%M:%S%.f") {
         return Some(n);
     }
-    let with_z = if dt.date_time.ends_with('Z') {
-        dt.date_time.clone()
-    } else {
-        format!("{}Z", dt.date_time)
-    };
+    let with_z = if dt.date_time.ends_with('Z') { dt.date_time.clone() } else { format!("{}Z", dt.date_time) };
     DateTime::parse_from_rfc3339(&with_z).ok().map(|d| d.with_timezone(&Local).naive_local())
 }
 
