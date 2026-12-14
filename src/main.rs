@@ -294,7 +294,8 @@ fn run_uri(uri: &str) {
     let wall = Local::now().naive_local();
     let now = wall.format("%Y-%m-%dT%H:%M:%S").to_string();
     match action {
-        toast::UriAction::Open => return, // handled by falling through to the GUI in main
+        // Open is handled in main by falling through to the GUI.
+        toast::UriAction::Open => {}
         toast::UriAction::Done(id) => {
             // Separate process: no dialog — stop and save the matching timer if any.
             if let Ok(Some(t)) = db.active_timer() {

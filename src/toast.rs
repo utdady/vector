@@ -10,16 +10,16 @@ use crate::notify::Notification;
 #[cfg(windows)]
 pub const AUMID: &str = "com.utdady.vector";
 
+/// Title used by `vector --notify-test` so Done/Snooze can delete the throwaway row.
+pub const TOAST_TEST_TITLE: &str = "__vector_toast_test__";
+/// WinRT toast tag so Action Center entries can be removed without leaving a Done button on a reused id.
+pub const TOAST_TEST_TAG: &str = "vector-notify-test";
+
 /// Show a desktop toast. No-op on non-Windows builds.
 ///
 /// Due/overdue toasts use protocol action buttons (`vector://done|snooze/<id>`) so they work
 /// after `--notify` exits. The toast body launches `vector://open` (opens the app; does not
 /// complete the task). Other kinds are plain banners.
-
-/// Title used by `vector --notify-test` so Done/Snooze can delete the throwaway row.
-pub const TOAST_TEST_TITLE: &str = "__vector_toast_test__";
-/// WinRT toast tag so Action Center entries can be removed without leaving a Done button on a reused id.
-pub const TOAST_TEST_TAG: &str = "vector-notify-test";
 pub fn show(n: &Notification) -> Result<(), String> {
     show_with_tag(n, None)
 }
