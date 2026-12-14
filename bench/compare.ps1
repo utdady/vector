@@ -3,7 +3,9 @@
   Compare idle footprint of several desktop apps: N runs each, whole process tree, MiB units.
 .DESCRIPTION
   For each app: kill it, launch it, time until a window handle exists, settle, sample the window
-  open, minimize it, sample again, kill it. Repeat -Runs times, then print a markdown table.
+  open, minimize it (SW_MINIMIZE, then FORCEMINIMIZE if needed), require IsIconic before the
+  minimized sample (warns and tags the Note column if not), sample again, kill it. Repeat -Runs
+  times, then print a markdown table. CSV includes min_verified.
   CPU is total CPU seconds consumed / wall time / cores, so it resolves far below the 1% tick of a
   single sample. Run 1 is labelled "first start" (the script cannot flush the OS file cache; reboot
   first if you need a true cold start). Window handle is not first paint.
@@ -40,7 +42,15 @@ $OutDir = (Resolve-Path $OutDir).Path
 $cores = [Environment]::ProcessorCount
 Add-Type @"
 using System; using System.Runtime.InteropServices;
-public class Win32Min { [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int c); }
+public class Win32Min {
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr wParam, IntPtr lParam);
+  public const uint WM_SYSCOMMAND = 0x0112;
+  public static readonly IntPtr SC_MINIMIZE = (IntPtr)0xF020;
+}
 "@
 
 function Med($a) {
@@ -125,10 +135,41 @@ function Start-App($app) {
   if ($null -ne $launchedPid) { Stop-Process -Id $launchedPid -Force -ErrorAction SilentlyContinue }
   return $null
 }
+# Minimize each top-level window; returns the HWND list (MainWindowHandle often clears after minimize).
 function Minimize-App($names) {
+  $hwnds = @()
   foreach ($p in (Get-Tree $names)) {
-    if ($p.MainWindowHandle -ne [IntPtr]::Zero) { [void][Win32Min]::ShowWindowAsync($p.MainWindowHandle, 6) }
+    $p.Refresh()
+    if ($p.MainWindowHandle -eq [IntPtr]::Zero) { continue }
+    $hwnd = $p.MainWindowHandle
+    $hwnds += $hwnd
+    # egui/winit: ShowWindow(SW_MINIMIZE) alone often leaves IsIconic=false; SC_MINIMIZE works.
+    [void][Win32Min]::SetForegroundWindow($hwnd)
+    Start-Sleep -Milliseconds 200
+    [void][Win32Min]::PostMessage($hwnd, [Win32Min]::WM_SYSCOMMAND, [Win32Min]::SC_MINIMIZE, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 800
+    if (-not [Win32Min]::IsIconic($hwnd)) {
+      [void][Win32Min]::ShowWindow($hwnd, 6)  # SW_MINIMIZE
+      Start-Sleep -Milliseconds 500
+    }
+    if (-not [Win32Min]::IsIconic($hwnd)) {
+      [void][Win32Min]::ShowWindow($hwnd, 11) # SW_FORCEMINIMIZE
+      Start-Sleep -Milliseconds 500
+      [void][Win32Min]::ShowWindow($hwnd, 6)
+      Start-Sleep -Milliseconds 500
+    }
   }
+  return ,$hwnds
+}
+
+# True only if every captured HWND is iconic. Do not use MainWindowHandle after minimize.
+function Test-Minimized([IntPtr[]]$Hwnds) {
+  if (-not $Hwnds -or $Hwnds.Count -eq 0) { return $false }
+  foreach ($hwnd in $Hwnds) {
+    if ($hwnd -eq [IntPtr]::Zero) { return $false }
+    if (-not [Win32Min]::IsIconic($hwnd)) { return $false }
+  }
+  return $true
 }
 function Measure-Window($names, [int]$Seconds, [int]$Interval) {
   $prev = @{}; $cpuTotal = 0.0; $wall = 0.0; $ws = @(); $pv = @(); $cpuS = @(); $maxProcs = 0
@@ -180,15 +221,22 @@ foreach ($app in $Apps) {
     $lastPid = $start.pid
     Start-Sleep -Seconds $SettleSec
     $open = Measure-Window $app.Names ($Minutes * 60) $IntervalSec
-    Minimize-App $app.Names; Start-Sleep -Seconds 5
+    $hwnds = Minimize-App $app.Names
+    Start-Sleep -Seconds 5
+    $minOk = Test-Minimized $hwnds
+    if (-not $minOk) {
+      Write-Warning ("{0} run {1}: IsIconic=false after minimize — minimized samples may be wrong." -f $app.Label, $r)
+    } else {
+      Write-Host ("{0} run {1}: min_verified=true ({2} hwnd)" -f $app.Label, $r, $hwnds.Count)
+    }
     $min = Measure-Window $app.Names ($Minutes * 60) $IntervalSec
     Stop-App $app $lastPid
     $lastPid = $null
-    $appRuns += [pscustomobject]@{ run = $r; start_ms = $start.ms; open = $open; min = $min }
+    $appRuns += [pscustomobject]@{ run = $r; start_ms = $start.ms; open = $open; min = $min; min_verified = $minOk }
     $flat += [pscustomobject]@{
       app = $app.Label; run = $r; start_ms = $start.ms
       open_cpu = $open.cpu_pct; open_ws = $open.ws_mib; open_private = $open.private_mib; open_procs = $open.procs
-      min_cpu = $min.cpu_pct; min_ws = $min.ws_mib; min_private = $min.private_mib
+      min_cpu = $min.cpu_pct; min_ws = $min.ws_mib; min_private = $min.private_mib; min_verified = $minOk
     }
   }
   if ($appRuns.Count -eq 0) { continue }
@@ -196,12 +244,14 @@ foreach ($app in $Apps) {
   $warmTxt = if ($warm.Count) {
     "{0} ({1}-{2})" -f [int](Med $warm), ($warm | Measure-Object -Minimum).Minimum, ($warm | Measure-Object -Maximum).Maximum
   } else { "n/a" }
+  $allMinOk = (@($appRuns | Where-Object { -not $_.min_verified }).Count -eq 0)
+  $minNote = if ($allMinOk) { $app.Note } else { ($app.Note + "; min NOT verified").TrimStart(';').Trim() }
   $rows += "| {0} | {1} | {2} | {3} | {4:N3} | {5:N3} | {6:N1} | {7:N1} | {8:N1} | {9} | {10} |" -f `
     $app.Label, $appRuns.Count, $appRuns[0].start_ms, $warmTxt,
     (Med ($appRuns | ForEach-Object { $_.open.cpu_pct })), (Med ($appRuns | ForEach-Object { $_.min.cpu_pct })),
     (Med ($appRuns | ForEach-Object { $_.open.ws_mib })), (Med ($appRuns | ForEach-Object { $_.open.private_mib })),
     (Med ($appRuns | ForEach-Object { $_.min.ws_mib })),
-    (($appRuns | ForEach-Object { $_.open.procs } | Measure-Object -Maximum).Maximum), $app.Note
+    (($appRuns | ForEach-Object { $_.open.procs } | Measure-Object -Maximum).Maximum), $minNote
 }
 
 $flat | Export-Csv -NoTypeInformation -Path (Join-Path $OutDir "compare-runs.csv")

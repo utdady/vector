@@ -1,6 +1,6 @@
 # Vector
 
-A small native app for goals, tasks and daily effort. Rust + egui, local SQLite, no network. Runs on Windows, macOS and Linux. Local-first with idle CPU near zero and lower idle memory than the Electron and Store apps tested on one machine — numbers in [BENCHMARKS.md](BENCHMARKS.md) (re-run `bench/` scripts to refresh). No memory growth in an 8-hour minimized idle soak (private bytes flat, 0 MiB/h slope) on one Windows 11 laptop — idle only, that machine only. Comfortably sized for roughly **≤10k open tasks** on a laptop; larger sets still idle fine but reload cost grows with the open set.
+A small native app for goals, tasks and daily effort. Rust + egui, local SQLite, no network. Runs on Windows, macOS and Linux. Local-first with idle CPU near zero and lower idle memory than the Electron and Store apps tested on one Windows machine — numbers in [BENCHMARKS.md](BENCHMARKS.md) (Windows-only benches so far; re-run `bench/` scripts to refresh). No memory growth in an 8-hour minimized idle soak (private bytes flat, 0 MiB/h slope) on one Windows 11 laptop — idle only, that machine only. Comfortably sized for roughly **≤10k open tasks** on a laptop; larger sets still idle fine but reload cost grows with the open set.
 
 **Screens (1–5):** Dashboard (effort, habits, goals summary) · Inbox (triage + due today) · Today / My Day (tasks + upcoming) · Goals · Data (tabs: Data, Settings, Help, About). Focus mode (`F`) is tasks-only on Today.
 
