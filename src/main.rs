@@ -227,14 +227,15 @@ fn run_notify_once() {
 }
 
 /// Dev helper: one throwaway due-task toast in the real DB, skipping planner/cap/quiet hours.
-/// Done / Snooze (or the next `--notify-test`) deletes the row. Use Desktop/release exe so
-/// `vector://` hits the same database.
+/// Done deletes the row + its log + Action Center toast. Snooze applies a real 1h snooze (so
+/// you can confirm it holds) and only removes the Action Center entry; the next `--notify-test`
+/// clears leftover test rows/logs. Use Desktop/release exe so `vector://` hits the same database.
 fn run_notify_test() {
     let Ok(db) = Db::open_default() else {
         eprintln!("--notify-test: could not open database");
         return;
     };
-    let _ = db.delete_tasks_with_title(toast::TOAST_TEST_TITLE);
+    cleanup_notify_test(&db);
     let today = Local::now().naive_local().date().to_string();
     let id = match db.add_task(&models::NewTask {
         title: toast::TOAST_TEST_TITLE.into(),
@@ -252,19 +253,36 @@ fn run_notify_test() {
         kind: notify::Kind::DueTask,
         subject_id: Some(id),
         title: "Due today".into(),
-        body: format!("Toast test (id {id}) — Done / Snooze, or dismiss and re-run --notify-test to clean up"),
+        body: format!("Toast test (id {id}) — Done cleans up; Snooze keeps a real 1h snooze"),
         score: 0,
     };
-    match toast::show(&n) {
+    match toast::show_with_tag(&n, Some(toast::TOAST_TEST_TAG)) {
         Ok(()) => {
             println!("--notify-test: showed toast for task id={id} title={}", toast::TOAST_TEST_TITLE);
-            println!("Click Done or Snooze on the toast (cleans up). Body click opens Vector only.");
+            println!("Done → delete task+log+toast. Snooze → real snooze_until + dismiss toast (re-run cleans).");
+            println!("Body click opens Vector only.");
         }
         Err(e) => {
-            let _ = db.delete_task(id);
+            cleanup_notify_test_subject(&db, id);
             eprintln!("--notify-test: toast failed: {e}");
         }
     }
+}
+
+fn cleanup_notify_test(db: &Db) {
+    toast::dismiss_tagged(toast::TOAST_TEST_TAG);
+    if let Ok(ids) = db.task_ids_with_title(toast::TOAST_TEST_TITLE) {
+        for id in ids {
+            let _ = db.delete_notification_log_for_subject(id);
+            let _ = db.delete_task(id);
+        }
+    }
+}
+
+fn cleanup_notify_test_subject(db: &Db, id: i64) {
+    toast::dismiss_tagged(toast::TOAST_TEST_TAG);
+    let _ = db.delete_notification_log_for_subject(id);
+    let _ = db.delete_task(id);
 }
 
 fn run_uri(uri: &str) {
@@ -289,7 +307,7 @@ fn run_uri(uri: &str) {
             let _ = db.set_task_done(id, Some(&now));
             let _ = db.log_notification(notify::Kind::DueTask, Some(id), &now, "done");
             if test {
-                let _ = db.delete_task(id);
+                cleanup_notify_test_subject(&db, id);
             }
         }
         toast::UriAction::Snooze(id) => {
@@ -298,8 +316,11 @@ fn run_uri(uri: &str) {
             let _ = db.set_task_snooze_until(id, &until);
             let _ = db.log_notification(notify::Kind::DueTask, Some(id), &now, "snooze");
             if test {
-                // Snooze verified; remove the throwaway so it cannot collide with a reused id.
-                let _ = db.delete_task(id);
+                // Real snooze_until stays on the row for inspection; drop Action Center + log
+                // so a reused id cannot inherit stale Done/Snooze history. Next --notify-test
+                // deletes the leftover task.
+                toast::dismiss_tagged(toast::TOAST_TEST_TAG);
+                let _ = db.delete_notification_log_for_subject(id);
             }
         }
     }

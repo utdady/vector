@@ -18,22 +18,47 @@ pub const AUMID: &str = "com.utdady.vector";
 
 /// Title used by `vector --notify-test` so Done/Snooze can delete the throwaway row.
 pub const TOAST_TEST_TITLE: &str = "__vector_toast_test__";
+/// WinRT toast tag so Action Center entries can be removed without leaving a Done button on a reused id.
+pub const TOAST_TEST_TAG: &str = "vector-notify-test";
 pub fn show(n: &Notification) -> Result<(), String> {
+    show_with_tag(n, None)
+}
+
+/// Like [`show`], but sets a WinRT toast tag (for `--notify-test` history cleanup).
+pub fn show_with_tag(n: &Notification, tag: Option<&str>) -> Result<(), String> {
     #[cfg(windows)]
     {
         ensure_identity()?;
         let with_actions = matches!(n.kind, Kind::DueTask | Kind::OverdueTask) && n.subject_id.is_some();
         if with_actions {
             let id = n.subject_id.unwrap();
-            show_winrt_toast(&n.title, &n.body, Some(id))
+            show_winrt_toast(&n.title, &n.body, Some(id), tag)
         } else {
-            show_winrt_toast(&n.title, &n.body, None)
+            show_winrt_toast(&n.title, &n.body, None, tag)
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = n;
+        let _ = (n, tag);
         Ok(())
+    }
+}
+
+/// Remove a tagged toast from Action Center (best-effort). Prevents a leftover Done button
+/// from hitting a reused task id after the throwaway row is deleted.
+pub fn dismiss_tagged(tag: &str) {
+    #[cfg(windows)]
+    {
+        use windows::core::HSTRING;
+        use windows::UI::Notifications::ToastNotificationManager;
+        if let Ok(history) = ToastNotificationManager::History() {
+            let _ = tag; // tag is set on show; clear the whole Vector test group
+            let _ = history.RemoveGroupWithId(&HSTRING::from("vector"), &HSTRING::from(AUMID));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = tag;
     }
 }
 
@@ -239,7 +264,7 @@ fn register_protocol(exe: &str) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn show_winrt_toast(title: &str, body: &str, task_id: Option<i64>) -> Result<(), String> {
+fn show_winrt_toast(title: &str, body: &str, task_id: Option<i64>, tag: Option<&str>) -> Result<(), String> {
     use windows::core::HSTRING;
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
@@ -273,6 +298,10 @@ fn show_winrt_toast(title: &str, body: &str, task_id: Option<i64>) -> Result<(),
     let doc = XmlDocument::new().map_err(|e| e.to_string())?;
     doc.LoadXml(&HSTRING::from(xml)).map_err(|e| e.to_string())?;
     let toast = ToastNotification::CreateToastNotification(&doc).map_err(|e| e.to_string())?;
+    if let Some(tag) = tag {
+        toast.SetTag(&HSTRING::from(tag)).map_err(|e| e.to_string())?;
+        toast.SetGroup(&HSTRING::from("vector")).map_err(|e| e.to_string())?;
+    }
     let notifier =
         ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID)).map_err(|e| e.to_string())?;
     notifier.Show(&toast).map_err(|e| e.to_string())?;

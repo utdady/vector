@@ -30,9 +30,9 @@ A) Identity + button path (preferred)
      - Header must say **Vector** (AUMID com.utdady.vector).
      - Body click opens Vector only (does NOT complete the task).
      - **Done** / **Snooze 1h** go through vector:// → this exe → real DB.
-     - Test task title is __vector_toast_test__; Done/Snooze deletes it.
-  4. Clear any leftover test toasts from Action Center after the check
-     (tasks table reuses ids; a stale toast can hit the wrong row later).
+     - Test task title is __vector_toast_test__; Done deletes task+log+Action Center toast.
+       Snooze sets a real snooze_until, dismisses the toast, clears log rows; re-run cleans the task.
+  4. Prefer relying on automatic Action Center dismiss; still glance at the tray if a toast lingers.
 
 B) Real scheduler path (separate)
   schtasks /Run /TN VectorNotifyWake

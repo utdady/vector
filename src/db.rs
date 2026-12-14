@@ -643,9 +643,10 @@ impl Db {
         self.conn.query_row("SELECT title FROM tasks WHERE id=?1", [id], |r| r.get(0)).optional()
     }
 
-    /// Delete every row with this exact title (used to clean `--notify-test` leftovers).
-    pub fn delete_tasks_with_title(&self, title: &str) -> rusqlite::Result<usize> {
-        self.conn.execute("DELETE FROM tasks WHERE title=?1", [title])
+    pub fn task_ids_with_title(&self, title: &str) -> rusqlite::Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM tasks WHERE title=?1")?;
+        let rows = stmt.query_map([title], |r| r.get(0))?;
+        rows.collect()
     }
 
     pub fn delete_task(&self, id: i64) -> rusqlite::Result<()> {
@@ -1080,6 +1081,11 @@ impl Db {
             params![kind.as_str(), subject_id, fire_at, action],
         )?;
         Ok(())
+    }
+
+    /// Drop log rows for a subject (used when `--notify-test` deletes its throwaway task).
+    pub fn delete_notification_log_for_subject(&self, subject_id: i64) -> rusqlite::Result<usize> {
+        self.conn.execute("DELETE FROM notification_log WHERE subject_id=?1", [subject_id])
     }
 
     // ---------- Task timer ----------
