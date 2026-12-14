@@ -1158,8 +1158,10 @@ fn new_task_from_quickadd(parsed: &quickadd::Parsed, goal: Option<i64>, st: &Qui
             let at = (due.and_time(t) - chrono::Duration::minutes(*minutes)).format("%Y-%m-%dT%H:%M:%S").to_string();
             (Some(at), Some(*minutes))
         }
+        // Edit with a time token: keep offset and recompute (don't reset to remind-at-due).
+        (None, Some(due), Some(_)) if editing => remind_after_due_edit(st, Some(due), due_time.as_deref()),
         (None, Some(due), Some(time)) => {
-            // Default: remind at due time when a time token is present.
+            // New task: default remind at due time when a time token is present.
             let at = due.and_time(time).format("%Y-%m-%dT%H:%M:%S").to_string();
             (Some(at), Some(0))
         }
@@ -1190,7 +1192,9 @@ fn remind_after_due_edit(
         return (None, None);
     };
     let new_due_key = new_due.to_string();
-    if st.kept_due_date.as_deref() == Some(new_due_key.as_str()) {
+    let due_same = st.kept_due_date.as_deref() == Some(new_due_key.as_str());
+    let time_same = due_time == st.kept_due_time.as_deref();
+    if due_same && time_same {
         return (st.kept_remind_at.clone(), st.kept_remind_offset_min);
     }
     let time = due_time
@@ -1199,6 +1203,10 @@ fn remind_after_due_edit(
     if let Some(offset) = st.kept_remind_offset_min {
         let at = (new_due.and_time(time) - chrono::Duration::minutes(offset)).format("%Y-%m-%dT%H:%M:%S").to_string();
         return (Some(at), Some(offset));
+    }
+    // Absolute remind: shift by day delta when the date moves; leave alone for same-day time edits.
+    if due_same {
+        return (st.kept_remind_at.clone(), None);
     }
     let Some(old_at) = st.kept_remind_at.as_deref() else {
         return (None, None);
@@ -1333,5 +1341,16 @@ mod tests {
         assert!(out.due_time.is_none());
         assert!(out.remind_at.is_none());
         assert!(out.remind_offset_min.is_none());
+    }
+
+    #[test]
+    fn quickadd_edit_recomputes_offset_remind_when_only_time_changes() {
+        let st = QuickAddState::editing(&sample_task()); // due 15:30, offset 30 → remind 15:00
+        let parsed =
+            quickadd::parse("Call dentist @2026-12-20 @6pm", chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+        let out = new_task_from_quickadd(&parsed, None, &st);
+        assert_eq!(out.due_time.as_deref(), Some("18:00"));
+        assert_eq!(out.remind_offset_min, Some(30));
+        assert_eq!(out.remind_at.as_deref(), Some("2026-12-20T17:30:00"));
     }
 }

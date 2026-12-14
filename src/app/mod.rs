@@ -12,7 +12,6 @@ use eframe::egui;
 use crate::db::Db;
 use crate::models::*;
 use crate::notify::{self, HabitSnap, Notification, PlanInput, Settings as NotifySettings, TaskSnap};
-#[cfg(not(test))]
 use crate::toast;
 use crate::ui::overlay::Overlay;
 use crate::{theme, timer, ui};
@@ -505,26 +504,20 @@ impl App {
         self.schedule_wake_async();
     }
 
-    /// Off the GUI thread: `schtasks` (Windows) must not block first paint / reload.
+    /// Compute next wake and hand it to the coalescing scheduler (does not block on `schtasks`).
     pub fn schedule_wake_async(&self) {
-        #[cfg(not(test))]
-        {
-            let settings = self.notify_settings.clone();
-            let now = Local::now().naive_local();
-            let fire = now.format("%Y-%m-%dT%H:%M:%S").to_string();
-            let pending: Vec<NaiveDateTime> = self
-                .db
-                .next_pending_remind_at(&fire)
-                .ok()
-                .flatten()
-                .and_then(|s| NaiveDateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M:%S").ok())
-                .into_iter()
-                .collect();
-            std::thread::spawn(move || {
-                let wake = notify::next_wake_with(now, &settings, &pending);
-                let _ = toast::schedule_wake(wake);
-            });
-        }
+        let now = Local::now().naive_local();
+        let fire = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+        let pending: Vec<NaiveDateTime> = self
+            .db
+            .next_pending_remind_at(&fire)
+            .ok()
+            .flatten()
+            .and_then(|s| NaiveDateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M:%S").ok())
+            .into_iter()
+            .collect();
+        let wake = notify::next_wake_with(now, &self.notify_settings, &pending);
+        toast::request_wake(wake);
     }
 
     /// Recompute in-app notices. `window_focused` suppresses when the window has focus.

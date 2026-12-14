@@ -1,6 +1,10 @@
 //! OS toast delivery, Task Scheduler wake, and Windows identity (AUMID + `vector://`).
 
 use chrono::NaiveDateTime;
+#[cfg(not(test))]
+use std::sync::mpsc::{self, Sender};
+#[cfg(not(test))]
+use std::sync::OnceLock;
 
 #[cfg(windows)]
 use crate::notify::Kind;
@@ -159,6 +163,48 @@ pub fn build_task_xml(exe: &str, when: NaiveDateTime) -> String {
   </Actions>
 </Task>"#
     )
+}
+
+/// Queue a wake for the coalescing scheduler thread (GUI reloads). Keeps only the latest time and
+/// skips `schtasks` when unchanged. Prefer this over spawning one thread per [`schedule_wake`].
+/// `--notify` should still call [`schedule_wake`] synchronously before exit.
+pub fn request_wake(when: NaiveDateTime) {
+    #[cfg(test)]
+    {
+        let _ = when;
+    }
+    #[cfg(not(test))]
+    {
+        if !crate::db::global_integration_enabled() {
+            return;
+        }
+        let tx = wake_sender();
+        let _ = tx.send(when);
+    }
+}
+
+#[cfg(not(test))]
+fn wake_sender() -> &'static Sender<NaiveDateTime> {
+    static TX: OnceLock<Sender<NaiveDateTime>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new().name("vector-wake".into()).spawn(move || {
+            let mut last_applied: Option<NaiveDateTime> = None;
+            while let Ok(first) = rx.recv() {
+                let mut when = first;
+                while let Ok(newer) = rx.try_recv() {
+                    when = newer;
+                }
+                if last_applied == Some(when) {
+                    continue;
+                }
+                if schedule_wake(when).is_ok() {
+                    last_applied = Some(when);
+                }
+            }
+        });
+        tx
+    })
 }
 
 /// Register a Task Scheduler wake that runs `vector.exe --notify` at `when`, plus a daily fallback.

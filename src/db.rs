@@ -194,13 +194,31 @@ SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
        recurrence_id,occurrence_date,detached,snooze_until FROM tasks;
 DROP TABLE tasks;
 ALTER TABLE tasks_v8 RENAME TO tasks;
--- Pre-existing orphans (FK was off / deletes without CASCADE) — null to match ON DELETE SET NULL.
+-- Pre-existing orphans (FK was off / deletes without CASCADE).
+-- SET NULL columns: null dangling ids. CASCADE NOT NULL children: delete orphan rows.
 UPDATE tasks SET goal_id = NULL
  WHERE goal_id IS NOT NULL AND goal_id NOT IN (SELECT id FROM goals);
 UPDATE tasks SET milestone_id = NULL
- WHERE milestone_id IS NOT NULL AND milestone_id NOT IN (SELECT id FROM milestones);
+ WHERE milestone_id IS NOT NULL AND (
+     milestone_id NOT IN (SELECT id FROM milestones)
+     OR milestone_id IN (SELECT id FROM milestones WHERE goal_id NOT IN (SELECT id FROM goals))
+ );
 UPDATE tasks SET recurrence_id = NULL
  WHERE recurrence_id IS NOT NULL AND recurrence_id NOT IN (SELECT id FROM recurrences);
+UPDATE focus_sessions SET task_id = NULL
+ WHERE task_id IS NOT NULL AND task_id NOT IN (SELECT id FROM tasks);
+UPDATE recurrences SET goal_id = NULL
+ WHERE goal_id IS NOT NULL AND goal_id NOT IN (SELECT id FROM goals);
+DELETE FROM habit_logs
+ WHERE habit_id NOT IN (SELECT id FROM habits)
+    OR habit_id IN (SELECT id FROM habits WHERE goal_id NOT IN (SELECT id FROM goals));
+DELETE FROM metric_entries
+ WHERE metric_id NOT IN (SELECT id FROM metrics)
+    OR metric_id IN (SELECT id FROM metrics WHERE goal_id NOT IN (SELECT id FROM goals));
+DELETE FROM recurrence_exceptions WHERE recurrence_id NOT IN (SELECT id FROM recurrences);
+DELETE FROM habits WHERE goal_id NOT IN (SELECT id FROM goals);
+DELETE FROM milestones WHERE goal_id NOT IN (SELECT id FROM goals);
+DELETE FROM metrics WHERE goal_id NOT IN (SELECT id FROM goals);
 CREATE INDEX idx_tasks_open ON tasks(done_at, due_date);
 CREATE UNIQUE INDEX idx_tasks_occurrence ON tasks(recurrence_id, occurrence_date)
     WHERE recurrence_id IS NOT NULL AND occurrence_date IS NOT NULL;
@@ -2478,10 +2496,22 @@ mod tests {
             ] {
                 conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version={ver}; COMMIT;")).unwrap();
             }
-            // Orphan goal_id / recurrence_id that old builds tolerated with FK enforcement off.
+            // Orphans that old builds tolerated with FK enforcement off.
             conn.execute(
                 "INSERT INTO tasks (id, goal_id, title, priority, recurrence_id)
                  VALUES (1, 999, 'Orphan', 'medium', 888)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO focus_sessions (task_id, title, started_at, seconds)
+                 VALUES (404, 'Ghost', '2026-03-05T09:00:00', 60)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO recurrences (title, goal_id, priority, tags, rule_json, start_date)
+                 VALUES ('Series', 777, 'medium', '', '{}', '2026-03-01')",
                 [],
             )
             .unwrap();
@@ -2496,6 +2526,12 @@ mod tests {
             .query_row("SELECT goal_id, recurrence_id FROM tasks WHERE id=1", [], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap();
         assert_eq!((goal, rid), (None, None));
+        let focus_task: Option<i64> =
+            db.conn.query_row("SELECT task_id FROM focus_sessions WHERE title='Ghost'", [], |r| r.get(0)).unwrap();
+        assert_eq!(focus_task, None);
+        let series_goal: Option<i64> =
+            db.conn.query_row("SELECT goal_id FROM recurrences WHERE title='Series'", [], |r| r.get(0)).unwrap();
+        assert_eq!(series_goal, None);
         let bad: i64 = db.conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
         assert_eq!(bad, 0);
         drop(db);
