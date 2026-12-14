@@ -14,6 +14,7 @@ pub(crate) enum Action {
     New,
     Enter,
     Schedule,
+    Details,
     Search,
     Timer,
     Focus,
@@ -49,6 +50,9 @@ impl App {
                 }
                 if i.key_pressed(Key::S) {
                     actions.push(Action::Schedule);
+                }
+                if i.key_pressed(Key::D) {
+                    actions.push(Action::Details);
                 }
                 if i.key_pressed(Key::T) {
                     actions.push(Action::Timer);
@@ -91,6 +95,7 @@ impl App {
                 Action::New => self.new_item(),
                 Action::Enter => self.enter_selected(),
                 Action::Schedule => self.schedule_selected(),
+                Action::Details => self.details_selected(),
                 Action::Search => self.overlay = Overlay::Search(ui::overlay::SearchState::new()),
                 Action::Timer => self.toggle_timer(),
                 Action::Focus => self.set_focus_mode(ctx, !self.focus_mode),

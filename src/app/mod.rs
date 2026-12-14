@@ -6,7 +6,7 @@
 mod chrome;
 mod keys;
 
-use chrono::{Local, NaiveDate, NaiveDateTime};
+use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime};
 use eframe::egui;
 
 use crate::db::Db;
@@ -532,6 +532,13 @@ impl App {
                         .snooze_until
                         .as_deref()
                         .and_then(|s| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok()),
+                    due_time: t.due_time.as_deref().and_then(|s| NaiveTime::parse_from_str(s, "%H:%M").ok()),
+                    remind_at: t
+                        .remind_at
+                        .as_deref()
+                        .and_then(|s| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok()),
+                    step_done: t.step_done,
+                    step_total: t.step_total,
                 })
                 .collect(),
             habits: self
@@ -549,12 +556,48 @@ impl App {
             effort_logged: self.cache.daily.effort_pct.is_some(),
             timer_running_since: self.cache.timer.as_ref().map(|t| t.started),
             shown_today: shown,
+            claimed_reminders: Vec::new(),
             focus_session_active: self.cache.timer.is_some() && self.focus_mode,
             window_focused,
         };
-        let notes = notify::plan(&input, now, &self.notify_settings);
+        #[allow(unused_mut)] // mutated on non-Windows for in-app reminders
+        let mut notes = notify::plan(&input, now, &self.notify_settings);
+        // Non-Windows: surface due reminders in the in-app banner (no OS toast path).
+        #[cfg(not(windows))]
+        if !(self.cache.timer.is_some() && self.focus_mode) {
+            let fire = now.format("%Y-%m-%dT%H:%M:%S").to_string();
+            if let Ok(due) = self.db.list_due_reminders(&fire) {
+                for (id, ref_key) in notify::expired_reminders(&due, now) {
+                    let _ = self.db.claim_reminder(id, ref_key, &fire);
+                }
+                let reminders = notify::plan_reminders(&due, now, &self.notify_settings, &[]);
+                for n in &reminders {
+                    if let (Some(id), Some(ref_key)) = (n.subject_id, n.ref_key.as_deref()) {
+                        let _ = self.db.claim_reminder(id, ref_key, &fire);
+                    }
+                }
+                notes.splice(0..0, reminders);
+            }
+        }
         self.notice_unread = notes.len();
         self.notice = notes.into_iter().next();
+    }
+
+    /// Ask egui to wake before the next pending reminder (non-Windows banner path).
+    pub fn request_reminder_repaint(&self, ctx: &egui::Context) {
+        let now = Local::now().naive_local();
+        if let Some(next) = self
+            .cache
+            .tasks
+            .iter()
+            .filter_map(|t| t.remind_at.as_deref())
+            .filter_map(|s| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok())
+            .filter(|t| *t > now)
+            .min()
+        {
+            let wait = (next - now).to_std().unwrap_or(std::time::Duration::from_secs(60));
+            ctx.request_repaint_after(wait.min(std::time::Duration::from_secs(3600)));
+        }
     }
 
     pub fn dismiss_notice(&mut self, action: &str) {
@@ -689,6 +732,14 @@ impl App {
         }
     }
 
+    fn details_selected(&mut self) {
+        if let Some(t) = self.selected_task() {
+            if let Some(st) = ui::details::DetailsState::open(self, t.id) {
+                self.overlay = Overlay::Details(st);
+            }
+        }
+    }
+
     /// Starts timing a task. Does nothing while another timer is running.
     pub fn start_timer(&mut self, task_id: i64) {
         if self.cache.timer.is_some() {
@@ -766,6 +817,7 @@ impl eframe::App for App {
         } else {
             self.timer_chime_played = false;
         }
+        self.request_reminder_repaint(ctx);
         self.sync_window_level(ctx);
         if !self.blocked {
             self.handle_keys(ctx);
@@ -831,6 +883,14 @@ mod tests {
             occurrence_date: None,
             detached: false,
             snooze_until: None,
+            notes: String::new(),
+            due_time: None,
+            remind_at: None,
+            remind_offset_min: None,
+            step_total: 0,
+            step_done: 0,
+            ext_source: None,
+            ext_id: None,
         }
     }
 
@@ -964,6 +1024,11 @@ mod tests {
                                 title: format!("Bench g{g} task {i}"),
                                 due_date: Some((today + chrono::Duration::days((i % 90) as i64)).to_string()),
                                 priority: prio[i % prio.len()].into(),
+                                notes: None,
+                                tags: Vec::new(),
+                                steps: Vec::new(),
+                                due_time: None,
+                                remind_at: None,
                             })
                             .collect(),
                     })

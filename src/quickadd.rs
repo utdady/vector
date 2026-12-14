@@ -1,15 +1,23 @@
-//! Quick-add syntax: `Write report !high #career @friday`.
+//! Quick-add syntax: `Write report !high #career @friday @5pm ~15m`.
 //! Recognised tokens are removed from the title; anything unrecognised (e.g. `@soon`) stays in it.
 
 use std::ops::Range;
 
-use chrono::{Datelike, Duration, NaiveDate, Weekday};
+use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Weekday};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Priority,
     Tag,
     Date,
+    Time,
+    Remind,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum RemindSpec {
+    Off,
+    BeforeDue { minutes: i64 },
 }
 
 #[derive(Debug, PartialEq)]
@@ -25,13 +33,21 @@ pub struct Parsed {
     pub priority: Option<&'static str>,
     pub tags: Vec<String>,
     pub due: Option<NaiveDate>,
+    pub time: Option<NaiveTime>,
+    pub remind: Option<RemindSpec>,
     pub tokens: Vec<Token>,
 }
 
 pub fn parse(input: &str, today: NaiveDate) -> Parsed {
+    parse_at(input, today, NaiveTime::from_hms_opt(12, 0, 0).unwrap())
+}
+
+/// Like [`parse`], but uses `now` so a time-only token can pick today vs tomorrow.
+pub fn parse_at(input: &str, today: NaiveDate, now: NaiveTime) -> Parsed {
     let mut out = Parsed::default();
     let mut title: Vec<&str> = Vec::new();
     let mut offset = 0;
+    let mut time_only = false;
     for word in input.split_inclusive(char::is_whitespace) {
         let start = offset;
         offset += word.len();
@@ -50,10 +66,27 @@ pub fn parse(input: &str, today: NaiveDate) -> Parsed {
             }
             Some(Item::Date(d)) => {
                 out.due = Some(d);
+                time_only = false;
                 out.tokens.push(Token { range, kind: Kind::Date });
+            }
+            Some(Item::Time(t)) => {
+                out.time = Some(t);
+                if out.due.is_none() {
+                    time_only = true;
+                }
+                out.tokens.push(Token { range, kind: Kind::Time });
+            }
+            Some(Item::Remind(r)) => {
+                out.remind = Some(r);
+                out.tokens.push(Token { range, kind: Kind::Remind });
             }
             None if !w.is_empty() => title.push(w),
             None => {}
+        }
+    }
+    if time_only {
+        if let Some(t) = out.time {
+            out.due = Some(if t > now { today } else { today + Duration::days(1) });
         }
     }
     out.title = title.join(" ");
@@ -64,6 +97,8 @@ enum Item {
     Priority(&'static str),
     Tag(String),
     Date(NaiveDate),
+    Time(NaiveTime),
+    Remind(RemindSpec),
 }
 
 fn classify(w: &str, today: NaiveDate) -> Option<Item> {
@@ -76,10 +111,104 @@ fn classify(w: &str, today: NaiveDate) -> Option<Item> {
         };
     }
     if let Some(t) = w.strip_prefix('#') {
-        let ok = !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
-        return ok.then(|| Item::Tag(t.to_lowercase()));
+        let t = normalize_tag(t)?;
+        return Some(Item::Tag(t));
     }
-    w.strip_prefix('@').and_then(|d| parse_date(d, today)).map(Item::Date)
+    if let Some(r) = w.strip_prefix('~').and_then(parse_remind) {
+        return Some(Item::Remind(r));
+    }
+    if let Some(rest) = w.strip_prefix('@') {
+        if let Some(t) = parse_time(rest) {
+            return Some(Item::Time(t));
+        }
+        if let Some(d) = parse_date(rest, today) {
+            return Some(Item::Date(d));
+        }
+    }
+    None
+}
+
+/// Lowercase, `[A-Za-z0-9_-]`, max 32 chars.
+pub fn normalize_tag(raw: &str) -> Option<String> {
+    let t = raw.trim().to_lowercase();
+    if t.is_empty() || t.len() > 32 {
+        return None;
+    }
+    if !t.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    Some(t)
+}
+
+/// Space-separated tags → normalized, de-duped, max 8.
+pub fn normalize_tags(raw: &str) -> String {
+    let mut out = Vec::new();
+    for part in raw.split_whitespace() {
+        if let Some(t) = normalize_tag(part.trim_start_matches('#')) {
+            if !out.contains(&t) && out.len() < 8 {
+                out.push(t);
+            }
+        }
+    }
+    out.join(" ")
+}
+
+pub fn parse_time(s: &str) -> Option<NaiveTime> {
+    let s = s.to_lowercase().replace(' ', "");
+    if s == "noon" {
+        return NaiveTime::from_hms_opt(12, 0, 0);
+    }
+    if s == "midnight" {
+        return NaiveTime::from_hms_opt(0, 0, 0);
+    }
+    // @5pm / @5:30pm
+    if let Some(rest) = s.strip_suffix("pm").or_else(|| s.strip_suffix("am")) {
+        let pm = s.ends_with("pm");
+        let (h, m) = if let Some((h, m)) = rest.split_once(':') {
+            (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?)
+        } else {
+            (rest.parse::<u32>().ok()?, 0)
+        };
+        if !(1..=12).contains(&h) || m > 59 {
+            return None;
+        }
+        let hour = match (h, pm) {
+            (12, false) => 0,
+            (12, true) => 12,
+            (h, true) => h + 12,
+            (h, false) => h,
+        };
+        return NaiveTime::from_hms_opt(hour, m, 0);
+    }
+    // @17:30 only (reject bare @9 — ambiguous with @MM-DD)
+    if let Some((h, m)) = s.split_once(':') {
+        let h: u32 = h.parse().ok()?;
+        let m: u32 = m.parse().ok()?;
+        if h > 23 || m > 59 {
+            return None;
+        }
+        return NaiveTime::from_hms_opt(h, m, 0);
+    }
+    None
+}
+
+pub fn parse_remind(s: &str) -> Option<RemindSpec> {
+    let s = s.to_lowercase();
+    match s.as_str() {
+        "off" => return Some(RemindSpec::Off),
+        "0" => return Some(RemindSpec::BeforeDue { minutes: 0 }),
+        _ => {}
+    }
+    if let Some(n) = s.strip_suffix('m').and_then(|n| n.parse::<i64>().ok()) {
+        return (n >= 0).then_some(RemindSpec::BeforeDue { minutes: n });
+    }
+    if let Some(n) = s.strip_suffix('h').and_then(|n| n.parse::<i64>().ok()) {
+        return (n >= 0).then_some(RemindSpec::BeforeDue { minutes: n * 60 });
+    }
+    if let Some(n) = s.strip_suffix('d').and_then(|n| n.parse::<i64>().ok()) {
+        return (n >= 0).then_some(RemindSpec::BeforeDue { minutes: n * 24 * 60 });
+    }
+    None
 }
 
 pub fn parse_date(s: &str, today: NaiveDate) -> Option<NaiveDate> {

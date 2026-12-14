@@ -282,6 +282,7 @@ fn show_settings_tab(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
                 NotifKind::MorningBriefing => "Morning briefing",
                 NotifKind::EveningReview => "Evening review",
                 NotifKind::TimerRunning => "Long-running timer",
+                NotifKind::Reminder => "Timed reminders",
             };
             if ui.checkbox(&mut on, label).changed() {
                 s.set_enabled(*kind, on);

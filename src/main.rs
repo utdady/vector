@@ -4,6 +4,7 @@
 mod app;
 mod db;
 mod models;
+mod mstodo;
 mod notify;
 mod quickadd;
 mod recur;
@@ -136,14 +137,38 @@ fn main() -> eframe::Result {
             }
         };
     }
+    if let Some(i) = args.iter().position(|a| a == "--import-todo") {
+        let path = args.get(i + 1).map(String::as_str).unwrap_or("");
+        if path.is_empty() {
+            eprintln!("usage: vector --import-todo <list.json>");
+            return Ok(());
+        }
+        match (std::fs::read_to_string(path), Db::open_default()) {
+            (Ok(json), Ok(db)) => match mstodo::import_list_json(&db, &json) {
+                Ok(r) => {
+                    println!(
+                        "--import-todo: created={} updated={} skipped={}",
+                        r.created,
+                        r.updated,
+                        r.skipped.len()
+                    )
+                }
+                Err(e) => eprintln!("--import-todo: {e}"),
+            },
+            (Err(e), _) => eprintln!("--import-todo: read failed: {e}"),
+            (_, Err(e)) => eprintln!("--import-todo: db open failed: {e}"),
+        }
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--notify") {
         let _ = toast::ensure_identity();
         run_notify_once();
         return Ok(());
     }
-    if args.iter().any(|a| a == "--notify-test") {
+    if let Some(i) = args.iter().position(|a| a == "--notify-test") {
         let _ = toast::ensure_identity();
-        run_notify_test();
+        let mode = args.get(i + 1).map(String::as_str).unwrap_or("");
+        run_notify_test(mode);
         return Ok(());
     }
     if let Some(uri) = args.iter().find(|a| a.starts_with("vector://")) {
@@ -211,15 +236,47 @@ fn run_notify_once() {
         }
     };
     let settings = db.notification_settings().unwrap_or_default();
-    let wake = notify::next_wake(now, &settings);
-    let _ = toast::schedule_wake(wake);
-
+    let fire = now.format("%Y-%m-%dT%H:%M:%S").to_string();
     let today = now.date();
     let _ = db.generate_recurrences(today);
+
+    // Reminders: claim, toast, expire old ones. Bypass ambient cap.
+    if let Ok(due) = db.list_due_reminders(&fire) {
+        for (id, ref_key) in notify::expired_reminders(&due, now) {
+            let _ = db.claim_reminder(id, ref_key, &fire);
+        }
+        let claimed: Vec<(i64, String)> = Vec::new();
+        let reminders = notify::plan_reminders(&due, now, &settings, &claimed);
+        if reminders.len() == 1 && reminders[0].subject_id.is_none() {
+            // Summary toast: claim all underlying, show once.
+            for r in &due {
+                let _ = db.claim_reminder(r.id, &r.remind_at, &fire);
+            }
+            let _ = toast::show(&reminders[0]);
+        } else {
+            for n in &reminders {
+                let Some(id) = n.subject_id else { continue };
+                let Some(ref_key) = n.ref_key.as_deref() else { continue };
+                if db.claim_reminder(id, ref_key, &fire).unwrap_or(false) && toast::show(n).is_err() {
+                    let _ = db.release_reminder_claim(id, ref_key);
+                }
+            }
+        }
+    }
+
+    let pending: Vec<chrono::NaiveDateTime> = db
+        .next_pending_remind_at(&fire)
+        .ok()
+        .flatten()
+        .and_then(|s| chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M:%S").ok())
+        .into_iter()
+        .collect();
+    let wake = notify::next_wake_with(now, &settings, &pending);
+    let _ = toast::schedule_wake(wake);
+
     let shown = db.notification_shown_today(today).unwrap_or_default();
     let input = plan_input_from_db(&db, today, shown, false, false);
     let notes = notify::plan(&input, now, &settings);
-    let fire = now.format("%Y-%m-%dT%H:%M:%S").to_string();
     for n in &notes {
         let _ = toast::show(n);
         let _ = db.log_notification(n.kind, n.subject_id, &fire, "shown");
@@ -230,40 +287,105 @@ fn run_notify_once() {
 /// Done deletes the row + its log + Action Center toast. Snooze applies a real 1h snooze (so
 /// you can confirm it holds) and only removes the Action Center entry; the next `--notify-test`
 /// clears leftover test rows/logs. Use Desktop/release exe so `vector://` hits the same database.
-fn run_notify_test() {
+fn run_notify_test(mode: &str) {
     let Ok(db) = Db::open_default() else {
         eprintln!("--notify-test: could not open database");
         return;
     };
     cleanup_notify_test(&db);
-    let today = Local::now().naive_local().date().to_string();
-    let id = match db.add_task(&models::NewTask {
-        title: toast::TOAST_TEST_TITLE.into(),
-        due_date: Some(today),
-        priority: "medium".into(),
-        ..Default::default()
-    }) {
-        Ok(id) => id,
-        Err(e) => {
-            eprintln!("--notify-test: insert failed: {e}");
+    let wall = Local::now().naive_local();
+    let today = wall.date().to_string();
+    let (kind, title, body, remind_at, count) = match mode {
+        "" | "due" => (
+            notify::Kind::DueTask,
+            "Due today".into(),
+            "Toast test — Done cleans up; Snooze keeps a real 1h snooze".into(),
+            None,
+            1usize,
+        ),
+        "reminder" => (
+            notify::Kind::Reminder,
+            "Reminder".into(),
+            format!("{} · due {}", toast::TOAST_TEST_TITLE, wall.format("%H:%M")),
+            Some(wall.format("%Y-%m-%dT%H:%M:%S").to_string()),
+            1,
+        ),
+        "missed" => {
+            let past = wall - chrono::Duration::minutes(40);
+            (
+                notify::Kind::Reminder,
+                "Missed reminder".into(),
+                format!("{} · was {}", toast::TOAST_TEST_TITLE, past.format("%H:%M")),
+                Some(past.format("%Y-%m-%dT%H:%M:%S").to_string()),
+                1,
+            )
+        }
+        "summary" => (
+            notify::Kind::Reminder,
+            "Reminders".into(),
+            "5 reminders while you were away".into(),
+            None,
+            5,
+        ),
+        "quiet" => {
+            eprintln!("--notify-test quiet: create a reminder inside quiet hours, then schtasks /Run after quiet end");
+            let id = db
+                .add_task(&models::NewTask {
+                    title: toast::TOAST_TEST_TITLE.into(),
+                    due_date: Some(today),
+                    priority: "medium".into(),
+                    remind_at: Some(wall.format("%Y-%m-%dT%H:%M:%S").to_string()),
+                    ..Default::default()
+                })
+                .unwrap_or(0);
+            println!("--notify-test quiet: inserted task id={id} with remind_at=now; planner stays quiet until quiet end");
+            return;
+        }
+        other => {
+            eprintln!("--notify-test: unknown mode `{other}` (due|reminder|missed|summary|quiet)");
             return;
         }
     };
+    let mut ids = Vec::new();
+    for i in 0..count {
+        let past = wall - chrono::Duration::minutes(10 + i as i64);
+        let id = match db.add_task(&models::NewTask {
+            title: toast::TOAST_TEST_TITLE.into(),
+            due_date: Some(today.clone()),
+            priority: "medium".into(),
+            remind_at: if kind == notify::Kind::Reminder {
+                Some(remind_at.clone().unwrap_or_else(|| past.format("%Y-%m-%dT%H:%M:%S").to_string()))
+            } else {
+                None
+            },
+            ..Default::default()
+        }) {
+            Ok(id) => id,
+            Err(e) => {
+                eprintln!("--notify-test: insert failed: {e}");
+                return;
+            }
+        };
+        ids.push(id);
+    }
+    let id = ids[0];
     let n = notify::Notification {
-        kind: notify::Kind::DueTask,
-        subject_id: Some(id),
-        title: "Due today".into(),
-        body: format!("Toast test (id {id}) — Done cleans up; Snooze keeps a real 1h snooze"),
+        kind,
+        subject_id: if count == 1 { Some(id) } else { None },
+        title,
+        body,
+        ref_key: remind_at,
         score: 0,
     };
     match toast::show_with_tag(&n, Some(toast::TOAST_TEST_TAG)) {
         Ok(()) => {
-            println!("--notify-test: showed toast for task id={id} title={}", toast::TOAST_TEST_TITLE);
-            println!("Done → delete task+log+toast. Snooze → real snooze_until + dismiss toast (re-run cleans).");
-            println!("Body click opens Vector only.");
+            println!("--notify-test {mode}: showed toast for task id(s)={ids:?}");
+            println!("Done / Snooze act on the task; body click opens Vector only.");
         }
         Err(e) => {
-            cleanup_notify_test_subject(&db, id);
+            for id in ids {
+                cleanup_notify_test_subject(&db, id);
+            }
             eprintln!("--notify-test: toast failed: {e}");
         }
     }
@@ -297,6 +419,8 @@ fn run_uri(uri: &str) {
         // Open is handled in main by falling through to the GUI.
         toast::UriAction::Open => {}
         toast::UriAction::Done(id) => {
+            // Stale Action Center button after delete: no-op, no log row.
+            let Ok(Some(title)) = db.task_title(id) else { return };
             // Separate process: no dialog — stop and save the matching timer if any.
             if let Ok(Some(t)) = db.active_timer() {
                 if t.task_id == Some(id) {
@@ -304,17 +428,23 @@ fn run_uri(uri: &str) {
                     let _ = db.finish_timer(t.id, timer::default_minutes(secs) * 60);
                 }
             }
-            let test = db.task_title(id).ok().flatten().as_deref() == Some(toast::TOAST_TEST_TITLE);
+            let test = title.as_str() == toast::TOAST_TEST_TITLE;
             let _ = db.set_task_done(id, Some(&now));
             let _ = db.log_notification(notify::Kind::DueTask, Some(id), &now, "done");
             if test {
                 cleanup_notify_test_subject(&db, id);
             }
         }
-        toast::UriAction::Snooze(id) => {
-            let test = db.task_title(id).ok().flatten().as_deref() == Some(toast::TOAST_TEST_TITLE);
-            let until = (wall + chrono::Duration::hours(1)).format("%Y-%m-%dT%H:%M:%S").to_string();
+        toast::UriAction::Snooze { id, minutes } => {
+            let Ok(Some(title)) = db.task_title(id) else { return };
+            let test = title.as_str() == toast::TOAST_TEST_TITLE;
+            let until =
+                (wall + chrono::Duration::minutes(minutes)).format("%Y-%m-%dT%H:%M:%S").to_string();
             let _ = db.set_task_snooze_until(id, &until);
+            // Reminder snooze moves remind_at forward (absolute) and clears offset.
+            let _ = db.set_task_remind_at(id, Some(&until));
+            // Free the day's shown slot so the planner can re-notify after snooze_until.
+            let _ = db.clear_shown_notifications_for_subject(id, wall.date());
             let _ = db.log_notification(notify::Kind::DueTask, Some(id), &now, "snooze");
             if test {
                 // Real snooze_until stays on the row for inspection; drop Action Center + log
@@ -348,6 +478,13 @@ fn plan_input_from_db(
                 .snooze_until
                 .as_deref()
                 .and_then(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok()),
+            due_time: t.due_time.as_deref().and_then(|s| chrono::NaiveTime::parse_from_str(s, "%H:%M").ok()),
+            remind_at: t
+                .remind_at
+                .as_deref()
+                .and_then(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok()),
+            step_done: t.step_done,
+            step_total: t.step_total,
         })
         .collect();
     let mut habits = Vec::new();
@@ -370,6 +507,7 @@ fn plan_input_from_db(
         effort_logged,
         timer_running_since,
         shown_today: shown,
+        claimed_reminders: Vec::new(),
         focus_session_active,
         window_focused,
     }

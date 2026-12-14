@@ -29,19 +29,25 @@ pub fn show_with_tag(n: &Notification, tag: Option<&str>) -> Result<(), String> 
     #[cfg(windows)]
     {
         ensure_identity()?;
-        let with_actions = matches!(n.kind, Kind::DueTask | Kind::OverdueTask) && n.subject_id.is_some();
-        if with_actions {
-            let id = n.subject_id.unwrap();
-            show_winrt_toast(&n.title, &n.body, Some(id), tag)
-        } else {
-            show_winrt_toast(&n.title, &n.body, None, tag)
-        }
+        let buttons = match (n.kind, n.subject_id) {
+            (Kind::Reminder, Some(id)) => ToastButtons::Reminder(id),
+            (Kind::DueTask | Kind::OverdueTask, Some(id)) => ToastButtons::Due(id),
+            _ => ToastButtons::None,
+        };
+        show_winrt_toast(&n.title, &n.body, buttons, tag)
     }
     #[cfg(not(windows))]
     {
         let _ = (n, tag);
         Ok(())
     }
+}
+
+#[cfg(windows)]
+enum ToastButtons {
+    None,
+    Due(i64),
+    Reminder(i64),
 }
 
 /// Remove a tagged toast from Action Center (best-effort). Prevents a leftover Done button
@@ -196,17 +202,43 @@ pub fn schedule_wake(when: NaiveDateTime) -> Result<(), String> {
 }
 
 /// Handle `vector://done|snooze/<task_id>` and `vector://open` (best-effort).
+/// Reminder snooze may carry `?m=10` or `?m=60`; bare snooze means 60 minutes.
+/// Unknown `?m=` values are rejected.
 pub fn parse_uri(uri: &str) -> Option<UriAction> {
     let rest = uri.strip_prefix("vector://")?;
     let rest = rest.trim_end_matches('/');
     if rest.is_empty() || rest == "open" {
         return Some(UriAction::Open);
     }
-    let (kind, id) = rest.split_once('/')?;
-    let id: i64 = id.parse().ok()?;
+    let (kind, rest) = rest.split_once('/')?;
     match kind {
-        "done" => Some(UriAction::Done(id)),
-        "snooze" => Some(UriAction::Snooze(id)),
+        "done" => {
+            let id: i64 = rest.parse().ok()?;
+            Some(UriAction::Done(id))
+        }
+        "snooze" => {
+            let (id_part, minutes) = match rest.split_once('?') {
+                None => (rest, 60_i64),
+                Some((id_part, query)) => {
+                    let mut m: Option<i64> = None;
+                    for pair in query.split('&') {
+                        let (k, v) = pair.split_once('=')?;
+                        if k == "m" {
+                            let mins: i64 = v.parse().ok()?;
+                            if mins != 10 && mins != 60 {
+                                return None;
+                            }
+                            m = Some(mins);
+                        } else {
+                            return None;
+                        }
+                    }
+                    (id_part, m?)
+                }
+            };
+            let id: i64 = id_part.parse().ok()?;
+            Some(UriAction::Snooze { id, minutes })
+        }
         "open" => Some(UriAction::Open),
         _ => None,
     }
@@ -215,7 +247,7 @@ pub fn parse_uri(uri: &str) -> Option<UriAction> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UriAction {
     Done(i64),
-    Snooze(i64),
+    Snooze { id: i64, minutes: i64 },
     /// Open / focus the GUI (toast body click).
     Open,
 }
@@ -264,23 +296,30 @@ fn register_protocol(exe: &str) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn show_winrt_toast(title: &str, body: &str, task_id: Option<i64>, tag: Option<&str>) -> Result<(), String> {
+fn show_winrt_toast(title: &str, body: &str, buttons: ToastButtons, tag: Option<&str>) -> Result<(), String> {
     use windows::core::HSTRING;
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
     let title = toast_xml_escape(title);
     let body = toast_xml_escape(body);
-    let actions = if let Some(id) = task_id {
-        format!(
+    let actions = match buttons {
+        ToastButtons::Due(id) => format!(
             r#"
   <actions>
     <action content="Done" activationType="protocol" arguments="vector://done/{id}"/>
     <action content="Snooze 1h" activationType="protocol" arguments="vector://snooze/{id}"/>
   </actions>"#
-        )
-    } else {
-        String::new()
+        ),
+        ToastButtons::Reminder(id) => format!(
+            r#"
+  <actions>
+    <action content="Done" activationType="protocol" arguments="vector://done/{id}"/>
+    <action content="Snooze 10m" activationType="protocol" arguments="vector://snooze/{id}?m=10"/>
+    <action content="Snooze 1h" activationType="protocol" arguments="vector://snooze/{id}?m=60"/>
+  </actions>"#
+        ),
+        ToastButtons::None => String::new(),
     };
     // Body click opens the app; only the Done / Snooze buttons mutate the task.
     let launch = "vector://open";
@@ -338,7 +377,12 @@ mod tests {
     #[test]
     fn parse_uri_done_snooze_and_open() {
         assert_eq!(parse_uri("vector://done/42"), Some(UriAction::Done(42)));
-        assert_eq!(parse_uri("vector://snooze/7"), Some(UriAction::Snooze(7)));
+        assert_eq!(parse_uri("vector://snooze/7"), Some(UriAction::Snooze { id: 7, minutes: 60 }));
+        assert_eq!(parse_uri("vector://snooze/7?m=10"), Some(UriAction::Snooze { id: 7, minutes: 10 }));
+        assert_eq!(parse_uri("vector://snooze/7?m=60"), Some(UriAction::Snooze { id: 7, minutes: 60 }));
+        assert_eq!(parse_uri("vector://snooze/7?m=15"), None);
+        assert_eq!(parse_uri("vector://snooze/7?m=abc"), None);
+        assert_eq!(parse_uri("vector://snooze/7?x=1"), None);
         assert_eq!(parse_uri("vector://open"), Some(UriAction::Open));
         assert_eq!(parse_uri("vector://open/"), Some(UriAction::Open));
         assert_eq!(parse_uri("vector://"), Some(UriAction::Open));

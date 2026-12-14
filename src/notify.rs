@@ -13,6 +13,7 @@ pub enum Kind {
     MorningBriefing,
     EveningReview,
     TimerRunning,
+    Reminder,
 }
 
 impl Kind {
@@ -24,6 +25,7 @@ impl Kind {
             Kind::MorningBriefing => "morning_briefing",
             Kind::EveningReview => "evening_review",
             Kind::TimerRunning => "timer_running",
+            Kind::Reminder => "reminder",
         }
     }
 
@@ -35,6 +37,7 @@ impl Kind {
             "morning_briefing" => Some(Kind::MorningBriefing),
             "evening_review" => Some(Kind::EveningReview),
             "timer_running" => Some(Kind::TimerRunning),
+            "reminder" => Some(Kind::Reminder),
             _ => None,
         }
     }
@@ -47,6 +50,7 @@ impl Kind {
             Kind::MorningBriefing,
             Kind::EveningReview,
             Kind::TimerRunning,
+            Kind::Reminder,
         ]
     }
 }
@@ -58,6 +62,8 @@ pub struct Notification {
     pub title: String,
     pub body: String,
     pub score: i32,
+    /// Occurrence key for reminder claims (`remind_at` string).
+    pub ref_key: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +75,8 @@ pub struct Settings {
     pub sound_enabled: bool,
     /// Default focus length when starting a timer (minutes).
     pub default_timer_mins: u32,
+    /// Default minutes before due for a new timed task; `None` = never auto-remind.
+    pub default_remind_offset_min: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -79,6 +87,7 @@ pub struct EnabledMap {
     pub morning_briefing: bool,
     pub evening_review: bool,
     pub timer_running: bool,
+    pub reminder: bool,
 }
 
 impl Default for Settings {
@@ -94,9 +103,11 @@ impl Default for Settings {
                 morning_briefing: true,
                 evening_review: true,
                 timer_running: true,
+                reminder: true,
             },
             sound_enabled: true,
             default_timer_mins: 25,
+            default_remind_offset_min: Some(0),
         }
     }
 }
@@ -110,6 +121,7 @@ impl Settings {
             Kind::MorningBriefing => self.enabled.morning_briefing,
             Kind::EveningReview => self.enabled.evening_review,
             Kind::TimerRunning => self.enabled.timer_running,
+            Kind::Reminder => self.enabled.reminder,
         }
     }
 
@@ -121,6 +133,7 @@ impl Settings {
             Kind::MorningBriefing => self.enabled.morning_briefing = on,
             Kind::EveningReview => self.enabled.evening_review = on,
             Kind::TimerRunning => self.enabled.timer_running = on,
+            Kind::Reminder => self.enabled.reminder = on,
         }
     }
 
@@ -144,6 +157,7 @@ impl Settings {
             enabled,
             sound_enabled,
             default_timer_mins: default_timer_mins.clamp(1, 240) as u32,
+            default_remind_offset_min: Some(0),
         }
     }
 }
@@ -151,13 +165,14 @@ impl Settings {
 impl Serialize for EnabledMap {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
-        let mut m = serializer.serialize_map(Some(6))?;
+        let mut m = serializer.serialize_map(Some(7))?;
         m.serialize_entry("due_task", &self.due_task)?;
         m.serialize_entry("overdue_task", &self.overdue_task)?;
         m.serialize_entry("habit_at_risk", &self.habit_at_risk)?;
         m.serialize_entry("morning_briefing", &self.morning_briefing)?;
         m.serialize_entry("evening_review", &self.evening_review)?;
         m.serialize_entry("timer_running", &self.timer_running)?;
+        m.serialize_entry("reminder", &self.reminder)?;
         m.end()
     }
 }
@@ -178,6 +193,8 @@ impl<'de> Deserialize<'de> for EnabledMap {
             evening_review: bool,
             #[serde(default = "true_fn")]
             timer_running: bool,
+            #[serde(default = "true_fn")]
+            reminder: bool,
         }
         fn true_fn() -> bool {
             true
@@ -190,6 +207,7 @@ impl<'de> Deserialize<'de> for EnabledMap {
             morning_briefing: r.morning_briefing,
             evening_review: r.evening_review,
             timer_running: r.timer_running,
+            reminder: r.reminder,
         })
     }
 }
@@ -207,6 +225,14 @@ pub struct TaskSnap {
     pub done: bool,
     pub priority: String,
     pub snooze_until: Option<NaiveDateTime>,
+    pub remind_at: Option<NaiveDateTime>,
+    /// Carried for callers that build reminder copy without a second DB round-trip.
+    #[allow(dead_code)]
+    pub due_time: Option<NaiveTime>,
+    #[allow(dead_code)]
+    pub step_done: i64,
+    #[allow(dead_code)]
+    pub step_total: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -226,6 +252,9 @@ pub struct PlanInput {
     pub timer_running_since: Option<NaiveDateTime>,
     /// Kinds already shown/acted on today (for de-dupe / budget).
     pub shown_today: Vec<(Kind, Option<i64>)>,
+    /// Claimed reminder refs `(task_id, remind_at)` for a pure planner (see [`plan_reminders`]).
+    #[allow(dead_code)]
+    pub claimed_reminders: Vec<(i64, String)>,
     pub focus_session_active: bool,
     pub window_focused: bool,
 }
@@ -259,8 +288,10 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
             if t.snooze_until.is_some_and(|u| u > now) {
                 continue;
             }
+            let has_reminder_today = t.remind_at.is_some_and(|r| r.date() == today);
             if due == today
                 && settings.enabled(Kind::DueTask)
+                && !has_reminder_today
                 && !already(&input.shown_today, Kind::DueTask, Some(t.id))
             {
                 let score = priority_score(&t.priority) + 10;
@@ -269,6 +300,7 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
                     subject_id: Some(t.id),
                     title: "Due today".into(),
                     body: t.title.clone(),
+                    ref_key: None,
                     score,
                 });
             } else if due < today
@@ -281,6 +313,7 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
                     subject_id: Some(t.id),
                     title: format!("Overdue · {days}d"),
                     body: t.title.clone(),
+                    ref_key: None,
                     score: priority_score(&t.priority) + 20 + days.min(10),
                 });
             }
@@ -300,6 +333,7 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
                     subject_id: Some(h.id),
                     title: "Habit at risk".into(),
                     body: format!("{} · need {need} more, {remaining_days} day(s) left", h.name),
+                    ref_key: None,
                     score: 25 + need as i32,
                 });
             }
@@ -318,6 +352,7 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
                 subject_id: None,
                 title: "Morning briefing".into(),
                 body: format!("{due_n} due today, {overdue_n} overdue"),
+                ref_key: None,
                 score: 15,
             });
         }
@@ -345,6 +380,7 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
                 subject_id: None,
                 title: "Evening review".into(),
                 body: parts.join(" · "),
+                ref_key: None,
                 score: 12,
             });
         }
@@ -359,6 +395,7 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
                     subject_id: None,
                     title: "Timer still running".into(),
                     body: format!("{hours}h — save or discard?"),
+                    ref_key: None,
                     score: 30,
                 });
             }
@@ -419,6 +456,121 @@ pub fn next_wake(now: NaiveDateTime, settings: &Settings) -> NaiveDateTime {
     candidates.into_iter().min().unwrap_or(now + Duration::hours(1))
 }
 
+fn defer_past_quiet(when: NaiveDateTime, settings: &Settings) -> NaiveDateTime {
+    let (Some(qs), Some(qe)) = (settings.quiet_start, settings.quiet_end) else {
+        return when;
+    };
+    if !in_quiet_hours(when.time(), Some(qs), Some(qe)) {
+        return when;
+    }
+    let mut day = when.date();
+    if qs > qe && when.time() >= qs {
+        day += Duration::days(1);
+    }
+    day.and_time(qe)
+}
+
+/// Like [`next_wake`], but also considers upcoming reminder instants (deferred past quiet hours).
+pub fn next_wake_with(now: NaiveDateTime, settings: &Settings, reminders: &[NaiveDateTime]) -> NaiveDateTime {
+    let mut c = vec![next_wake(now, settings)];
+    if let Some(r) = reminders.iter().filter(|r| **r > now).min() {
+        c.push(defer_past_quiet(*r, settings));
+    }
+    c.into_iter().min().unwrap_or(now + Duration::hours(1)).max(now + Duration::minutes(1))
+}
+
+#[derive(Clone, Debug)]
+pub struct DueReminder {
+    pub id: i64,
+    pub remind_at: String,
+    pub title: String,
+    pub due_time: Option<String>,
+    pub step_done: i64,
+    pub step_total: i64,
+}
+
+/// Build reminder toasts for due `remind_at` values. Bypasses the daily cap.
+/// Multiple items collapse to one summary when more than 3 (quiet-hours / sleep backlog).
+pub fn plan_reminders(
+    due: &[DueReminder],
+    now: NaiveDateTime,
+    settings: &Settings,
+    claimed: &[(i64, String)],
+) -> Vec<Notification> {
+    if !settings.enabled(Kind::Reminder) {
+        return Vec::new();
+    }
+    if in_quiet_hours(now.time(), settings.quiet_start, settings.quiet_end) {
+        return Vec::new();
+    }
+    let mut pending: Vec<(DueReminder, i64)> = Vec::new();
+    for r in due {
+        if claimed.iter().any(|(cid, ref_key)| *cid == r.id && ref_key == &r.remind_at) {
+            continue;
+        }
+        let Ok(at) = NaiveDateTime::parse_from_str(&r.remind_at, "%Y-%m-%dT%H:%M:%S") else {
+            continue;
+        };
+        let age_min = (now - at).num_minutes();
+        if age_min > 24 * 60 {
+            continue;
+        }
+        pending.push((r.clone(), age_min));
+    }
+    if pending.is_empty() {
+        return Vec::new();
+    }
+    if pending.len() > 3 {
+        let n = pending.len();
+        return vec![Notification {
+            kind: Kind::Reminder,
+            subject_id: None,
+            title: "Reminders".into(),
+            body: format!("{n} reminders while you were away"),
+            ref_key: None,
+            score: 40,
+        }];
+    }
+    pending
+        .into_iter()
+        .map(|(r, age_min)| {
+            let mut body = r.title;
+            if let Some(t) = r.due_time {
+                body = format!("{body} · due {t}");
+            }
+            if r.step_total > 0 {
+                body = format!("{body} · {}/{} steps", r.step_done, r.step_total);
+            }
+            let (title, body) = if age_min >= 5 {
+                let was = NaiveDateTime::parse_from_str(&r.remind_at, "%Y-%m-%dT%H:%M:%S")
+                    .map(|d| d.format("%H:%M").to_string())
+                    .unwrap_or_default();
+                ("Missed reminder".into(), format!("{body} · was {was}"))
+            } else {
+                ("Reminder".into(), body)
+            };
+            Notification {
+                kind: Kind::Reminder,
+                subject_id: Some(r.id),
+                title,
+                body,
+                ref_key: Some(r.remind_at),
+                score: 50,
+            }
+        })
+        .collect()
+}
+
+/// Reminders older than 24h should be claimed silently as expired.
+pub fn expired_reminders(due: &[DueReminder], now: NaiveDateTime) -> Vec<(i64, &str)> {
+    due.iter()
+        .filter_map(|r| {
+            let at = NaiveDateTime::parse_from_str(&r.remind_at, "%Y-%m-%dT%H:%M:%S").ok()?;
+            ((now - at).num_minutes() > 24 * 60).then_some((r.id, r.remind_at.as_str()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,6 +586,7 @@ mod tests {
             effort_logged: true,
             timer_running_since: None,
             shown_today: vec![],
+            claimed_reminders: vec![],
             focus_session_active: false,
             window_focused: false,
         }
@@ -450,6 +603,10 @@ mod tests {
                 done: false,
                 priority: "high".into(),
                 snooze_until: None,
+                due_time: None,
+                remind_at: None,
+                step_done: 0,
+                step_total: 0,
             },
             TaskSnap {
                 id: 2,
@@ -458,6 +615,10 @@ mod tests {
                 done: false,
                 priority: "medium".into(),
                 snooze_until: None,
+                due_time: None,
+                remind_at: None,
+                step_done: 0,
+                step_total: 0,
             },
         ];
         let settings = Settings { daily_cap: 1, ..Settings::default() };
@@ -489,6 +650,10 @@ mod tests {
             done: false,
             priority: "high".into(),
             snooze_until: None,
+                due_time: None,
+                remind_at: None,
+                step_done: 0,
+                step_total: 0,
         }];
         let settings = Settings::default(); // 22:00–07:00
         assert!(plan(&input, dt("2026-03-05 23:00"), &settings).is_empty());
@@ -503,7 +668,11 @@ mod tests {
             due_date: Some(NaiveDate::from_ymd_opt(2026, 3, 5).unwrap()),
             done: false,
             priority: "high".into(),
-            snooze_until: Some(dt("2026-03-05 12:00")),
+            due_time: None,
+                remind_at: None,
+                step_done: 0,
+                step_total: 0,
+                snooze_until: Some(dt("2026-03-05 12:00")),
         }];
         let mut settings = Settings::default();
         settings.enabled.morning_briefing = false;
@@ -511,6 +680,73 @@ mod tests {
         assert!(plan(&input, dt("2026-03-05 10:00"), &settings).is_empty());
         let after = plan(&input, dt("2026-03-05 12:01"), &settings);
         assert!(after.iter().any(|n| n.kind == Kind::DueTask && n.subject_id == Some(1)));
+    }
+
+    #[test]
+    fn snoozed_due_renotifies_after_shown_cleared() {
+        // Production path: snooze clears today's shown row; after snooze_until the task can fire again.
+        let mut input = empty_input();
+        input.tasks = vec![TaskSnap {
+            id: 1,
+            title: "X".into(),
+            due_date: Some(NaiveDate::from_ymd_opt(2026, 3, 5).unwrap()),
+            done: false,
+            priority: "high".into(),
+            due_time: None,
+                remind_at: None,
+                step_done: 0,
+                step_total: 0,
+                snooze_until: Some(dt("2026-03-05 11:00")),
+        }];
+        let mut settings = Settings::default();
+        settings.enabled.morning_briefing = false;
+        settings.enabled.evening_review = false;
+        // Still snoozed — blocked even with empty shown.
+        assert!(plan(&input, dt("2026-03-05 10:30"), &settings).is_empty());
+        // After expiry with no shown row (cleared on snooze) — fires.
+        input.tasks[0].snooze_until = Some(dt("2026-03-05 11:00"));
+        let after = plan(&input, dt("2026-03-05 11:01"), &settings);
+        assert!(after.iter().any(|n| n.kind == Kind::DueTask && n.subject_id == Some(1)));
+        // A lingering shown row would still block (cap/de-dupe); clear_shown is required.
+        input.shown_today = vec![(Kind::DueTask, Some(1))];
+        assert!(plan(&input, dt("2026-03-05 11:01"), &settings).is_empty());
+    }
+
+    #[test]
+    fn done_and_snooze_actions_do_not_fill_shown_today_for_cap() {
+        // Cap uses shown_today.len(); only action=shown rows should be present in that vec.
+        let mut input = empty_input();
+        input.tasks = vec![
+            TaskSnap {
+                id: 1,
+                title: "A".into(),
+                due_date: Some(NaiveDate::from_ymd_opt(2026, 3, 5).unwrap()),
+                done: false,
+                priority: "high".into(),
+                snooze_until: None,
+                due_time: None,
+                remind_at: None,
+                step_done: 0,
+                step_total: 0,
+            },
+            TaskSnap {
+                id: 2,
+                title: "B".into(),
+                due_date: Some(NaiveDate::from_ymd_opt(2026, 3, 5).unwrap()),
+                done: false,
+                priority: "high".into(),
+                snooze_until: None,
+                due_time: None,
+                remind_at: None,
+                step_done: 0,
+                step_total: 0,
+            },
+        ];
+        // One real shown; Done/Snooze must not appear in shown_today (db filters them).
+        input.shown_today = vec![(Kind::DueTask, Some(99))];
+        let settings = Settings { daily_cap: 1, ..Settings::default() };
+        let got = plan(&input, dt("2026-03-05 10:00"), &settings);
+        assert!(got.is_empty(), "cap 1 with one shown leaves no room");
     }
 
     #[test]
@@ -524,6 +760,10 @@ mod tests {
             done: false,
             priority: "high".into(),
             snooze_until: None,
+                due_time: None,
+                remind_at: None,
+                step_done: 0,
+                step_total: 0,
         }];
         assert!(plan(&input, dt("2026-03-05 10:00"), &Settings::default()).is_empty());
     }

@@ -45,6 +45,7 @@ pub enum Act {
     Toggle(i64, bool),
     Delete(i64),
     Schedule(i64),
+    Details(i64),
     Select(usize),
     StartTimer(i64),
     StopTimer,
@@ -111,8 +112,26 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
             if timing {
                 theme::pill(ui, "timing", theme::TEAL);
             }
+            if t.has_notes() {
+                theme::pill(ui, "note", theme::TEXT_2);
+            }
+            if t.step_total > 0 {
+                theme::pill(ui, &format!("{}/{}", t.step_done, t.step_total), theme::TEXT_2);
+            }
+            if t.remind_at.is_some() && t.done_at.is_none() {
+                theme::pill(ui, "bell", theme::TEAL);
+            }
+            if !opts.focus_mode {
+                for tag in t.tags.split_whitespace().take(2) {
+                    theme::pill(ui, tag, theme::TEXT_2);
+                }
+                let extra = t.tags.split_whitespace().count().saturating_sub(2);
+                if extra > 0 {
+                    theme::pill(ui, &format!("+{extra}"), theme::TEXT_2);
+                }
+            }
             if let Some(due) = &t.due_date {
-                let (text, color) = due_label(due, cache.today);
+                let (text, color) = due_label(due, t.due_time.as_deref(), cache.today);
                 ui.label(RichText::new(text).size(12.0).color(color));
             }
             if reserve_actions {
@@ -122,6 +141,9 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
                     }
                     if small_button(ui, "Delete", theme::DANGER) {
                         acts.push(Act::Delete(t.id));
+                    }
+                    if small_button(ui, "Details", theme::TEXT_2) {
+                        acts.push(Act::Details(t.id));
                     }
                     if small_button(ui, "Schedule", theme::TEXT_2) {
                         acts.push(Act::Schedule(t.id));
@@ -167,6 +189,11 @@ pub fn apply(app: &mut App, acts: Vec<Act>) {
                     app.overlay = Overlay::Schedule(ScheduleState::new(t));
                 }
             }
+            Act::Details(id) => {
+                if let Some(st) = crate::ui::details::DetailsState::open(app, id) {
+                    app.overlay = Overlay::Details(st);
+                }
+            }
             Act::Select(i) => app.selected = Some(i),
             Act::StartTimer(id) => app.start_timer(id),
             Act::StopTimer => app.open_stop_timer(),
@@ -179,16 +206,17 @@ fn small_button(ui: &mut Ui, text: &str, color: Color32) -> bool {
 }
 
 /// Due text and colour shared by Today / Inbox rows and the Goals task list.
-pub fn due_label(due: &str, today: NaiveDate) -> (String, Color32) {
+pub fn due_label(due: &str, due_time: Option<&str>, today: NaiveDate) -> (String, Color32) {
     let Ok(d) = due.parse::<NaiveDate>() else { return (due.to_string(), theme::MUTED) };
+    let time = due_time.map(|t| format!(" {t}")).unwrap_or_default();
     if d < today {
-        (format!("overdue · {}", d.format("%b %-d")), theme::DANGER)
+        (format!("overdue · {}{time}", d.format("%b %-d")), theme::DANGER)
     } else if d == today {
-        ("today".into(), theme::TEAL)
+        (format!("today{time}"), theme::TEAL)
     } else if d == today + Duration::days(1) {
-        ("tomorrow".into(), theme::MUTED)
+        (format!("tomorrow{time}"), theme::MUTED)
     } else {
-        (d.format("%b %-d").to_string(), theme::MUTED)
+        (format!("{}{time}", d.format("%b %-d")), theme::MUTED)
     }
 }
 

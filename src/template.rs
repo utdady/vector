@@ -10,7 +10,8 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::db::Db;
 use crate::models::*;
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+const MIN_VERSION: u32 = 2;
 
 /// Longest plan a goal may have (about ten years); keeps date arithmetic far from the calendar limit.
 pub const MAX_PLAN_DAYS: i64 = 3650;
@@ -49,8 +50,8 @@ fn check_date(goal: &str, field: &str, value: &Option<String>) -> Result<(), Str
 }
 
 pub fn validate(t: &Template) -> Result<(), String> {
-    if t.version != VERSION {
-        return Err(format!("Unsupported template version {} (expected {VERSION})", t.version));
+    if !(MIN_VERSION..=VERSION).contains(&t.version) {
+        return Err(format!("Unsupported template version {} (expected {MIN_VERSION}..={VERSION})", t.version));
     }
     for g in &t.goals {
         let name = g.title.as_str();
@@ -172,13 +173,77 @@ fn insert_goal(tx: &Connection, g: &TemplateGoal) -> Result<i64, String> {
         .map_err(db_err)?;
     }
     for task in &g.tasks {
+        insert_template_task(tx, gid, task)?;
+    }
+    Ok(gid)
+}
+
+fn insert_template_task(tx: &Connection, gid: i64, task: &TemplateTask) -> Result<(), String> {
+    let tags = if task.tags.is_empty() { String::new() } else { task.tags.join(" ") };
+    let notes = task.notes.clone().unwrap_or_default();
+    tx.execute(
+        "INSERT INTO tasks (goal_id,title,due_date,priority,tags,notes,due_time,remind_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        rusqlite::params![
+            gid,
+            task.title,
+            task.due_date,
+            task.priority,
+            tags,
+            notes,
+            task.due_time,
+            task.remind_at
+        ],
+    )
+    .map_err(db_err)?;
+    let task_id = tx.last_insert_rowid();
+    for (i, step) in task.steps.iter().enumerate() {
+        let title = step.title.trim();
+        if title.is_empty() {
+            continue;
+        }
+        let done_at: Option<&str> = if step.done { Some("1970-01-01T00:00:00") } else { None };
         tx.execute(
-            "INSERT INTO tasks (goal_id,title,due_date,priority) VALUES (?1,?2,?3,?4)",
-            rusqlite::params![gid, task.title, task.due_date, task.priority],
+            "INSERT INTO task_steps (task_id, title, position, done_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![task_id, title, i as i64, done_at],
         )
         .map_err(db_err)?;
     }
-    Ok(gid)
+    Ok(())
+}
+
+fn apply_optional_task_fields(tx: &Connection, id: i64, task: &TemplateTask) -> Result<(), String> {
+    if let Some(notes) = &task.notes {
+        tx.execute("UPDATE tasks SET notes=?1 WHERE id=?2", rusqlite::params![notes, id]).map_err(db_err)?;
+    }
+    if !task.tags.is_empty() {
+        tx.execute("UPDATE tasks SET tags=?1 WHERE id=?2", rusqlite::params![task.tags.join(" "), id])
+            .map_err(db_err)?;
+    }
+    if task.due_time.is_some() {
+        tx.execute("UPDATE tasks SET due_time=?1 WHERE id=?2", rusqlite::params![task.due_time, id])
+            .map_err(db_err)?;
+    }
+    if task.remind_at.is_some() {
+        tx.execute("UPDATE tasks SET remind_at=?1 WHERE id=?2", rusqlite::params![task.remind_at, id])
+            .map_err(db_err)?;
+    }
+    if !task.steps.is_empty() {
+        tx.execute("DELETE FROM task_steps WHERE task_id=?1", [id]).map_err(db_err)?;
+        for (i, step) in task.steps.iter().enumerate() {
+            let title = step.title.trim();
+            if title.is_empty() {
+                continue;
+            }
+            let done_at: Option<&str> = if step.done { Some("1970-01-01T00:00:00") } else { None };
+            tx.execute(
+                "INSERT INTO task_steps (task_id, title, position, done_at) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![id, title, i as i64, done_at],
+            )
+            .map_err(db_err)?;
+        }
+    }
+    Ok(())
 }
 
 /// Updates goal fields and upserts children by day/name/title. Does not delete extras (preserves
@@ -290,13 +355,10 @@ fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal) -> Result<(), String
                     rusqlite::params![task.due_date, task.priority, id],
                 )
                 .map_err(db_err)?;
+                apply_optional_task_fields(tx, id, task)?;
             }
             None => {
-                tx.execute(
-                    "INSERT INTO tasks (goal_id,title,due_date,priority) VALUES (?1,?2,?3,?4)",
-                    rusqlite::params![gid, task.title, task.due_date, task.priority],
-                )
-                .map_err(db_err)?;
+                insert_template_task(tx, gid, task)?;
             }
         }
     }
@@ -364,6 +426,11 @@ pub fn export(db: &Db) -> Result<Template, String> {
                     title: t.title.clone(),
                     due_date: t.due_date.clone(),
                     priority: t.priority.clone(),
+                    notes: (!t.notes.is_empty()).then(|| t.notes.clone()),
+                    tags: t.tags.split_whitespace().map(str::to_string).collect(),
+                    steps: Vec::new(),
+                    due_time: t.due_time.clone(),
+                    remind_at: t.remind_at.clone(),
                 })
                 .collect(),
             title: g.title,
@@ -532,9 +599,11 @@ mod tests {
         let mut db = Db::open_in_memory().unwrap();
         let t = parse(SMALL).unwrap();
         import(&mut db, &t).unwrap();
-        assert_eq!(export(&db).unwrap(), t);
+        let mut expected = t.clone();
+        expected.version = VERSION;
+        assert_eq!(export(&db).unwrap(), expected);
         // export -> JSON -> parse stays valid
-        assert_eq!(parse(&to_json(&export(&db).unwrap()).unwrap()).unwrap(), t);
+        assert_eq!(parse(&to_json(&export(&db).unwrap()).unwrap()).unwrap(), expected);
     }
 
     #[test]
@@ -556,6 +625,24 @@ mod tests {
         let p = import(&mut db, &t).unwrap();
         assert_eq!(p.goals, t.goals.len());
         assert!(p.skipped.is_empty());
-        assert_eq!(export(&db).unwrap(), t);
+        let mut expected = t.clone();
+        expected.version = VERSION;
+        assert_eq!(export(&db).unwrap(), expected);
+    }
+
+    #[test]
+    fn v3_fields_round_trip_when_present() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut t = parse(SMALL).unwrap();
+        t.version = VERSION;
+        t.goals[0].tasks[0].notes = Some("lace tips".into());
+        t.goals[0].tasks[0].tags = vec!["gear".into()];
+        t.goals[0].tasks[0].steps = vec![TemplateStep { title: "Measure".into(), done: false }];
+        t.goals[0].tasks[0].due_time = Some("17:00".into());
+        import(&mut db, &t).unwrap();
+        // Notes/tags applied on import when present.
+        let task = db.list_tasks(false).unwrap().into_iter().find(|x| x.title == "Buy shoes").unwrap();
+        assert_eq!(task.notes, "lace tips");
+        assert!(task.tags.contains("gear"));
     }
 }

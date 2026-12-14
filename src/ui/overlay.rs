@@ -42,6 +42,7 @@ pub enum Overlay {
     NewGoal(NewGoalState),
     Area(AreaState),
     StopTimer(StopTimerState),
+    Details(crate::ui::details::DetailsState),
 }
 
 pub struct QuickAddState {
@@ -329,6 +330,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 app.overlay = Overlay::StopTimer(st);
             }
         }
+        Overlay::Details(st) => {
+            app.overlay = crate::ui::details::show(app, ctx, st);
+        }
         Overlay::None => {}
     }
 }
@@ -491,7 +495,8 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                 let color = match t.kind {
                     Kind::Priority => theme::AMBER,
                     Kind::Tag => theme::ACCENT_TEXT,
-                    Kind::Date => theme::TEAL,
+                    Kind::Date | Kind::Time => theme::TEAL,
+                    Kind::Remind => theme::ACCENT_TEXT,
                 };
                 job.append(&text[t.range.clone()], 0.0, TextFormat { color, ..plain.clone() });
                 at = t.range.end;
@@ -773,6 +778,23 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                 input.request_focus();
             }
             Some(0) => {
+                let due_time = parsed.time.map(|t| t.format("%H:%M").to_string());
+                let (remind_at, remind_offset_min) = match (&parsed.remind, parsed.due, parsed.time) {
+                    (Some(crate::quickadd::RemindSpec::Off), _, _) => (None, None),
+                    (Some(crate::quickadd::RemindSpec::BeforeDue { minutes }), Some(due), time) => {
+                        let t = time.unwrap_or_else(|| chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap());
+                        let at = (due.and_time(t) - chrono::Duration::minutes(*minutes))
+                            .format("%Y-%m-%dT%H:%M:%S")
+                            .to_string();
+                        (Some(at), Some(*minutes))
+                    }
+                    (None, Some(due), Some(time)) => {
+                        // Default: remind at due time when a time token is present.
+                        let at = due.and_time(time).format("%Y-%m-%dT%H:%M:%S").to_string();
+                        (Some(at), Some(0))
+                    }
+                    _ => (None, None),
+                };
                 let task = NewTask {
                     goal_id: goal,
                     milestone_id: None,
@@ -780,6 +802,10 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                     due_date: parsed.due.map(|d| d.to_string()),
                     priority: parsed.priority.unwrap_or("medium").to_string(),
                     tags: parsed.tags.join(" "),
+                    due_time,
+                    remind_at,
+                    remind_offset_min,
+                    ..Default::default()
                 };
                 let instance_only = st.recurrence_id.is_some() && st.edit_scope == EditScope::Instance;
                 let following = st.recurrence_id.is_some() && st.edit_scope == EditScope::Following;

@@ -171,8 +171,95 @@ ALTER TABLE tasks ADD COLUMN snooze_until TEXT;
 ALTER TABLE notification_settings ADD COLUMN default_timer_mins INTEGER NOT NULL DEFAULT 25;
 ";
 
+/// Rebuild `tasks` with AUTOINCREMENT so deleted ids are never reused, plus a delete trigger
+/// that clears stale toast log rows. Applied with `foreign_keys=OFF` outside the transaction.
+const SCHEMA_V8: &str = "
+CREATE TABLE tasks_v8 (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal_id         INTEGER REFERENCES goals(id) ON DELETE SET NULL,
+    milestone_id    INTEGER REFERENCES milestones(id) ON DELETE SET NULL,
+    title           TEXT NOT NULL,
+    due_date        TEXT,
+    priority        TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('high','medium','low')),
+    tags            TEXT NOT NULL DEFAULT '',
+    done_at         TEXT,
+    recurrence_id   INTEGER REFERENCES recurrences(id) ON DELETE SET NULL,
+    occurrence_date TEXT,
+    detached        INTEGER NOT NULL DEFAULT 0,
+    snooze_until    TEXT
+);
+INSERT INTO tasks_v8 (id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
+                      recurrence_id,occurrence_date,detached,snooze_until)
+SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
+       recurrence_id,occurrence_date,detached,snooze_until FROM tasks;
+DROP TABLE tasks;
+ALTER TABLE tasks_v8 RENAME TO tasks;
+CREATE INDEX idx_tasks_open ON tasks(done_at, due_date);
+CREATE UNIQUE INDEX idx_tasks_occurrence ON tasks(recurrence_id, occurrence_date)
+    WHERE recurrence_id IS NOT NULL AND occurrence_date IS NOT NULL;
+UPDATE sqlite_sequence SET seq = seq + 100 WHERE name = 'tasks';
+CREATE TRIGGER trg_tasks_delete_log AFTER DELETE ON tasks BEGIN
+    DELETE FROM notification_log
+     WHERE subject_id = OLD.id AND kind IN ('due_task','overdue_task','reminder');
+END;
+DELETE FROM notification_log
+ WHERE kind IN ('due_task','overdue_task') AND subject_id IS NOT NULL
+   AND subject_id NOT IN (SELECT id FROM tasks);
+";
+
+/// Notes on tasks and series templates.
+const SCHEMA_V9: &str = "
+ALTER TABLE tasks       ADD COLUMN notes TEXT NOT NULL DEFAULT '';
+ALTER TABLE recurrences ADD COLUMN notes TEXT NOT NULL DEFAULT '';
+";
+
+/// Flat one-level checklist steps for tasks and series templates.
+const SCHEMA_V10: &str = "
+CREATE TABLE task_steps (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id    INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    title      TEXT NOT NULL CHECK (length(trim(title)) > 0),
+    position   INTEGER NOT NULL DEFAULT 0,
+    done_at    TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now','localtime'))
+);
+CREATE INDEX idx_task_steps_task ON task_steps(task_id, position);
+CREATE TABLE recurrence_steps (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    recurrence_id INTEGER NOT NULL REFERENCES recurrences(id) ON DELETE CASCADE,
+    title         TEXT NOT NULL CHECK (length(trim(title)) > 0),
+    position      INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_recurrence_steps ON recurrence_steps(recurrence_id, position);
+";
+
+/// Optional local due time (HH:MM); display/sort only until reminder PR.
+const SCHEMA_V11: &str = "
+ALTER TABLE tasks       ADD COLUMN due_time TEXT;
+ALTER TABLE recurrences ADD COLUMN due_time TEXT;
+";
+
+/// Timed reminders, claim refs, and default offset setting.
+const SCHEMA_V12: &str = "
+ALTER TABLE tasks ADD COLUMN remind_at         TEXT;
+ALTER TABLE tasks ADD COLUMN remind_offset_min INTEGER;
+ALTER TABLE recurrences ADD COLUMN remind_offset_min INTEGER;
+ALTER TABLE notification_settings ADD COLUMN default_remind_offset_min INTEGER DEFAULT 0;
+ALTER TABLE notification_log ADD COLUMN ref TEXT;
+CREATE UNIQUE INDEX idx_notification_log_ref ON notification_log(kind, subject_id, ref) WHERE ref IS NOT NULL;
+CREATE INDEX idx_tasks_remind ON tasks(remind_at) WHERE remind_at IS NOT NULL AND done_at IS NULL;
+";
+
+/// External ids for Microsoft To Do (and similar) re-import.
+const SCHEMA_V13: &str = "
+ALTER TABLE tasks ADD COLUMN ext_source TEXT;
+ALTER TABLE tasks ADD COLUMN ext_id TEXT;
+CREATE UNIQUE INDEX idx_tasks_ext ON tasks(ext_source, ext_id)
+    WHERE ext_source IS NOT NULL AND ext_id IS NOT NULL;
+";
+
 /// The newest schema version this build can open.
-const LATEST_VERSION: i64 = 7;
+const LATEST_VERSION: i64 = 13;
 
 pub struct Db {
     pub conn: Connection,
@@ -183,6 +270,16 @@ pub struct Db {
 fn backup_before_migrating(conn: &Connection, version: i64) -> rusqlite::Result<()> {
     let Some(path) = conn.path().filter(|p| !p.is_empty()) else { return Ok(()) };
     let backup = format!("{path}.bak-v{version}");
+    if Path::new(&backup).exists() {
+        return Ok(());
+    }
+    conn.execute("VACUUM INTO ?1", [backup]).map(|_| ())
+}
+
+/// One-time named backup before the v8 tasks rebuild (`vector.db.pre-v8`).
+fn backup_pre_v8(conn: &Connection) -> rusqlite::Result<()> {
+    let Some(path) = conn.path().filter(|p| !p.is_empty()) else { return Ok(()) };
+    let backup = format!("{path}.pre-v8");
     if Path::new(&backup).exists() {
         return Ok(());
     }
@@ -241,12 +338,29 @@ pub fn global_integration_enabled_from(data_dir: Option<&std::ffi::OsStr>) -> bo
     data_dir.filter(|v| !v.is_empty()).is_none()
 }
 
+/// Columns shared by `list_tasks` / `list_cache_tasks` (includes step counts).
+const TASK_SELECT: &str = "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
+                    recurrence_id,occurrence_date,detached,snooze_until,
+                    notes,due_time,remind_at,remind_offset_min,
+                    (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id),
+                    (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id AND s.done_at IS NOT NULL),
+                    ext_source,ext_id FROM tasks";
+
 /// Open tasks plus those completed in [?1, ?2). Shared by `list_cache_tasks` and the query-plan test.
 const CACHE_TASKS_SQL: &str = "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
-                    recurrence_id,occurrence_date,detached,snooze_until FROM tasks
+                    recurrence_id,occurrence_date,detached,snooze_until,
+                    notes,due_time,remind_at,remind_offset_min,
+                    (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id),
+                    (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id AND s.done_at IS NOT NULL),
+                    ext_source,ext_id FROM tasks
              WHERE done_at IS NULL OR (done_at >= ?1 AND done_at < ?2)
              ORDER BY done_at IS NOT NULL, due_date IS NULL, due_date,
+             due_time IS NULL, due_time,
              CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id";
+
+const RECURRENCE_SELECT: &str = "SELECT id,title,goal_id,priority,tags,rule_json,start_date,end_date,lead_days,
+                        missed_policy,paused,last_generated_through,notes,due_time,remind_offset_min
+                 FROM recurrences";
 
 impl Db {
     /// `vector.db` inside [`data_dir`].
@@ -301,6 +415,35 @@ impl Db {
         }
         if version < 7 {
             conn.execute_batch(&format!("BEGIN; {SCHEMA_V7} PRAGMA user_version=7; COMMIT;"))?;
+        }
+        if version < 8 {
+            // Rebuild needs foreign_keys OFF before BEGIN (no-op inside a transaction).
+            backup_pre_v8(&conn)?;
+            conn.execute_batch("PRAGMA foreign_keys=OFF;")?;
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V8} PRAGMA user_version=8; COMMIT;"))?;
+            let bad: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+            if bad > 0 {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                    Some(format!("v8 migration left {bad} foreign key violation(s)")),
+                ));
+            }
+            conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+        }
+        if version < 9 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V9} PRAGMA user_version=9; COMMIT;"))?;
+        }
+        if version < 10 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V10} PRAGMA user_version=10; COMMIT;"))?;
+        }
+        if version < 11 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V11} PRAGMA user_version=11; COMMIT;"))?;
+        }
+        if version < 12 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V12} PRAGMA user_version=12; COMMIT;"))?;
+        }
+        if version < 13 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V13} PRAGMA user_version=13; COMMIT;"))?;
         }
         Ok(Db { conn })
     }
@@ -563,15 +706,43 @@ impl Db {
             occurrence_date: r.get(9)?,
             detached: r.get::<_, i64>(10)? != 0,
             snooze_until: r.get(11)?,
+            notes: r.get(12)?,
+            due_time: r.get(13)?,
+            remind_at: r.get(14)?,
+            remind_offset_min: r.get(15)?,
+            step_total: r.get(16)?,
+            step_done: r.get(17)?,
+            ext_source: r.get(18)?,
+            ext_id: r.get(19)?,
+        })
+    }
+
+    fn map_recurrence(r: &rusqlite::Row) -> rusqlite::Result<Recurrence> {
+        Ok(Recurrence {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            goal_id: r.get(2)?,
+            priority: r.get(3)?,
+            tags: r.get(4)?,
+            rule_json: r.get(5)?,
+            start_date: r.get(6)?,
+            end_date: r.get(7)?,
+            lead_days: r.get(8)?,
+            missed_policy: r.get(9)?,
+            paused: r.get::<_, i64>(10)? != 0,
+            last_generated_through: r.get(11)?,
+            notes: r.get(12)?,
+            due_time: r.get(13)?,
+            remind_offset_min: r.get(14)?,
         })
     }
 
     /// Open tasks first (soonest due, then high priority), then done tasks if requested.
     pub fn list_tasks(&self, include_done: bool) -> rusqlite::Result<Vec<Task>> {
         let sql = format!(
-            "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
-                    recurrence_id,occurrence_date,detached,snooze_until FROM tasks
+            "{TASK_SELECT}
              {} ORDER BY done_at IS NOT NULL, due_date IS NULL, due_date,
+             due_time IS NULL, due_time,
              CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id",
             if include_done { "" } else { "WHERE done_at IS NULL" }
         );
@@ -593,9 +764,20 @@ impl Db {
     pub fn add_task(&self, t: &NewTask) -> rusqlite::Result<i64> {
         let priority = if t.priority.is_empty() { "medium" } else { t.priority.as_str() };
         self.conn.execute(
-            "INSERT INTO tasks (goal_id,milestone_id,title,due_date,priority,tags)
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            params![t.goal_id, t.milestone_id, t.title, t.due_date, priority, t.tags],
+            "INSERT INTO tasks (goal_id,milestone_id,title,due_date,priority,tags,notes,due_time,remind_at,remind_offset_min)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![
+                t.goal_id,
+                t.milestone_id,
+                t.title,
+                t.due_date,
+                priority,
+                t.tags,
+                t.notes,
+                t.due_time,
+                t.remind_at,
+                t.remind_offset_min
+            ],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -610,7 +792,10 @@ impl Db {
             })
             .optional()?
             .and_then(|(rid, occ): (Option<i64>, Option<String>)| rid.map(|id| (id, occ)));
-        self.conn.execute("UPDATE tasks SET done_at=?1, snooze_until=NULL WHERE id=?2", params![now, id])?;
+        self.conn.execute(
+            "UPDATE tasks SET done_at=?1, snooze_until=NULL, remind_at=NULL WHERE id=?2",
+            params![now, id],
+        )?;
         if let (Some(now), Some((rid, _))) = (now, link) {
             if let Some(series) = self.get_recurrence(rid)? {
                 if let Ok(rule) = serde_json::from_str::<crate::recur::Rule>(&series.rule_json) {
@@ -619,12 +804,7 @@ impl Db {
                         if let Some(completed_on) = done_day {
                             if let Some(next) = crate::recur::next_after_completion(&rule, completed_on) {
                                 let key = next.to_string();
-                                self.conn.execute(
-                                    "INSERT OR IGNORE INTO tasks
-                                     (goal_id,title,due_date,priority,tags,recurrence_id,occurrence_date,detached)
-                                     VALUES (?1,?2,?3,?4,?5,?6,?7,0)",
-                                    params![series.goal_id, series.title, key, series.priority, series.tags, rid, key],
-                                )?;
+                                self.insert_occurrence_from_series(&series, rid, &key)?;
                             }
                         }
                     }
@@ -635,8 +815,28 @@ impl Db {
     }
 
     pub fn set_task_due(&self, id: i64, due: Option<NaiveDate>) -> rusqlite::Result<()> {
-        self.conn.execute("UPDATE tasks SET due_date=?1 WHERE id=?2", params![due.map(|d| d.to_string()), id])?;
+        if due.is_none() {
+            self.conn.execute(
+                "UPDATE tasks SET due_date=NULL, due_time=NULL,
+                     remind_at=CASE WHEN remind_offset_min IS NULL THEN remind_at ELSE NULL END,
+                     remind_offset_min=NULL WHERE id=?1",
+                [id],
+            )?;
+        } else {
+            self.conn.execute("UPDATE tasks SET due_date=?1 WHERE id=?2", params![due.map(|d| d.to_string()), id])?;
+            self.recompute_reminder(id)?;
+        }
         Ok(())
+    }
+
+    pub fn set_task_notes(&self, id: i64, notes: &str) -> rusqlite::Result<()> {
+        let notes = if notes.len() > 20_000 { &notes[..20_000] } else { notes };
+        self.conn.execute("UPDATE tasks SET notes=?1 WHERE id=?2", params![notes, id])?;
+        Ok(())
+    }
+
+    pub fn get_task_notes(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        self.conn.query_row("SELECT notes FROM tasks WHERE id=?1", [id], |r| r.get(0)).optional()
     }
 
     pub fn task_title(&self, id: i64) -> rusqlite::Result<Option<String>> {
@@ -676,11 +876,237 @@ impl Db {
         let priority = if t.priority.is_empty() { "medium" } else { t.priority.as_str() };
         self.conn.execute(
             "UPDATE tasks SET goal_id=?1, title=?2, due_date=?3, priority=?4, tags=?5,
+                 notes=?6, due_time=?7, remind_at=?8, remind_offset_min=?9,
                  detached=CASE WHEN recurrence_id IS NOT NULL THEN 1 ELSE detached END
-             WHERE id=?6",
-            params![t.goal_id, t.title, t.due_date, priority, t.tags, id],
+             WHERE id=?10",
+            params![
+                t.goal_id,
+                t.title,
+                t.due_date,
+                priority,
+                t.tags,
+                t.notes,
+                t.due_time,
+                t.remind_at,
+                t.remind_offset_min,
+                id
+            ],
         )?;
         Ok(())
+    }
+
+    /// Insert a generated occurrence, copying series notes/time/offset and checklist template.
+    fn insert_occurrence_from_series(&self, series: &Recurrence, rid: i64, key: &str) -> rusqlite::Result<()> {
+        let remind_at = Self::compute_remind_at(key, series.due_time.as_deref(), series.remind_offset_min);
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO tasks
+             (goal_id,title,due_date,priority,tags,notes,due_time,remind_at,remind_offset_min,
+              recurrence_id,occurrence_date,detached)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0)",
+            params![
+                series.goal_id,
+                series.title,
+                key,
+                series.priority,
+                series.tags,
+                series.notes,
+                series.due_time,
+                remind_at,
+                series.remind_offset_min,
+                rid,
+                key
+            ],
+        )?;
+        if n == 1 {
+            let task_id = self.conn.last_insert_rowid();
+            self.copy_recurrence_steps_to_task(rid, task_id)?;
+        }
+        Ok(())
+    }
+
+    fn compute_remind_at(due_date: &str, due_time: Option<&str>, offset_min: Option<i64>) -> Option<String> {
+        let offset = offset_min?;
+        let date = NaiveDate::parse_from_str(due_date, "%Y-%m-%d").ok()?;
+        let time = match due_time {
+            Some(t) => chrono::NaiveTime::parse_from_str(t, "%H:%M").ok()?,
+            None => chrono::NaiveTime::from_hms_opt(9, 0, 0)?,
+        };
+        let due_dt = date.and_time(time);
+        let remind = due_dt - Duration::minutes(offset);
+        Some(remind.format("%Y-%m-%dT%H:%M:%S").to_string())
+    }
+
+    /// Recompute `remind_at` from due date/time when an offset is set.
+    pub fn recompute_reminder(&self, id: i64) -> rusqlite::Result<()> {
+        let row: Option<(Option<String>, Option<String>, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT due_date, due_time, remind_offset_min FROM tasks WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((due_date, due_time, offset)) = row else { return Ok(()) };
+        let remind = due_date.as_deref().and_then(|d| Self::compute_remind_at(d, due_time.as_deref(), offset));
+        self.conn.execute("UPDATE tasks SET remind_at=?1 WHERE id=?2", params![remind, id])?;
+        Ok(())
+    }
+
+    pub fn claim_reminder(&self, task_id: i64, remind_at: &str, now: &str) -> rusqlite::Result<bool> {
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO notification_log (kind, subject_id, fire_at, shown_at, action, ref)
+             VALUES ('reminder', ?1, ?2, ?2, 'shown', ?3)",
+            params![task_id, now, remind_at],
+        )?;
+        Ok(n == 1)
+    }
+
+    pub fn release_reminder_claim(&self, task_id: i64, remind_at: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM notification_log WHERE kind='reminder' AND subject_id=?1 AND ref=?2 AND action='shown'",
+            params![task_id, remind_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn next_pending_remind_at(&self, after: &str) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT remind_at FROM tasks
+                 WHERE remind_at IS NOT NULL AND done_at IS NULL AND remind_at > ?1
+                 ORDER BY remind_at LIMIT 1",
+                [after],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    pub fn list_due_reminders(&self, now: &str) -> rusqlite::Result<Vec<crate::notify::DueReminder>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, remind_at, title, due_time,
+                    (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id AND s.done_at IS NOT NULL),
+                    (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id)
+             FROM tasks
+             WHERE remind_at IS NOT NULL AND done_at IS NULL AND remind_at <= ?1
+             ORDER BY remind_at",
+        )?;
+        let rows = st.query_map([now], |r| {
+            Ok(crate::notify::DueReminder {
+                id: r.get(0)?,
+                remind_at: r.get(1)?,
+                title: r.get(2)?,
+                due_time: r.get(3)?,
+                step_done: r.get(4)?,
+                step_total: r.get(5)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn set_task_remind_at(&self, id: i64, remind_at: Option<&str>) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET remind_at=?1, remind_offset_min=NULL WHERE id=?2",
+            params![remind_at, id],
+        )?;
+        Ok(())
+    }
+
+    // ---------- Steps ----------
+
+    pub fn list_task_steps(&self, task_id: i64) -> rusqlite::Result<Vec<TaskStep>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, task_id, title, position, done_at FROM task_steps
+             WHERE task_id=?1 ORDER BY position, id",
+        )?;
+        let rows = st.query_map([task_id], |r| {
+            Ok(TaskStep {
+                id: r.get(0)?,
+                task_id: r.get(1)?,
+                title: r.get(2)?,
+                position: r.get(3)?,
+                done_at: r.get(4)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn add_task_step(&self, task_id: i64, title: &str) -> rusqlite::Result<i64> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some("Add a title".into()),
+            ));
+        }
+        let n: i64 =
+            self.conn.query_row("SELECT COUNT(*) FROM task_steps WHERE task_id=?1", [task_id], |r| r.get(0))?;
+        if n >= 100 {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some("At most 100 steps".into()),
+            ));
+        }
+        let pos: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM task_steps WHERE task_id=?1",
+                [task_id],
+                |r| r.get(0),
+            )?;
+        self.conn.execute(
+            "INSERT INTO task_steps (task_id, title, position) VALUES (?1, ?2, ?3)",
+            params![task_id, title, pos],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn set_task_step_done(&self, step_id: i64, now: Option<&str>) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE task_steps SET done_at=?1 WHERE id=?2", params![now, step_id])?;
+        Ok(())
+    }
+
+    pub fn delete_task_step(&self, step_id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM task_steps WHERE id=?1", [step_id])?;
+        Ok(())
+    }
+
+    #[allow(dead_code)] // Details UI reorder lands with Alt+Up/Down later
+    pub fn reorder_task_steps(&self, task_id: i64, ordered_ids: &[i64]) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (i, id) in ordered_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE task_steps SET position=?1 WHERE id=?2 AND task_id=?3",
+                params![i as i64, id, task_id],
+            )?;
+        }
+        tx.commit()
+    }
+
+    fn copy_recurrence_steps_to_task(&self, recurrence_id: i64, task_id: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO task_steps (task_id, title, position)
+             SELECT ?1, title, position FROM recurrence_steps
+             WHERE recurrence_id=?2 ORDER BY position, id",
+            params![task_id, recurrence_id],
+        )?;
+        Ok(())
+    }
+
+    #[allow(dead_code)] // Series template editor uses this when wiring PR5 UI
+    pub fn replace_recurrence_steps(&self, recurrence_id: i64, titles: &[&str]) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM recurrence_steps WHERE recurrence_id=?1", [recurrence_id])?;
+        for (i, title) in titles.iter().enumerate() {
+            let title = title.trim();
+            if title.is_empty() {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO recurrence_steps (recurrence_id, title, position) VALUES (?1, ?2, ?3)",
+                params![recurrence_id, title, i as i64],
+            )?;
+        }
+        tx.commit()
     }
 
     // ---------- Recurrences ----------
@@ -716,28 +1142,7 @@ impl Db {
 
     pub fn get_recurrence(&self, id: i64) -> rusqlite::Result<Option<Recurrence>> {
         self.conn
-            .query_row(
-                "SELECT id,title,goal_id,priority,tags,rule_json,start_date,end_date,lead_days,
-                        missed_policy,paused,last_generated_through
-                 FROM recurrences WHERE id=?1",
-                [id],
-                |r| {
-                    Ok(Recurrence {
-                        id: r.get(0)?,
-                        title: r.get(1)?,
-                        goal_id: r.get(2)?,
-                        priority: r.get(3)?,
-                        tags: r.get(4)?,
-                        rule_json: r.get(5)?,
-                        start_date: r.get(6)?,
-                        end_date: r.get(7)?,
-                        lead_days: r.get(8)?,
-                        missed_policy: r.get(9)?,
-                        paused: r.get::<_, i64>(10)? != 0,
-                        last_generated_through: r.get(11)?,
-                    })
-                },
-            )
+            .query_row(&format!("{RECURRENCE_SELECT} WHERE id=?1"), [id], Self::map_recurrence)
             .optional()
     }
 
@@ -789,27 +1194,8 @@ impl Db {
     }
 
     pub fn list_recurrences(&self) -> rusqlite::Result<Vec<Recurrence>> {
-        let mut st = self.conn.prepare(
-            "SELECT id,title,goal_id,priority,tags,rule_json,start_date,end_date,lead_days,
-                    missed_policy,paused,last_generated_through
-             FROM recurrences ORDER BY id",
-        )?;
-        let rows = st.query_map([], |r| {
-            Ok(Recurrence {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                goal_id: r.get(2)?,
-                priority: r.get(3)?,
-                tags: r.get(4)?,
-                rule_json: r.get(5)?,
-                start_date: r.get(6)?,
-                end_date: r.get(7)?,
-                lead_days: r.get(8)?,
-                missed_policy: r.get(9)?,
-                paused: r.get::<_, i64>(10)? != 0,
-                last_generated_through: r.get(11)?,
-            })
-        })?;
+        let mut st = self.conn.prepare(&format!("{RECURRENCE_SELECT} ORDER BY id"))?;
+        let rows = st.query_map([], Self::map_recurrence)?;
         rows.collect()
     }
 
@@ -959,29 +1345,56 @@ impl Db {
             if skips.contains(&key) {
                 continue;
             }
-            self.conn.execute(
-                "INSERT OR IGNORE INTO tasks
-                 (goal_id,title,due_date,priority,tags,recurrence_id,occurrence_date,detached)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,0)",
-                params![row.goal_id, row.title, key, row.priority, row.tags, id, key],
-            )?;
+            self.insert_occurrence_from_series(&row, id, &key)?;
         }
         self.conn
             .execute("UPDATE recurrences SET last_generated_through=?1 WHERE id=?2", params![to.to_string(), id])?;
         Ok(())
     }
 
-    /// Case-insensitive substring match over goal and task titles, goals first.
+    /// Case-insensitive substring match over goal and task titles/notes/tags, goals first.
     pub fn search(&self, query: &str, limit: usize) -> rusqlite::Result<Vec<SearchHit>> {
         let q = query.trim();
         if q.is_empty() {
             return Ok(Vec::new());
         }
+        if q == "#" {
+            let mut tags: Vec<String> = Vec::new();
+            let mut st = self.conn.prepare("SELECT tags FROM tasks WHERE done_at IS NULL AND tags != ''")?;
+            for row in st.query_map([], |r| r.get::<_, String>(0))? {
+                for t in row?.split_whitespace() {
+                    let t = t.to_lowercase();
+                    if !tags.contains(&t) {
+                        tags.push(t);
+                    }
+                }
+            }
+            tags.sort();
+            return Ok(tags
+                .into_iter()
+                .take(limit)
+                .map(|t| SearchHit { is_task: false, id: 0, title: format!("#{t}"), detail: "tag".into() })
+                .collect());
+        }
+        if let Some(tag) = q.strip_prefix('#') {
+            let tag = tag.to_lowercase();
+            let mut st = self.conn.prepare(
+                "SELECT 1, id, title, COALESCE(due_date, '') FROM tasks
+                 WHERE (' ' || lower(tags) || ' ') LIKE ?1
+                 ORDER BY id LIMIT ?2",
+            )?;
+            let pat = format!("% {tag} %");
+            let rows = st.query_map(params![pat, limit as i64], |r| {
+                Ok(SearchHit { is_task: true, id: r.get(1)?, title: r.get(2)?, detail: r.get(3)? })
+            })?;
+            return rows.collect();
+        }
         let pattern = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
         let mut st = self.conn.prepare(
             "SELECT 0, id, title, category FROM goals WHERE title LIKE ?1 ESCAPE '\\'
              UNION ALL
-             SELECT 1, id, title, COALESCE(due_date, '') FROM tasks WHERE title LIKE ?1 ESCAPE '\\'
+             SELECT 1, id, title, COALESCE(due_date, '') FROM tasks
+             WHERE title LIKE ?1 ESCAPE '\\' OR notes LIKE ?1 ESCAPE '\\'
              ORDER BY 1, 2 LIMIT ?2",
         )?;
         let rows = st.query_map(params![pattern, limit as i64], |r| {
@@ -995,18 +1408,21 @@ impl Db {
     pub fn notification_settings(&self) -> rusqlite::Result<crate::notify::Settings> {
         self.conn
             .query_row(
-                "SELECT quiet_start, quiet_end, daily_cap, enabled_json, sound_enabled, default_timer_mins
+                "SELECT quiet_start, quiet_end, daily_cap, enabled_json, sound_enabled, default_timer_mins,
+                        default_remind_offset_min
                  FROM notification_settings WHERE id=1",
                 [],
                 |r| {
-                    Ok(crate::notify::Settings::from_row(
+                    let mut s = crate::notify::Settings::from_row(
                         r.get(0)?,
                         r.get(1)?,
                         r.get(2)?,
                         &r.get::<_, String>(3)?,
                         r.get::<_, i64>(4)? != 0,
                         r.get(5)?,
-                    ))
+                    );
+                    s.default_remind_offset_min = r.get::<_, Option<i64>>(6)?;
+                    Ok(s)
                 },
             )
             .or_else(|_| Ok(crate::notify::Settings::default()))
@@ -1017,22 +1433,25 @@ impl Db {
         let qe = s.quiet_end.map(|t| t.format("%H:%M").to_string());
         self.conn.execute(
             "INSERT INTO notification_settings
-               (id, quiet_start, quiet_end, daily_cap, enabled_json, sound_enabled, default_timer_mins)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+               (id, quiet_start, quiet_end, daily_cap, enabled_json, sound_enabled, default_timer_mins,
+                default_remind_offset_min)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
                quiet_start=excluded.quiet_start,
                quiet_end=excluded.quiet_end,
                daily_cap=excluded.daily_cap,
                enabled_json=excluded.enabled_json,
                sound_enabled=excluded.sound_enabled,
-               default_timer_mins=excluded.default_timer_mins",
+               default_timer_mins=excluded.default_timer_mins,
+               default_remind_offset_min=excluded.default_remind_offset_min",
             params![
                 qs,
                 qe,
                 s.daily_cap as i64,
                 s.to_enabled_json(),
                 if s.sound_enabled { 1 } else { 0 },
-                s.default_timer_mins as i64
+                s.default_timer_mins as i64,
+                s.default_remind_offset_min
             ],
         )?;
         Ok(())
@@ -1044,6 +1463,8 @@ impl Db {
         Ok(())
     }
 
+    /// Rows with `action = 'shown'` today — used for both de-dupe and the daily cap.
+    /// Done/Snooze/dismiss clicks do not consume cap slots.
     pub fn notification_shown_today(
         &self,
         today: NaiveDate,
@@ -1051,7 +1472,7 @@ impl Db {
         let prefix = today.to_string();
         let mut st = self.conn.prepare(
             "SELECT kind, subject_id FROM notification_log
-             WHERE fire_at LIKE ?1 AND action IS NOT NULL AND action != 'ignored'",
+             WHERE fire_at LIKE ?1 AND action = 'shown'",
         )?;
         let rows = st.query_map([format!("{prefix}%")], |r| {
             let kind = r.get::<_, String>(0)?;
@@ -1066,6 +1487,21 @@ impl Db {
             }
         }
         Ok(out)
+    }
+
+    /// Drop today's `shown` rows for a task so a snooze can re-fire after `snooze_until`.
+    pub fn clear_shown_notifications_for_subject(
+        &self,
+        subject_id: i64,
+        today: NaiveDate,
+    ) -> rusqlite::Result<usize> {
+        let prefix = format!("{}%", today);
+        self.conn.execute(
+            "DELETE FROM notification_log
+             WHERE subject_id=?1 AND action='shown' AND fire_at LIKE ?2
+               AND kind IN ('due_task','overdue_task')",
+            params![subject_id, prefix],
+        )
     }
 
     pub fn log_notification(
@@ -1286,7 +1722,7 @@ mod tests {
     fn migration_sets_version_and_tables() {
         let db = Db::open_in_memory().unwrap();
         let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 7);
+        assert_eq!(v, LATEST_VERSION);
         for t in [
             "areas",
             "goals",
@@ -1302,11 +1738,102 @@ mod tests {
             "recurrence_exceptions",
             "notification_settings",
             "notification_log",
+            "task_steps",
+            "recurrence_steps",
         ] {
             let n: i64 =
                 db.conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name=?1", [t], |r| r.get(0)).unwrap();
             assert_eq!(n, 1, "missing table {t}");
         }
+        let auto: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tasks' AND sql LIKE '%AUTOINCREMENT%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(auto, 1, "tasks must use AUTOINCREMENT after v8");
+    }
+
+    #[test]
+    fn v8_does_not_reuse_deleted_task_ids() {
+        let db = Db::open_in_memory().unwrap();
+        let a = db.add_task(&NewTask { title: "A".into(), priority: "medium".into(), ..Default::default() }).unwrap();
+        let b = db.add_task(&NewTask { title: "B".into(), priority: "medium".into(), ..Default::default() }).unwrap();
+        assert!(b > a);
+        db.delete_task(b).unwrap();
+        let c = db.add_task(&NewTask { title: "C".into(), priority: "medium".into(), ..Default::default() }).unwrap();
+        assert!(c > b, "expected id > deleted max, got {c} after deleting {b}");
+    }
+
+    #[test]
+    fn delete_task_clears_due_log_via_trigger() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db.add_task(&NewTask { title: "X".into(), priority: "medium".into(), ..Default::default() }).unwrap();
+        db.log_notification(crate::notify::Kind::DueTask, Some(id), "2026-03-05T10:00:00", "shown").unwrap();
+        db.log_notification(crate::notify::Kind::HabitAtRisk, Some(id), "2026-03-05T10:00:00", "shown").unwrap();
+        db.delete_task(id).unwrap();
+        let due: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM notification_log WHERE kind='due_task' AND subject_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let habit: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM notification_log WHERE kind='habit_at_risk' AND subject_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(due, 0);
+        assert_eq!(habit, 1, "habit_at_risk rows must not be cleared by the tasks delete trigger");
+    }
+
+    #[test]
+    fn cap_counts_only_shown_actions() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db.add_task(&NewTask { title: "X".into(), priority: "medium".into(), ..Default::default() }).unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 3, 5).unwrap();
+        db.log_notification(crate::notify::Kind::DueTask, Some(id), "2026-03-05T09:00:00", "shown").unwrap();
+        db.log_notification(crate::notify::Kind::DueTask, Some(id), "2026-03-05T09:01:00", "snooze").unwrap();
+        db.log_notification(crate::notify::Kind::DueTask, Some(id), "2026-03-05T09:02:00", "done").unwrap();
+        let shown = db.notification_shown_today(day).unwrap();
+        assert_eq!(shown.len(), 1);
+    }
+
+    #[test]
+    fn clear_shown_allows_resnooze_dedupe() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db.add_task(&NewTask { title: "X".into(), priority: "medium".into(), ..Default::default() }).unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 3, 5).unwrap();
+        db.log_notification(crate::notify::Kind::DueTask, Some(id), "2026-03-05T09:00:00", "shown").unwrap();
+        assert_eq!(db.notification_shown_today(day).unwrap().len(), 1);
+        db.clear_shown_notifications_for_subject(id, day).unwrap();
+        assert!(db.notification_shown_today(day).unwrap().is_empty());
+    }
+
+    #[test]
+    fn steps_and_series_template_round_trip() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db.add_task(&NewTask { title: "X".into(), priority: "medium".into(), ..Default::default() }).unwrap();
+        let a = db.add_task_step(id, "One").unwrap();
+        let b = db.add_task_step(id, "Two").unwrap();
+        db.reorder_task_steps(id, &[b, a]).unwrap();
+        let steps = db.list_task_steps(id).unwrap();
+        assert_eq!(steps[0].title, "Two");
+        let rule = serde_json::to_string(&crate::recur::Rule::daily()).unwrap();
+        let rid = db
+            .add_recurrence("Daily", None, "medium", "", &rule, NaiveDate::from_ymd_opt(2026, 3, 5).unwrap(), 0)
+            .unwrap();
+        db.replace_recurrence_steps(rid, &["Prep", "Go"]).unwrap();
+        db.generate_recurrences(NaiveDate::from_ymd_opt(2026, 3, 5).unwrap()).unwrap();
+        let occ = db.list_tasks(false).unwrap().into_iter().find(|t| t.recurrence_id == Some(rid)).unwrap();
+        assert_eq!(occ.step_total, 2);
     }
 
     #[test]

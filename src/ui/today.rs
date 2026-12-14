@@ -98,7 +98,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 }
 
 fn series_preview_row(ui: &mut Ui, cache: &Cache, p: &UpcomingSeriesPreview) -> bool {
-    let (due_text, due_color) = tasklist::due_label(&p.next_due.to_string(), cache.today);
+    let (due_text, due_color) = tasklist::due_label(&p.next_due.to_string(), None, cache.today);
     let line = format!("{} · {} · {}", p.title, p.freq, due_text);
     let w = ui.available_width();
     let id = egui::Id::new(("up_series", p.recurrence_id));

@@ -518,7 +518,7 @@ fn tasks(ui: &mut Ui, cache: &Cache, g: &GoalView, acts: &mut Vec<Act>) {
                 _ => {}
             }
             if let Some(due) = &t.due_date {
-                let (text, color) = crate::ui::tasklist::due_label(due, cache.today);
+                let (text, color) = crate::ui::tasklist::due_label(due, t.due_time.as_deref(), cache.today);
                 ui.label(RichText::new(text).size(12.0).color(color));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

@@ -1,4 +1,4 @@
-//! Plain data types: runtime rows and the template v2 import/export format.
+//! Plain data types: runtime rows and the template v2/v3 import/export format.
 
 use serde::{Deserialize, Serialize};
 
@@ -70,6 +70,24 @@ pub struct TemplateTask {
     #[serde(default)]
     pub due_date: Option<String>,
     pub priority: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<TemplateStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind_at: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateStep {
+    pub title: String,
+    #[serde(default)]
+    pub done: bool,
 }
 
 // ---------- Runtime rows ----------
@@ -140,6 +158,21 @@ pub struct Task {
     pub detached: bool,
     /// ISO datetime; due/overdue toasts stay quiet until this instant.
     pub snooze_until: Option<String>,
+    pub notes: String,
+    /// Local `HH:MM`; only meaningful with `due_date`.
+    pub due_time: Option<String>,
+    pub remind_at: Option<String>,
+    pub remind_offset_min: Option<i64>,
+    pub step_total: i64,
+    pub step_done: i64,
+    pub ext_source: Option<String>,
+    pub ext_id: Option<String>,
+}
+
+impl Task {
+    pub fn has_notes(&self) -> bool {
+        !self.notes.trim().is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -150,6 +183,19 @@ pub struct NewTask {
     pub due_date: Option<String>,
     pub priority: String,
     pub tags: String,
+    pub notes: String,
+    pub due_time: Option<String>,
+    pub remind_at: Option<String>,
+    pub remind_offset_min: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaskStep {
+    pub id: i64,
+    pub task_id: i64,
+    pub title: String,
+    pub position: i64,
+    pub done_at: Option<String>,
 }
 
 /// A recurring task series (rule JSON lives in `rule_json`).
@@ -167,6 +213,9 @@ pub struct Recurrence {
     pub missed_policy: String,
     pub paused: bool,
     pub last_generated_through: Option<String>,
+    pub notes: String,
+    pub due_time: Option<String>,
+    pub remind_offset_min: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
