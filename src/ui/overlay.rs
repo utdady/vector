@@ -1158,8 +1158,14 @@ fn new_task_from_quickadd(parsed: &quickadd::Parsed, goal: Option<i64>, st: &Qui
             let at = (due.and_time(t) - chrono::Duration::minutes(*minutes)).format("%Y-%m-%dT%H:%M:%S").to_string();
             (Some(at), Some(*minutes))
         }
-        // Edit with a time token: keep offset and recompute (don't reset to remind-at-due).
-        (None, Some(due), Some(_)) if editing => remind_after_due_edit(st, Some(due), due_time.as_deref()),
+        // Edit with a time token: keep offset and recompute; if there was no remind, at-due default.
+        (None, Some(due), Some(time)) if editing => match remind_after_due_edit(st, Some(due), due_time.as_deref()) {
+            (None, None) => {
+                let at = due.and_time(time).format("%Y-%m-%dT%H:%M:%S").to_string();
+                (Some(at), Some(0))
+            }
+            other => other,
+        },
         (None, Some(due), Some(time)) => {
             // New task: default remind at due time when a time token is present.
             let at = due.and_time(time).format("%Y-%m-%dT%H:%M:%S").to_string();
@@ -1352,5 +1358,20 @@ mod tests {
         assert_eq!(out.due_time.as_deref(), Some("18:00"));
         assert_eq!(out.remind_offset_min, Some(30));
         assert_eq!(out.remind_at.as_deref(), Some("2026-12-20T17:30:00"));
+    }
+
+    #[test]
+    fn quickadd_edit_adds_at_due_remind_when_time_added_without_prior_remind() {
+        let mut task = sample_task();
+        task.remind_at = None;
+        task.remind_offset_min = None;
+        task.due_time = None;
+        let st = QuickAddState::editing(&task);
+        let parsed =
+            quickadd::parse("Call dentist @2026-12-20 @6pm", chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+        let out = new_task_from_quickadd(&parsed, None, &st);
+        assert_eq!(out.due_time.as_deref(), Some("18:00"));
+        assert_eq!(out.remind_offset_min, Some(0));
+        assert_eq!(out.remind_at.as_deref(), Some("2026-12-20T18:00:00"));
     }
 }
