@@ -147,9 +147,9 @@ fn main() -> eframe::Result {
             (Ok(json), Ok(db)) => match mstodo::import_list_json(&db, &json) {
                 Ok(r) => {
                     println!(
-                        "--import-todo: created={} updated={} skipped={} warnings={}",
+                        "--import-todo: created={} preserved={} skipped={} warnings={}",
                         r.created,
-                        r.updated,
+                        r.preserved,
                         r.skipped.len(),
                         r.warnings.len()
                     );

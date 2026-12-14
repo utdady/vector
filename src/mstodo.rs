@@ -1,4 +1,5 @@
-//! Microsoft To Do (Graph) JSON import. List names become tags; re-import upserts by ext ids.
+//! Microsoft To Do (Graph) JSON import. List names become tags; re-import matches by ext ids.
+//! Existing rows are left alone so local edits are never overwritten.
 
 use chrono::{DateTime, Local, NaiveDateTime};
 use serde::Deserialize;
@@ -10,10 +11,16 @@ use crate::quickadd;
 #[derive(Debug, Default)]
 pub struct ImportReport {
     pub created: usize,
-    pub updated: usize,
+    /// Already imported (`ext_id` match); local title/notes/due/remind/steps kept as-is.
+    pub preserved: usize,
     pub skipped: Vec<String>,
     /// Non-UTC reminder timeZone values treated as local wall time (no conversion).
     pub warnings: Vec<String>,
+}
+
+enum Upsert {
+    Created,
+    Preserved,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,8 +98,8 @@ pub fn import_list_json(db: &Db, json: &str) -> Result<ImportReport, String> {
             note_unmapped_tz(&mut report, task.reminder.as_ref(), "reminderDateTime", task.title.as_deref());
         }
         match upsert_task(db, task, &list_tag) {
-            Ok(true) => report.created += 1,
-            Ok(false) => report.updated += 1,
+            Ok(Upsert::Created) => report.created += 1,
+            Ok(Upsert::Preserved) => report.preserved += 1,
             Err(e) => report.skipped.push(e),
         }
     }
@@ -119,11 +126,26 @@ fn note_unmapped_tz(report: &mut ImportReport, dt: Option<&GraphDateTime>, field
     }
 }
 
-fn upsert_task(db: &Db, task: &GraphTask, list_tag: &str) -> Result<bool, String> {
+fn upsert_task(db: &Db, task: &GraphTask, list_tag: &str) -> Result<Upsert, String> {
     let title = task.title.as_deref().unwrap_or("").trim();
     if title.is_empty() {
         return Err("empty title".into());
     }
+
+    let existing: Option<i64> = db
+        .conn
+        .query_row(
+            "SELECT id FROM tasks WHERE ext_source=?1 AND ext_id=?2",
+            rusqlite::params![EXT_SOURCE, task.id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if existing.is_some() {
+        // Re-import must not clobber local edits (title, notes, due, remind, steps, …).
+        return Ok(Upsert::Preserved);
+    }
+
     let mut tags = vec![list_tag.to_string()];
     for c in &task.categories {
         if let Some(t) = quickadd::normalize_tag(&c.replace(' ', "-")) {
@@ -160,75 +182,38 @@ fn upsert_task(db: &Db, task: &GraphTask, list_tag: &str) -> Result<bool, String
         None
     };
 
-    let existing: Option<i64> = db
-        .conn
-        .query_row(
-            "SELECT id FROM tasks WHERE ext_source=?1 AND ext_id=?2",
-            rusqlite::params![EXT_SOURCE, task.id],
-            |r| r.get(0),
-        )
-        .optional()
+    let id = db
+        .add_task(&NewTask {
+            title: title.into(),
+            due_date,
+            priority: priority.into(),
+            tags: tags.join(" "),
+            notes,
+            due_time,
+            remind_at,
+            ..Default::default()
+        })
         .map_err(|e| e.to_string())?;
-
-    if let Some(id) = existing {
+    db.conn
+        .execute(
+            "UPDATE tasks SET ext_source=?1, ext_id=?2, done_at=?3 WHERE id=?4",
+            rusqlite::params![EXT_SOURCE, task.id, done_at, id],
+        )
+        .map_err(|e| e.to_string())?;
+    for (i, step) in task.checklist.iter().enumerate() {
+        let st = step.display_name.as_deref().unwrap_or("").trim();
+        if st.is_empty() {
+            continue;
+        }
+        let done = if step.is_checked { Some("1970-01-01T00:00:00") } else { None };
         db.conn
             .execute(
-                "UPDATE tasks SET title=?1, due_date=?2, due_time=?3, priority=?4, tags=?5, notes=?6,
-                     remind_at=?7, remind_offset_min=NULL, done_at=?8 WHERE id=?9",
-                rusqlite::params![title, due_date, due_time, priority, tags.join(" "), notes, remind_at, done_at, id],
+                "INSERT INTO task_steps (task_id, title, position, done_at) VALUES (?1,?2,?3,?4)",
+                rusqlite::params![id, st, i as i64, done],
             )
             .map_err(|e| e.to_string())?;
-        if !task.checklist.is_empty() {
-            let _ = db.conn.execute("DELETE FROM task_steps WHERE task_id=?1", [id]);
-            for (i, step) in task.checklist.iter().enumerate() {
-                let st = step.display_name.as_deref().unwrap_or("").trim();
-                if st.is_empty() {
-                    continue;
-                }
-                let done = if step.is_checked { Some("1970-01-01T00:00:00") } else { None };
-                db.conn
-                    .execute(
-                        "INSERT INTO task_steps (task_id, title, position, done_at) VALUES (?1,?2,?3,?4)",
-                        rusqlite::params![id, st, i as i64, done],
-                    )
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        Ok(false)
-    } else {
-        let id = db
-            .add_task(&NewTask {
-                title: title.into(),
-                due_date,
-                priority: priority.into(),
-                tags: tags.join(" "),
-                notes,
-                due_time,
-                remind_at,
-                ..Default::default()
-            })
-            .map_err(|e| e.to_string())?;
-        db.conn
-            .execute(
-                "UPDATE tasks SET ext_source=?1, ext_id=?2, done_at=?3 WHERE id=?4",
-                rusqlite::params![EXT_SOURCE, task.id, done_at, id],
-            )
-            .map_err(|e| e.to_string())?;
-        for (i, step) in task.checklist.iter().enumerate() {
-            let st = step.display_name.as_deref().unwrap_or("").trim();
-            if st.is_empty() {
-                continue;
-            }
-            let done = if step.is_checked { Some("1970-01-01T00:00:00") } else { None };
-            db.conn
-                .execute(
-                    "INSERT INTO task_steps (task_id, title, position, done_at) VALUES (?1,?2,?3,?4)",
-                    rusqlite::params![id, st, i as i64, done],
-                )
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(true)
     }
+    Ok(Upsert::Created)
 }
 
 /// To Do due dates are calendar dates. Graph often sends midnight UTC — take the date prefix only;
@@ -315,10 +300,15 @@ mod tests {
         let expected_remind =
             DateTime::parse_from_rfc3339("2026-12-20T17:00:00Z").unwrap().with_timezone(&Local).naive_local();
         assert_eq!(t.remind_at, Some(expected_remind.format("%Y-%m-%dT%H:%M:%S").to_string()));
-        // Re-import updates.
+        // Re-import leaves local row alone.
+        db.conn.execute("UPDATE tasks SET title='Local edit', notes='keep me' WHERE id=?1", [t.id]).unwrap();
         let report2 = import_list_json(&db, json).unwrap();
-        assert_eq!(report2.updated, 1);
+        assert_eq!(report2.preserved, 1);
         assert_eq!(report2.created, 0);
+        let again = db.list_tasks(true).unwrap().into_iter().find(|x| x.id == t.id).unwrap();
+        assert_eq!(again.title, "Local edit");
+        assert_eq!(again.notes, "keep me");
+        assert_eq!(again.remind_at, t.remind_at);
     }
 
     #[test]
