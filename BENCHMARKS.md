@@ -29,7 +29,7 @@ Scripts live in [`bench/`](bench/). Result CSVs go under `bench/results/` (gitig
 
 | CPU | RAM | OS | Power plan | Date | Vector |
 |---|---|---|---|---|---|
-| 12th Gen Intel Core i7-1255U | 15.7 GB | Windows 11 Home | Balanced | 2026-12-14 | 0.1.16 (tag `v0.1.16`) |
+| 12th Gen Intel Core i7-1255U | 15.7 GB | Windows 11 Home | Balanced | 2026-12-14 | 0.1.16 (6a0e683; tag `v0.1.16`) |
 
 ## Scenarios and commands
 
