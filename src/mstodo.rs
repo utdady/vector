@@ -436,14 +436,7 @@ mod tests {
         assert!(t.tags.split_whitespace().any(|tag| tag == "todo"), "tags={}", t.tags);
     }
 
-    #[test]
-    fn failed_validate_leaves_no_import_backup() {
-        let path = std::env::temp_dir().join(format!("vector_mstodo_nobak_{}.db", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let mut db = Db::open(&path).unwrap();
-        let err = import_list_json(&mut db, r#"{"displayName":"Work","value":[]}"#).unwrap_err();
-        assert!(err.to_lowercase().contains("no tasks"), "{err}");
-        drop(db);
+    fn assert_no_import_backups(path: &std::path::Path) {
         let prefix = format!("{}.bak-import-", path.display());
         let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
@@ -454,9 +447,32 @@ mod tests {
         for p in &leftovers {
             let _ = std::fs::remove_file(p);
         }
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", path.display()));
         assert!(leftovers.is_empty(), "unexpected backups: {leftovers:?}");
+    }
+
+    #[test]
+    fn failed_validate_leaves_no_import_backup() {
+        let path = std::env::temp_dir().join(format!("vector_mstodo_nobak_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut db = Db::open(&path).unwrap();
+        let err = import_list_json(&mut db, r#"{"displayName":"Work","value":[]}"#).unwrap_err();
+        assert!(err.to_lowercase().contains("no tasks"), "{err}");
+        drop(db);
+        assert_no_import_backups(&path);
+    }
+
+    #[test]
+    fn failed_full_parse_leaves_no_import_backup() {
+        // Passes shape validate (non-empty value of task-like objects) but fails GraphTask serde (no id).
+        let path = std::env::temp_dir().join(format!("vector_mstodo_nobak_parse_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut db = Db::open(&path).unwrap();
+        let err = import_list_json(&mut db, r#"{"displayName":"Work","value":[{"title":"missing id"}]}"#).unwrap_err();
+        assert!(err.contains("Could not parse list JSON"), "{err}");
+        drop(db);
+        assert_no_import_backups(&path);
     }
 }

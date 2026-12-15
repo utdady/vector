@@ -1996,8 +1996,6 @@ mod tests {
         cleanup();
         let db = Db::open(&path).unwrap();
         backup_before_import(&db.conn).unwrap();
-        // Force a same-stamp collision: create a sibling that matches the next stamp attempt's
-        // first candidate by calling twice in a tight loop (ms + suffix handles it).
         for _ in 0..3 {
             backup_before_import(&db.conn).unwrap();
         }
@@ -2010,6 +2008,43 @@ mod tests {
         drop(db);
         cleanup();
         assert!(count >= 4, "expected ≥4 backups, got {count}");
+    }
+
+    #[test]
+    fn import_backup_uses_numeric_suffix_on_same_ms_collision() {
+        let path = std::env::temp_dir().join(format!("vector_import_bak_suffix_{}.db", std::process::id()));
+        let cleanup = || {
+            if let Ok(entries) = std::fs::read_dir(path.parent().unwrap()) {
+                let prefix = format!("{}.bak-import-", path.display());
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if p.to_string_lossy().starts_with(&prefix) {
+                        let _ = std::fs::remove_file(&p);
+                    }
+                }
+            }
+            for ext in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+            }
+        };
+        cleanup();
+        let db = Db::open(&path).unwrap();
+        // Occupy the live millisecond stamp so backup must use `-1` (retry if the clock ticks).
+        let mut saw_suffix = false;
+        for _ in 0..50 {
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+            let primary = format!("{}.bak-import-{stamp}", path.display());
+            let _ = std::fs::File::create(&primary);
+            backup_before_import(&db.conn).unwrap();
+            let suffix = format!("{}.bak-import-{stamp}-1", path.display());
+            if std::path::Path::new(&suffix).exists() {
+                saw_suffix = true;
+                break;
+            }
+        }
+        drop(db);
+        cleanup();
+        assert!(saw_suffix, "never forced a same-millisecond collision onto the -1 suffix");
     }
 
     #[test]
