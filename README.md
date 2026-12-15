@@ -62,8 +62,11 @@ Window size, position and the pin setting are saved by the app's UI framework in
 | `VECTOR_DATA_DIR` | Use this folder for `vector.db` and backups instead of the OS default. Bench scripts use a throwaway path so your real data is never touched. When set, Vector also skips HKCU `vector://` / AUMID registration and Task Scheduler wakes so sandbox runs cannot retarget the real install. On Linux/macOS the single-instance lock file lives here too; on Windows the session mutex name includes a hash of this folder, so a sandbox run can start next to a normal Vector (two runs with the same folder still block each other). |
 | `VECTOR_SCREEN` | Start on a given screen: `dashboard` / `1`, `inbox` / `2`, `today` / `3` (default), `goals` / `4`, `data` / `5`. |
 | `vector --import <file.json>` | Headless import into the active data dir, then exit. Same merge rules as Data → Import. |
+| `vector --import-todo <list.json>` | Import a Microsoft To Do (Graph) list export. List name becomes a tag; checklist items become steps. |
 
 **Import** (Data screen) never deletes rows. Matching titles/names update existing goals and children; anything removed from the JSON stays in the database. Renaming a goal in the file creates a new goal (no stable ids). Before each import of an on-disk database, Vector writes a `vector.db.bak-import-<timestamp>` backup and aborts if that fails.
+
+**Microsoft To Do:** `vector --import-todo` only **adds** tasks it has not seen before (matched by Graph id). Re-importing the same list does not update title, notes, due, remind, steps, or done state on tasks you already imported — local edits are preserved. Tasks you deleted in Vector are created again on the next import.
 
 **Recurring tasks:** Edit a generated task as *This instance* (detaches), *This and following* (ends the old series and starts a new one), or *Whole series*. Data → Recurring: Edit, pause, delete, lead days, end date, and “Reset lead days to 0”. New series default to lead 0 (materialize when due); raise lead days to plan ahead. Missed open instances roll forward (marked missed). Upcoming shows one-off futures plus a computed next date per series. Custom Repeat supports monthly last-day / nth-weekday and after-completion anchoring.
 

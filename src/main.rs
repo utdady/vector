@@ -144,7 +144,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
         match (std::fs::read_to_string(path), Db::open_default()) {
-            (Ok(json), Ok(db)) => match mstodo::import_list_json(&db, &json) {
+            (Ok(json), Ok(mut db)) => match mstodo::import_list_json(&mut db, &json) {
                 Ok(r) => {
                     println!(
                         "--import-todo: created={} preserved={} skipped={} warnings={}",
@@ -421,6 +421,14 @@ fn run_uri(uri: &str) {
         toast::UriAction::Done(id) => {
             // Stale Action Center button after delete: no-op, no log row.
             let Ok(Some(title)) = db.task_title(id) else { return };
+            // Already completed: don't re-stamp done_at or append another done log.
+            let already_done: bool = db
+                .conn
+                .query_row("SELECT done_at IS NOT NULL FROM tasks WHERE id=?1", [id], |r| r.get(0))
+                .unwrap_or(true);
+            if already_done {
+                return;
+            }
             // Separate process: no dialog — stop and save the matching timer if any.
             if let Ok(Some(t)) = db.active_timer() {
                 if t.task_id == Some(id) {

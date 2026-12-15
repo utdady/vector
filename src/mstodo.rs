@@ -2,10 +2,10 @@
 //! Existing rows are left alone so local edits are never overwritten.
 
 use chrono::{DateTime, Local, NaiveDateTime};
+use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 
 use crate::db::Db;
-use crate::models::NewTask;
 use crate::quickadd;
 
 #[derive(Debug, Default)]
@@ -82,9 +82,14 @@ struct GraphListExport {
 
 const EXT_SOURCE: &str = "microsoft_todo";
 
+/// Strip a UTF-8 BOM (common when exporting JSON from Windows editors / PowerShell).
+fn strip_bom(json: &str) -> &str {
+    json.strip_prefix('\u{FEFF}').unwrap_or(json)
+}
+
 /// Import a Graph-style list JSON (`displayName` + `value` tasks).
-pub fn import_list_json(db: &Db, json: &str) -> Result<ImportReport, String> {
-    let list: GraphListExport = serde_json::from_str(json).map_err(|e| e.to_string())?;
+pub fn import_list_json(db: &mut Db, json: &str) -> Result<ImportReport, String> {
+    let list: GraphListExport = serde_json::from_str(strip_bom(json)).map_err(|e| e.to_string())?;
     let list_tag = list
         .display_name
         .as_deref()
@@ -126,7 +131,7 @@ fn note_unmapped_tz(report: &mut ImportReport, dt: Option<&GraphDateTime>, field
     }
 }
 
-fn upsert_task(db: &Db, task: &GraphTask, list_tag: &str) -> Result<Upsert, String> {
+fn upsert_task(db: &mut Db, task: &GraphTask, list_tag: &str) -> Result<Upsert, String> {
     let title = task.title.as_deref().unwrap_or("").trim();
     if title.is_empty() {
         return Err("empty title".into());
@@ -134,11 +139,7 @@ fn upsert_task(db: &Db, task: &GraphTask, list_tag: &str) -> Result<Upsert, Stri
 
     let existing: Option<i64> = db
         .conn
-        .query_row(
-            "SELECT id FROM tasks WHERE ext_source=?1 AND ext_id=?2",
-            rusqlite::params![EXT_SOURCE, task.id],
-            |r| r.get(0),
-        )
+        .query_row("SELECT id FROM tasks WHERE ext_source=?1 AND ext_id=?2", params![EXT_SOURCE, task.id], |r| r.get(0))
         .optional()
         .map_err(|e| e.to_string())?;
     if existing.is_some() {
@@ -182,37 +183,39 @@ fn upsert_task(db: &Db, task: &GraphTask, list_tag: &str) -> Result<Upsert, Stri
         None
     };
 
-    let id = db
-        .add_task(&NewTask {
-            title: title.into(),
+    // One transaction per task so a failure cannot leave a row without its steps.
+    let tx = db.conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO tasks (goal_id,milestone_id,title,due_date,priority,tags,notes,due_time,remind_at,remind_offset_min,ext_source,ext_id,done_at)
+         VALUES (NULL,NULL,?1,?2,?3,?4,?5,?6,?7,NULL,?8,?9,?10)",
+        params![
+            title,
             due_date,
-            priority: priority.into(),
-            tags: tags.join(" "),
+            priority,
+            tags.join(" "),
             notes,
             due_time,
             remind_at,
-            ..Default::default()
-        })
-        .map_err(|e| e.to_string())?;
-    db.conn
-        .execute(
-            "UPDATE tasks SET ext_source=?1, ext_id=?2, done_at=?3 WHERE id=?4",
-            rusqlite::params![EXT_SOURCE, task.id, done_at, id],
-        )
-        .map_err(|e| e.to_string())?;
+            EXT_SOURCE,
+            task.id,
+            done_at
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = tx.last_insert_rowid();
     for (i, step) in task.checklist.iter().enumerate() {
         let st = step.display_name.as_deref().unwrap_or("").trim();
         if st.is_empty() {
             continue;
         }
         let done = if step.is_checked { Some("1970-01-01T00:00:00") } else { None };
-        db.conn
-            .execute(
-                "INSERT INTO task_steps (task_id, title, position, done_at) VALUES (?1,?2,?3,?4)",
-                rusqlite::params![id, st, i as i64, done],
-            )
-            .map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO task_steps (task_id, title, position, done_at) VALUES (?1,?2,?3,?4)",
+            params![id, st, i as i64, done],
+        )
+        .map_err(|e| e.to_string())?;
     }
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(Upsert::Created)
 }
 
@@ -262,15 +265,13 @@ fn strip_simple_html(s: &str) -> String {
     out
 }
 
-use rusqlite::OptionalExtension;
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn imports_list_as_tags_and_steps() {
-        let db = Db::open_in_memory().unwrap();
+        let mut db = Db::open_in_memory().unwrap();
         let json = r#"{
           "displayName": "Work Stuff",
           "id": "list1",
@@ -285,7 +286,7 @@ mod tests {
             "reminderDateTime": {"dateTime": "2026-12-20T17:00:00", "timeZone": "UTC"}
           }]
         }"#;
-        let report = import_list_json(&db, json).unwrap();
+        let report = import_list_json(&mut db, json).unwrap();
         assert_eq!(report.created, 1);
         assert!(report.warnings.is_empty());
         let t = db.list_tasks(true).unwrap().into_iter().find(|t| t.title == "Ship Vector").unwrap();
@@ -302,7 +303,7 @@ mod tests {
         assert_eq!(t.remind_at, Some(expected_remind.format("%Y-%m-%dT%H:%M:%S").to_string()));
         // Re-import leaves local row alone.
         db.conn.execute("UPDATE tasks SET title='Local edit', notes='keep me' WHERE id=?1", [t.id]).unwrap();
-        let report2 = import_list_json(&db, json).unwrap();
+        let report2 = import_list_json(&mut db, json).unwrap();
         assert_eq!(report2.preserved, 1);
         assert_eq!(report2.created, 0);
         let again = db.list_tasks(true).unwrap().into_iter().find(|x| x.id == t.id).unwrap();
@@ -327,7 +328,7 @@ mod tests {
 
     #[test]
     fn unmapped_reminder_timezone_is_warned() {
-        let db = Db::open_in_memory().unwrap();
+        let mut db = Db::open_in_memory().unwrap();
         let json = r#"{
           "displayName": "Work",
           "value": [{
@@ -337,11 +338,20 @@ mod tests {
             "reminderDateTime": {"dateTime": "2026-12-20T17:00:00", "timeZone": "India Standard Time"}
           }]
         }"#;
-        let report = import_list_json(&db, json).unwrap();
+        let report = import_list_json(&mut db, json).unwrap();
         assert_eq!(report.created, 1);
         assert!(report.warnings.iter().any(|w| w.contains("India Standard Time")));
         let t = db.list_tasks(true).unwrap().into_iter().find(|t| t.title == "Call").unwrap();
         // Treated as local wall clock — no UTC shift.
         assert_eq!(t.remind_at.as_deref(), Some("2026-12-20T17:00:00"));
+    }
+
+    #[test]
+    fn bom_prefixed_json_imports() {
+        let mut db = Db::open_in_memory().unwrap();
+        let json = "\u{FEFF}{\"displayName\":\"Work\",\"value\":[{\"id\":\"t1\",\"title\":\"BOM\"}]}";
+        let report = import_list_json(&mut db, json).unwrap();
+        assert_eq!(report.created, 1);
+        assert!(db.list_tasks(true).unwrap().iter().any(|t| t.title == "BOM"));
     }
 }

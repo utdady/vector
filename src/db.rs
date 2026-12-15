@@ -837,6 +837,7 @@ impl Db {
 
     /// `now` is stored as `done_at` (e.g. an ISO timestamp); pass `None` to reopen.
     /// Completing an after-completion series instance schedules the next due from the done date.
+    /// Completing an already-done task is a no-op (does not re-stamp `done_at`).
     pub fn set_task_done(&self, id: i64, now: Option<&str>) -> rusqlite::Result<()> {
         let link: Option<(i64, Option<String>)> = self
             .conn
@@ -845,9 +846,19 @@ impl Db {
             })
             .optional()?
             .and_then(|(rid, occ): (Option<i64>, Option<String>)| rid.map(|id| (id, occ)));
-        self.conn
-            .execute("UPDATE tasks SET done_at=?1, snooze_until=NULL, remind_at=NULL WHERE id=?2", params![now, id])?;
-        if let (Some(now), Some((rid, _))) = (now, link) {
+        let Some(now) = now else {
+            self.conn.execute("UPDATE tasks SET done_at=NULL, snooze_until=NULL, remind_at=NULL WHERE id=?1", [id])?;
+            return Ok(());
+        };
+        // Stale toast Done: leave the original done_at alone.
+        let n = self.conn.execute(
+            "UPDATE tasks SET done_at=?1, snooze_until=NULL, remind_at=NULL WHERE id=?2 AND done_at IS NULL",
+            params![now, id],
+        )?;
+        if n == 0 {
+            return Ok(());
+        }
+        if let Some((rid, _)) = link {
             if let Some(series) = self.get_recurrence(rid)? {
                 if let Ok(rule) = serde_json::from_str::<crate::recur::Rule>(&series.rule_json) {
                     if rule.anchor == crate::recur::Anchor::AfterCompletion {
@@ -2499,6 +2510,16 @@ mod tests {
         assert_eq!(t.due_date.as_deref(), Some("2026-03-08"));
         assert_eq!(t.remind_at.as_deref(), Some("2026-03-08T08:00:00"));
         assert!(t.remind_offset_min.is_none());
+    }
+
+    #[test]
+    fn set_task_done_does_not_restamp_already_done() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db.add_task(&NewTask { title: "X".into(), priority: "medium".into(), ..Default::default() }).unwrap();
+        db.set_task_done(id, Some("2026-03-05T09:00:00")).unwrap();
+        db.set_task_done(id, Some("2026-03-05T18:00:00")).unwrap();
+        let done: String = db.conn.query_row("SELECT done_at FROM tasks WHERE id=?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(done, "2026-03-05T09:00:00");
     }
 
     #[test]
