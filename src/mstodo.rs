@@ -87,9 +87,56 @@ fn strip_bom(json: &str) -> &str {
     json.strip_prefix('\u{FEFF}').unwrap_or(json)
 }
 
+/// Reject all-lists / empty / non-list JSON with a clear error (do not quietly import nothing).
+fn validate_single_list_json(json: &str) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("Could not parse JSON: {e}"))?;
+    let obj = v.as_object().ok_or_else(|| {
+        "Expected a single-list JSON object with displayName and a value array of tasks — not an array or all-lists dump."
+            .to_string()
+    })?;
+    let has_display_name =
+        obj.get("displayName").and_then(|x| x.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false);
+    let Some(arr) = obj.get("value").and_then(|x| x.as_array()) else {
+        return Err(
+            "Missing \"value\" task array. Export one Microsoft To Do list (displayName + value), one file per list."
+                .into(),
+        );
+    };
+    if arr.is_empty() {
+        return Err("No tasks in this file. Export a list that contains tasks.".into());
+    }
+    let list_shaped = arr
+        .iter()
+        .filter(|item| {
+            let Some(o) = item.as_object() else {
+                return false;
+            };
+            o.contains_key("displayName")
+                && !o.contains_key("title")
+                && !o.contains_key("checklistItems")
+                && !o.contains_key("body")
+                && !o.contains_key("status")
+                && !o.contains_key("importance")
+        })
+        .count();
+    if list_shaped * 2 > arr.len() {
+        return Err(
+            "This looks like an all-lists export. Import one list per file; multi-list import waits on Microsoft's export."
+                .into(),
+        );
+    }
+    if !has_display_name {
+        return Err("Missing displayName. Export one list at a time (displayName + value tasks), not all lists.".into());
+    }
+    Ok(())
+}
+
 /// Import a Graph-style list JSON (`displayName` + `value` tasks).
 pub fn import_list_json(db: &mut Db, json: &str) -> Result<ImportReport, String> {
-    let list: GraphListExport = serde_json::from_str(strip_bom(json)).map_err(|e| e.to_string())?;
+    let json = strip_bom(json);
+    validate_single_list_json(json)?;
+    crate::db::backup_before_import(&db.conn)?;
+    let list: GraphListExport = serde_json::from_str(json).map_err(|e| format!("Could not parse list JSON: {e}"))?;
     let list_tag = list
         .display_name
         .as_deref()
@@ -353,5 +400,33 @@ mod tests {
         let report = import_list_json(&mut db, json).unwrap();
         assert_eq!(report.created, 1);
         assert!(db.list_tasks(true).unwrap().iter().any(|t| t.title == "BOM"));
+    }
+
+    #[test]
+    fn all_lists_export_errors_clearly() {
+        let mut db = Db::open_in_memory().unwrap();
+        let json = r#"{
+          "value": [
+            {"id": "l1", "displayName": "Tasks", "isOwner": true},
+            {"id": "l2", "displayName": "Work", "isOwner": true}
+          ]
+        }"#;
+        let err = import_list_json(&mut db, json).unwrap_err();
+        assert!(err.contains("all-lists") || err.contains("one list"), "{err}");
+        assert!(db.list_tasks(true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn empty_value_errors_clearly() {
+        let mut db = Db::open_in_memory().unwrap();
+        let err = import_list_json(&mut db, r#"{"displayName":"Work","value":[]}"#).unwrap_err();
+        assert!(err.to_lowercase().contains("no tasks"), "{err}");
+    }
+
+    #[test]
+    fn invalid_json_errors_clearly() {
+        let mut db = Db::open_in_memory().unwrap();
+        let err = import_list_json(&mut db, "{not json").unwrap_err();
+        assert!(err.contains("Could not parse JSON"), "{err}");
     }
 }

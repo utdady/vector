@@ -32,6 +32,7 @@ enum Act {
     Import,
     Cancel,
     Export,
+    PickTodo,
     Pause(i64, bool),
     DeleteSeries(i64),
     EditSeries(i64),
@@ -81,6 +82,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         Some(Act::Import) => import(app),
         Some(Act::Cancel) => app.data.pending = None,
         Some(Act::Export) => export(app),
+        Some(Act::PickTodo) => pick_todo(app),
         Some(Act::Pause(id, paused)) => app.run(|db| db.set_recurrence_paused(id, paused)),
         Some(Act::DeleteSeries(id)) => app.run(|db| db.delete_recurrence(id)),
         Some(Act::EditSeries(id)) => {
@@ -176,6 +178,22 @@ fn show_data_tab(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
                     }
                 });
             }
+        }
+    });
+
+    card(ui, "MICROSOFT TO DO", |ui| {
+        ui.label(
+            RichText::new(
+                "One list per file (Graph JSON with displayName + value). Re-import keeps your edits — \
+                 only new tasks are added. A timestamped database backup is made first. Multi-list \
+                 import waits on Microsoft's export.",
+            )
+            .size(12.0)
+            .color(theme::MUTED),
+        );
+        ui.add_space(8.0);
+        if ui.button("Import To Do list…").clicked() {
+            *act = Some(Act::PickTodo);
         }
     });
 
@@ -540,4 +558,31 @@ fn export(app: &mut App) {
         Ok(()) => (false, format!("Exported to {}", path.display())),
         Err(e) => (true, e),
     });
+}
+
+fn pick_todo(app: &mut App) {
+    let Some(path) = rfd::FileDialog::new().add_filter("To Do list", &["json"]).pick_file() else {
+        return;
+    };
+    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let result = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Could not read {name}: {e}"))
+        .and_then(|json| crate::mstodo::import_list_json(&mut app.db, &json));
+    app.data.status = Some(match result {
+        Ok(r) => {
+            let mut msg = format!(
+                "To Do import from {name}: created {}, kept {} existing (local edits preserved).",
+                r.created, r.preserved
+            );
+            if !r.skipped.is_empty() {
+                msg.push_str(&format!(" Skipped {}.", r.skipped.len()));
+            }
+            if !r.warnings.is_empty() {
+                msg.push_str(&format!(" Warnings: {}.", r.warnings.join("; ")));
+            }
+            (false, msg)
+        }
+        Err(e) => (true, e),
+    });
+    app.reload();
 }
