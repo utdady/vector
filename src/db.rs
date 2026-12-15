@@ -324,13 +324,23 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
 }
 
 /// Copies an on-disk database to `<file>.bak-import-<timestamp>` before an import.
-/// In-memory databases are skipped. Fails if the backup cannot be written.
+/// Timestamp includes milliseconds; a numeric suffix is added if that path already exists
+/// (e.g. two imports in the same millisecond). In-memory databases are skipped.
 pub fn backup_before_import(conn: &Connection) -> Result<(), String> {
     let Some(path) = conn.path().filter(|p| !p.is_empty()) else { return Ok(()) };
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let backup = format!("{path}.bak-import-{stamp}");
-    conn.execute("VACUUM INTO ?1", [&backup]).map_err(|e| format!("Could not back up database before import: {e}"))?;
-    Ok(())
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+    for n in 0..100u32 {
+        let backup =
+            if n == 0 { format!("{path}.bak-import-{stamp}") } else { format!("{path}.bak-import-{stamp}-{n}") };
+        if std::path::Path::new(&backup).exists() {
+            continue;
+        }
+        return conn
+            .execute("VACUUM INTO ?1", [&backup])
+            .map(|_| ())
+            .map_err(|e| format!("Could not back up database before import: {e}"));
+    }
+    Err("Could not back up database before import: too many backups in the same instant".into())
 }
 
 /// Makes sure an area exists and returns its stored spelling (names compare case-insensitively).
@@ -1964,6 +1974,42 @@ mod tests {
         assert_eq!((v, goals), (3, 1));
         drop((old, db));
         cleanup();
+    }
+
+    #[test]
+    fn import_backup_allows_same_second_retries() {
+        let path = std::env::temp_dir().join(format!("vector_import_bak_{}.db", std::process::id()));
+        let cleanup = || {
+            if let Ok(entries) = std::fs::read_dir(path.parent().unwrap()) {
+                let prefix = format!("{}.bak-import-", path.display());
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if p.to_string_lossy().starts_with(&prefix) {
+                        let _ = std::fs::remove_file(&p);
+                    }
+                }
+            }
+            for ext in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+            }
+        };
+        cleanup();
+        let db = Db::open(&path).unwrap();
+        backup_before_import(&db.conn).unwrap();
+        // Force a same-stamp collision: create a sibling that matches the next stamp attempt's
+        // first candidate by calling twice in a tight loop (ms + suffix handles it).
+        for _ in 0..3 {
+            backup_before_import(&db.conn).unwrap();
+        }
+        let prefix = format!("{}.bak-import-", path.display());
+        let count = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().to_string_lossy().starts_with(&prefix))
+            .count();
+        drop(db);
+        cleanup();
+        assert!(count >= 4, "expected ≥4 backups, got {count}");
     }
 
     #[test]

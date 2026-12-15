@@ -184,9 +184,9 @@ fn show_data_tab(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
     card(ui, "MICROSOFT TO DO", |ui| {
         ui.label(
             RichText::new(
-                "One list per file (Graph JSON with displayName + value). Re-import keeps your edits — \
-                 only new tasks are added. A timestamped database backup is made first. Multi-list \
-                 import waits on Microsoft's export.",
+                "One list per file (Graph JSON with a value array of tasks). displayName becomes the \
+                 tag, or todo if omitted. Re-import keeps your edits — only new tasks are added. A \
+                 timestamped database backup is made first. Multi-list import waits on Microsoft's export.",
             )
             .size(12.0)
             .color(theme::MUTED),

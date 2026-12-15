@@ -88,19 +88,16 @@ fn strip_bom(json: &str) -> &str {
 }
 
 /// Reject all-lists / empty / non-list JSON with a clear error (do not quietly import nothing).
+/// `displayName` is optional (Graph Explorer task lists omit it); missing name tags as `todo`.
 fn validate_single_list_json(json: &str) -> Result<(), String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("Could not parse JSON: {e}"))?;
     let obj = v.as_object().ok_or_else(|| {
-        "Expected a single-list JSON object with displayName and a value array of tasks — not an array or all-lists dump."
-            .to_string()
+        "Expected a single-list JSON object with a value array of tasks — not an array or all-lists dump.".to_string()
     })?;
-    let has_display_name =
-        obj.get("displayName").and_then(|x| x.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false);
     let Some(arr) = obj.get("value").and_then(|x| x.as_array()) else {
-        return Err(
-            "Missing \"value\" task array. Export one Microsoft To Do list (displayName + value), one file per list."
-                .into(),
-        );
+        return Err("Missing \"value\" task array. Export one Microsoft To Do list (one file per list). \
+             Graph Explorer: GET /me/todo/lists/{id}/tasks."
+            .into());
     };
     if arr.is_empty() {
         return Err("No tasks in this file. Export a list that contains tasks.".into());
@@ -125,18 +122,16 @@ fn validate_single_list_json(json: &str) -> Result<(), String> {
                 .into(),
         );
     }
-    if !has_display_name {
-        return Err("Missing displayName. Export one list at a time (displayName + value tasks), not all lists.".into());
-    }
     Ok(())
 }
 
-/// Import a Graph-style list JSON (`displayName` + `value` tasks).
+/// Import a Graph-style list JSON (`value` tasks; optional `displayName` → tag, else `todo`).
 pub fn import_list_json(db: &mut Db, json: &str) -> Result<ImportReport, String> {
     let json = strip_bom(json);
     validate_single_list_json(json)?;
-    crate::db::backup_before_import(&db.conn)?;
+    // Parse before backup so bad/all-lists/empty files leave no bak-import behind.
     let list: GraphListExport = serde_json::from_str(json).map_err(|e| format!("Could not parse list JSON: {e}"))?;
+    crate::db::backup_before_import(&db.conn)?;
     let list_tag = list
         .display_name
         .as_deref()
@@ -428,5 +423,40 @@ mod tests {
         let mut db = Db::open_in_memory().unwrap();
         let err = import_list_json(&mut db, "{not json").unwrap_err();
         assert!(err.contains("Could not parse JSON"), "{err}");
+    }
+
+    #[test]
+    fn missing_display_name_falls_back_to_todo_tag() {
+        // Graph Explorer: GET /me/todo/lists/{id}/tasks — value only, no displayName.
+        let mut db = Db::open_in_memory().unwrap();
+        let json = r#"{"value":[{"id":"t1","title":"From Graph Explorer"}]}"#;
+        let report = import_list_json(&mut db, json).unwrap();
+        assert_eq!(report.created, 1);
+        let t = db.list_tasks(true).unwrap().into_iter().find(|t| t.title == "From Graph Explorer").unwrap();
+        assert!(t.tags.split_whitespace().any(|tag| tag == "todo"), "tags={}", t.tags);
+    }
+
+    #[test]
+    fn failed_validate_leaves_no_import_backup() {
+        let path = std::env::temp_dir().join(format!("vector_mstodo_nobak_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut db = Db::open(&path).unwrap();
+        let err = import_list_json(&mut db, r#"{"displayName":"Work","value":[]}"#).unwrap_err();
+        assert!(err.to_lowercase().contains("no tasks"), "{err}");
+        drop(db);
+        let prefix = format!("{}.bak-import-", path.display());
+        let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.to_string_lossy().starts_with(&prefix))
+            .collect();
+        for p in &leftovers {
+            let _ = std::fs::remove_file(p);
+        }
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+        assert!(leftovers.is_empty(), "unexpected backups: {leftovers:?}");
     }
 }

@@ -143,26 +143,29 @@ fn main() -> eframe::Result {
             eprintln!("usage: vector --import-todo <list.json>");
             return Ok(());
         }
-        match (std::fs::read_to_string(path), Db::open_default()) {
-            (Ok(json), Ok(mut db)) => match mstodo::import_list_json(&mut db, &json) {
-                Ok(r) => {
-                    println!(
-                        "--import-todo: created={} preserved={} skipped={} warnings={}",
-                        r.created,
-                        r.preserved,
-                        r.skipped.len(),
-                        r.warnings.len()
-                    );
-                    for w in &r.warnings {
-                        eprintln!("--import-todo warning: {w}");
-                    }
+        let result = match (std::fs::read_to_string(path), Db::open_default()) {
+            (Ok(json), Ok(mut db)) => mstodo::import_list_json(&mut db, &json).map(|r| {
+                println!(
+                    "--import-todo: created={} preserved={} skipped={} warnings={}",
+                    r.created,
+                    r.preserved,
+                    r.skipped.len(),
+                    r.warnings.len()
+                );
+                for w in &r.warnings {
+                    eprintln!("--import-todo warning: {w}");
                 }
-                Err(e) => eprintln!("--import-todo: {e}"),
-            },
-            (Err(e), _) => eprintln!("--import-todo: read failed: {e}"),
-            (_, Err(e)) => eprintln!("--import-todo: db open failed: {e}"),
-        }
-        return Ok(());
+            }),
+            (Err(e), _) => Err(format!("read failed: {e}")),
+            (_, Err(e)) => Err(format!("db open failed: {e}")),
+        };
+        return match result {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                eprintln!("--import-todo: {e}");
+                std::process::exit(1)
+            }
+        };
     }
     if args.iter().any(|a| a == "--notify") {
         let _ = toast::ensure_identity();
