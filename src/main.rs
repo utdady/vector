@@ -287,10 +287,12 @@ fn run_notify_once() {
     }
 }
 
-/// Dev helper: one throwaway due-task toast in the real DB, skipping planner/cap/quiet hours.
+/// Dev helper: throwaway toast(s) in the real DB, skipping planner/cap/quiet hours.
 /// Done deletes the row + its log + Action Center toast. Snooze applies a real 1h snooze (so
 /// you can confirm it holds) and only removes the Action Center entry; the next `--notify-test`
-/// clears leftover test rows/logs. Use Desktop/release exe so `vector://` hits the same database.
+/// clears leftover test rows/logs. Summary mode cleans up its own throwaways after show (no Done
+/// target). Quiet mode leaves one reminder row on purpose. Use Desktop/release exe so `vector://`
+/// hits the same database.
 fn run_notify_test(mode: &str) {
     let Ok(db) = Db::open_default() else {
         eprintln!("--notify-test: could not open database");
@@ -326,7 +328,10 @@ fn run_notify_test(mode: &str) {
         }
         "summary" => (notify::Kind::Reminder, "Reminders".into(), "5 reminders while you were away".into(), None, 5),
         "quiet" => {
-            eprintln!("--notify-test quiet: create a reminder inside quiet hours, then schtasks /Run after quiet end");
+            eprintln!(
+                "--notify-test quiet: inserts one __vector_toast_test__ reminder (not cleaned up here). \
+                 After quiet ends, schtasks /Run VectorNotifyWake to fire it — then Done or delete the row."
+            );
             let id = db
                 .add_task(&models::NewTask {
                     title: toast::TOAST_TEST_TITLE.into(),
@@ -337,7 +342,8 @@ fn run_notify_test(mode: &str) {
                 })
                 .unwrap_or(0);
             println!(
-                "--notify-test quiet: inserted task id={id} with remind_at=now; planner stays quiet until quiet end"
+                "--notify-test quiet: inserted reminder task id={id} (title=__vector_toast_test__, remind_at=now); \
+                 stays until you Done it or delete it — next --notify-test also clears leftovers"
             );
             return;
         }
@@ -380,7 +386,20 @@ fn run_notify_test(mode: &str) {
     match toast::show_with_tag(&n, Some(toast::TOAST_TEST_TAG)) {
         Ok(()) => {
             println!("--notify-test {mode}: showed toast for task id(s)={ids:?}");
-            println!("Done / Snooze act on the task; body click opens Vector only.");
+            if count > 1 {
+                // Summary toast has no subject id — Done cannot clean up. Drop DB rows but keep
+                // the Action Center toast visible for inspection.
+                for id in &ids {
+                    let _ = db.delete_notification_log_for_subject(*id);
+                    let _ = db.delete_task(*id);
+                }
+                println!(
+                    "--notify-test {mode}: cleaned up {} throwaway task(s); toast left in Action Center",
+                    ids.len()
+                );
+            } else {
+                println!("Done / Snooze act on the task; body click opens Vector only.");
+            }
         }
         Err(e) => {
             for id in ids {
