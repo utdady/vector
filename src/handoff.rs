@@ -256,6 +256,18 @@ fn active_goals(input: &HandoffInput) -> impl Iterator<Item = &GoalIn> {
     input.goals.iter().filter(|g| goal_is_active(g))
 }
 
+fn active_goal_ids(input: &HandoffInput) -> std::collections::HashSet<i64> {
+    active_goals(input).map(|g| g.id).collect()
+}
+
+/// Inbox (no goal) always exports; goal-linked rows only when the goal is active.
+fn goal_link_exports(goal_id: Option<i64>, active: &std::collections::HashSet<i64>) -> bool {
+    match goal_id {
+        None => true,
+        Some(id) => active.contains(&id),
+    }
+}
+
 fn scope_end(scope: Scope, today: NaiveDate) -> Option<NaiveDate> {
     match scope {
         Scope::Today => Some(today),
@@ -323,8 +335,11 @@ fn write_instructions(out: &mut String, opts: &Options) {
     );
 }
 
-fn open_tasks(input: &HandoffInput) -> impl Iterator<Item = &TaskIn> {
-    input.tasks.iter().filter(|t| t.done_at.is_none())
+fn open_tasks<'a>(
+    input: &'a HandoffInput,
+    active: &'a std::collections::HashSet<i64>,
+) -> impl Iterator<Item = &'a TaskIn> + 'a {
+    input.tasks.iter().filter(move |t| t.done_at.is_none() && goal_link_exports(t.goal_id, active))
 }
 
 fn write_snapshot(
@@ -334,7 +349,8 @@ fn write_snapshot(
     today: NaiveDate,
     window_end: Option<NaiveDate>,
 ) -> Truncation {
-    let open: Vec<&TaskIn> = open_tasks(input).collect();
+    let active = active_goal_ids(input);
+    let open: Vec<&TaskIn> = open_tasks(input, &active).collect();
     let overdue: Vec<&TaskIn> = open.iter().copied().filter(|t| t.due_date.is_some_and(|d| d < today)).collect();
     let due_today: Vec<&TaskIn> = open.iter().copied().filter(|t| t.due_date == Some(today)).collect();
     let in_window: Vec<&TaskIn> = open
@@ -347,7 +363,10 @@ fn write_snapshot(
     let completed_n = input
         .tasks
         .iter()
-        .filter(|t| t.done_at.is_some_and(|d| d >= completed_window_start(today) && d <= today))
+        .filter(|t| {
+            t.done_at.is_some_and(|d| d >= completed_window_start(today) && d <= today)
+                && goal_link_exports(t.goal_id, &active)
+        })
         .count();
 
     let show_backlog = opts.scope != Scope::Today;
@@ -382,8 +401,9 @@ fn write_snapshot(
 
 fn write_signals(out: &mut String, input: &HandoffInput, today: NaiveDate) {
     out.push_str("## Signals (computed by Vector)\n");
+    let active = active_goal_ids(input);
     let remaining = days_left_in_week(today);
-    let overdue: Vec<&TaskIn> = open_tasks(input).filter(|t| t.due_date.is_some_and(|d| d < today)).collect();
+    let overdue: Vec<&TaskIn> = open_tasks(input, &active).filter(|t| t.due_date.is_some_and(|d| d < today)).collect();
     if overdue.is_empty() {
         out.push_str("- Overdue: none.\n");
     } else {
@@ -397,7 +417,7 @@ fn write_signals(out: &mut String, input: &HandoffInput, today: NaiveDate) {
     }
 
     let mut any_habit = false;
-    for h in &input.habits {
+    for h in input.habits.iter().filter(|h| active.contains(&h.goal_id)) {
         if h.logged_today {
             continue;
         }
@@ -448,7 +468,7 @@ fn write_signals(out: &mut String, input: &HandoffInput, today: NaiveDate) {
         }
     }
 
-    for m in &input.metrics {
+    for m in input.metrics.iter().filter(|m| active.contains(&m.goal_id)) {
         let Some(last) = m.latest_date else {
             out.push_str(&format!("- Stalled metric: {}, no entries.\n", sanitize(&m.name, TITLE_MAX)));
             continue;
@@ -581,6 +601,7 @@ fn write_tasks(
     trunc: &Truncation,
 ) {
     out.push_str("## Tasks\n");
+    let active = active_goal_ids(input);
     let goal_title = |id: i64| -> String {
         input
             .goals
@@ -590,17 +611,18 @@ fn write_tasks(
             .unwrap_or_else(|| format!("g:{id}"))
     };
 
-    let mut overdue: Vec<&TaskIn> = open_tasks(input).filter(|t| t.due_date.is_some_and(|d| d < today)).collect();
+    let mut overdue: Vec<&TaskIn> =
+        open_tasks(input, &active).filter(|t| t.due_date.is_some_and(|d| d < today)).collect();
     sort_overdue(&mut overdue);
     out.push_str(&format!("### Overdue ({})\n", overdue.len()));
     for t in overdue.iter().take(CAP_OVERDUE) {
         write_task_line(out, t, opts, &goal_title, false);
     }
     if trunc.overdue_omitted > 0 {
-        out.push_str(&format!("...and {} more overdue (oldest omitted).\n", trunc.overdue_omitted));
+        out.push_str(&format!("...and {} more overdue (lower priority omitted).\n", trunc.overdue_omitted));
     }
 
-    let mut due_today: Vec<&TaskIn> = open_tasks(input).filter(|t| t.due_date == Some(today)).collect();
+    let mut due_today: Vec<&TaskIn> = open_tasks(input, &active).filter(|t| t.due_date == Some(today)).collect();
     sort_today(&mut due_today);
     out.push_str(&format!("### Today ({})\n", due_today.len()));
     for t in due_today.iter().take(CAP_TODAY) {
@@ -610,7 +632,7 @@ fn write_tasks(
         out.push_str(&format!("...and {} more due today.\n", trunc.today_omitted));
     }
 
-    let mut rest: Vec<&TaskIn> = open_tasks(input)
+    let mut rest: Vec<&TaskIn> = open_tasks(input, &active)
         .filter(|t| t.due_date.is_some_and(|d| d > today && window_end.is_none_or(|end| d <= end)))
         .collect();
     rest.sort_by(|a, b| {
@@ -640,7 +662,7 @@ fn write_tasks(
 
     if trunc.show_backlog {
         let mut backlog: Vec<&TaskIn> =
-            open_tasks(input).filter(|t| t.due_date.is_none() && t.goal_id.is_some()).collect();
+            open_tasks(input, &active).filter(|t| t.due_date.is_none() && t.goal_id.is_some()).collect();
         backlog.sort_by_key(|t| priority_rank(&t.priority));
         out.push_str(&format!(
             "### Backlog, undated ({} of {} shown, by priority)\n",
@@ -657,7 +679,8 @@ fn write_tasks(
 
     if opts.include_inbox {
         // Dated no-goal tasks already appear under Overdue/Today/window; Inbox is undated only.
-        let inbox: Vec<&TaskIn> = open_tasks(input).filter(|t| t.goal_id.is_none() && t.due_date.is_none()).collect();
+        let inbox: Vec<&TaskIn> =
+            open_tasks(input, &active).filter(|t| t.goal_id.is_none() && t.due_date.is_none()).collect();
         out.push_str("### Inbox, no goal (read-only)\n");
         if inbox.is_empty() {
             out.push_str("(none)\n");
@@ -751,8 +774,12 @@ fn write_recurring(out: &mut String, input: &HandoffInput) {
 
 fn write_completed(out: &mut String, input: &HandoffInput, today: NaiveDate) {
     let start = completed_window_start(today);
-    let mut done: Vec<&TaskIn> =
-        input.tasks.iter().filter(|t| t.done_at.is_some_and(|d| d >= start && d <= today)).collect();
+    let active = active_goal_ids(input);
+    let mut done: Vec<&TaskIn> = input
+        .tasks
+        .iter()
+        .filter(|t| t.done_at.is_some_and(|d| d >= start && d <= today) && goal_link_exports(t.goal_id, &active))
+        .collect();
     done.sort_by_key(|t| std::cmp::Reverse(t.done_at));
     out.push_str("## Recently completed (7 days)\n");
     let goal_title = |id: i64| -> String {
@@ -1211,10 +1238,51 @@ mod tests {
             design: None,
             status: "paused".into(),
         });
+        input.tasks.push(TaskIn {
+            id: 990,
+            goal_id: Some(99),
+            title: "Leftover open on done goal".into(),
+            due_date: Some(NaiveDate::from_ymd_opt(2026, 12, 10).unwrap()),
+            due_time: None,
+            priority: "high".into(),
+            tags: String::new(),
+            done_at: None,
+            snooze_until: None,
+            notes: String::new(),
+            step_done: 0,
+            step_total: 0,
+            remind_at: None,
+            recurrence_id: None,
+        });
+        input.habits.push(HabitIn {
+            id: 98,
+            goal_id: 98,
+            name: "Paused goal habit".into(),
+            target_per_week: 7,
+            week_count: 0,
+            week_streak: 0,
+            logged_today: false,
+            last_logged: None,
+        });
+        input.metrics.push(MetricIn {
+            id: 99,
+            goal_id: 99,
+            name: "Done-goal metric".into(),
+            unit: "".into(),
+            baseline: Some(0.0),
+            target: 10.0,
+            first_value: Some(0.0),
+            latest_value: Some(1.0),
+            latest_date: Some(NaiveDate::from_ymd_opt(2026, 11, 1).unwrap()),
+            recent_entries: vec![],
+        });
         let text = build(&input, &week_opts(), fixed_now());
         assert!(!text.contains("Finished project"), "{text}");
         assert!(!text.contains("On hold"), "{text}");
         assert!(!text.contains("[g:99]"), "{text}");
+        assert!(!text.contains("Leftover open on done goal"), "{text}");
+        assert!(!text.contains("Paused goal habit"), "{text}");
+        assert!(!text.contains("Done-goal metric"), "{text}");
     }
 
     #[test]

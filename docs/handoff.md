@@ -50,7 +50,7 @@ Recently completed: last **7** days (`done_at`).
 | Recurring series | on (one line each; never expand instances) |
 | Recently completed | on |
 | Computed signals | on |
-| Inbox (no goal) | on, **read-only** for round trip |
+| Inbox (no goal) | on (advice-only; no import path in v1) |
 
 ## Document structure (fixed order)
 
@@ -65,13 +65,17 @@ Recently completed: last **7** days (`done_at`).
 9. `## Recently completed`
 10. `## Legend`
 
+### Active goals only
+
+The builder omits goals whose status is not `active` (e.g. done, paused, archived), **and** omits their open tasks, habits, metrics, milestones, and related signals. Inbox tasks (no `goal_id`) still export. M2’s assembler may pre-filter, but `build` enforces this so a sloppy load cannot leak inactive-goal rows.
+
 ### Signals (match notification engine where applicable)
 
-- **Overdue:** open, due date before today.
-- **Habit at risk:** `need > 0 && need >= days_left` where `need = target - week_count` and `days_left` counts **today through Sunday** (same as `notify::plan`).
+- **Overdue:** open, due date before today (active goals + inbox only).
+- **Habit at risk:** on habits of **active** goals only; `need > 0 && need >= days_left` where `need = target - week_count` and `days_left` counts **today through Sunday** (same as `notify::plan`).
 - **Goal behind schedule (heuristic):** mean metric progress below expected (`day/plan_days`) minus 0.15.
-- **Stalled metric:** no entry for ≥ 7 days.
-- **Neglected goal:** no completion / habit log / metric entry for ≥ 14 days.
+- **Stalled metric:** no entry for ≥ 7 days (active goals only).
+- **Neglected goal:** no completion / habit log / metric entry for ≥ 14 days (active goals only).
 
 ## Encodings
 
@@ -96,7 +100,7 @@ Leading `#`, `---`, or `` ``` `` get visible substitutes. Never emit file paths,
 | Backlog | 15 | priority |
 | Recently completed | 20 | newest first |
 
-Truncation lines: `...and N more overdue (oldest omitted)`. Soft size warning around **~3k tokens** (`chars/4`, labelled “about”).
+Truncation lines: `...and N more overdue (lower priority omitted)` (overdue is sorted by priority, then oldest due). Soft size warning around **~3k tokens** (`chars/4`, labelled “about”).
 
 ## Round trip
 
