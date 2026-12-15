@@ -3,6 +3,7 @@
 
 mod app;
 mod db;
+mod handoff;
 mod models;
 mod mstodo;
 mod notify;
