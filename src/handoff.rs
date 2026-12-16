@@ -1,14 +1,19 @@
 //! Read-only “Copy plan for AI” Markdown builder (`docs/handoff.md`).
-//! Pure: no clock, database, or clipboard. Callers assemble [`HandoffInput`].
-//! Public API is exercised by unit tests; UI/CLI wire-up is M2+.
+//! [`build`] is pure (no clock/DB/clipboard). [`assemble`] loads from [`crate::db::Db`].
+//! Dialog/UI wire-up is M2 PR2.
 #![allow(dead_code)]
 
-use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Weekday};
+use std::collections::HashSet;
 
-use crate::db::metric_fraction;
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Weekday};
+use serde::{Deserialize, Serialize};
+
+use crate::db::{metric_fraction, Db};
 use crate::recur::{self, Rule};
 
 pub const FORMAT_VERSION: u32 = 1;
+/// `app_settings` key for persisted handoff dialog options.
+pub const SETTINGS_KEY: &str = "handoff";
 
 const CAP_OVERDUE: usize = 25;
 const CAP_TODAY: usize = 25;
@@ -18,6 +23,8 @@ const CAP_COMPLETED: usize = 20;
 const CAP_METRIC_ENTRIES: usize = 5;
 const TITLE_MAX: usize = 140;
 const NOTES_MAX: usize = 300;
+/// Free-text context is the highest-value field — allow a long note.
+pub const CONTEXT_MAX: usize = 1_000;
 /// Soft warning when output exceeds ~3k tokens (chars/4 estimate).
 const WARN_ABOUT_TOKENS: usize = 3_000;
 const WARN_CHARS: usize = WARN_ABOUT_TOKENS * 4;
@@ -39,6 +46,15 @@ impl Scope {
             Scope::AllOpen => "all-open",
         }
     }
+
+    fn from_settings(s: &str) -> Self {
+        match s {
+            "today" => Scope::Today,
+            "month" => Scope::Month,
+            "all-open" => Scope::AllOpen,
+            _ => Scope::Week,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +72,15 @@ impl Ask {
             Ask::ReviewProgress => "review-progress",
             Ask::PrioritizeBacklog => "prioritize-backlog",
             Ask::FreeForm => "free-form",
+        }
+    }
+
+    fn from_settings(s: &str) -> Self {
+        match s {
+            "review-progress" => Ask::ReviewProgress,
+            "prioritize-backlog" => Ask::PrioritizeBacklog,
+            "free-form" => Ask::FreeForm,
+            _ => Ask::PlanWeek,
         }
     }
 
@@ -185,6 +210,8 @@ pub struct RecurrenceIn {
     pub rule_json: String,
     pub next_date: Option<NaiveDate>,
     pub paused: bool,
+    /// When set, inactive / unknown goals drop the series in [`build`].
+    pub goal_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -195,6 +222,228 @@ pub struct HandoffInput {
     pub habits: Vec<HabitIn>,
     pub tasks: Vec<TaskIn>,
     pub recurrences: Vec<RecurrenceIn>,
+}
+
+/// Persisted JSON under `app_settings.handoff`. Keep [`Options`] free of serde.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HandoffSettingsStored {
+    #[serde(default = "settings_version_default")]
+    version: u32,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    ask: String,
+    #[serde(default)]
+    context: String,
+    #[serde(default = "default_true")]
+    include_why: bool,
+    #[serde(default)]
+    include_reflection: bool,
+    #[serde(default)]
+    include_notes: bool,
+    #[serde(default = "default_true")]
+    include_signals: bool,
+    #[serde(default = "default_true")]
+    include_completed: bool,
+    #[serde(default = "default_true")]
+    include_recurring: bool,
+    #[serde(default = "default_true")]
+    include_inbox: bool,
+}
+
+fn settings_version_default() -> u32 {
+    1
+}
+fn default_true() -> bool {
+    true
+}
+
+impl Default for HandoffSettingsStored {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            scope: Scope::Week.as_str().into(),
+            ask: Ask::PlanWeek.as_str().into(),
+            context: String::new(),
+            include_why: true,
+            include_reflection: false,
+            include_notes: false,
+            include_signals: true,
+            include_completed: true,
+            include_recurring: true,
+            include_inbox: true,
+        }
+    }
+}
+
+impl From<&Options> for HandoffSettingsStored {
+    fn from(o: &Options) -> Self {
+        Self {
+            version: 1,
+            scope: o.scope.as_str().into(),
+            ask: o.ask.as_str().into(),
+            context: o.context.clone(),
+            include_why: o.include_why,
+            include_reflection: o.include_reflection,
+            include_notes: o.include_notes,
+            include_signals: o.include_signals,
+            include_completed: o.include_completed,
+            include_recurring: o.include_recurring,
+            include_inbox: o.include_inbox,
+        }
+    }
+}
+
+impl From<HandoffSettingsStored> for Options {
+    fn from(s: HandoffSettingsStored) -> Self {
+        Self {
+            scope: Scope::from_settings(&s.scope),
+            ask: Ask::from_settings(&s.ask),
+            context: s.context,
+            include_why: s.include_why,
+            include_reflection: s.include_reflection,
+            include_notes: s.include_notes,
+            include_signals: s.include_signals,
+            include_completed: s.include_completed,
+            include_recurring: s.include_recurring,
+            include_inbox: s.include_inbox,
+        }
+    }
+}
+
+/// Parse stored JSON into [`Options`]; unknown / invalid JSON → defaults.
+pub fn options_from_json(json: &str) -> Options {
+    serde_json::from_str::<HandoffSettingsStored>(json).map(Options::from).unwrap_or_default()
+}
+
+pub fn options_to_json(opts: &Options) -> Result<String, String> {
+    serde_json::to_string(&HandoffSettingsStored::from(opts)).map_err(|e| e.to_string())
+}
+
+pub fn load_options(db: &Db) -> Options {
+    match db.app_setting(SETTINGS_KEY) {
+        Ok(Some(json)) => options_from_json(&json),
+        _ => Options::default(),
+    }
+}
+
+pub fn save_options(db: &Db, opts: &Options) -> Result<(), String> {
+    let json = options_to_json(opts)?;
+    db.set_app_setting(SETTINGS_KEY, &json).map_err(|e| e.to_string())
+}
+
+/// Load every goal (all statuses) plus related rows for [`build`].
+pub fn assemble(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
+    let goals = db.list_goals().map_err(|e| e.to_string())?;
+    let mut out = HandoffInput::default();
+    for g in goals {
+        let start = g.start_date.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+        out.goals.push(GoalIn {
+            id: g.id,
+            title: g.title,
+            category: g.category,
+            why: g.why,
+            start_date: start,
+            plan_days: g.plan_days,
+            problem: g.problem,
+            root_cause: g.root_cause,
+            design: g.design,
+            status: g.status,
+        });
+        for m in db.list_milestones(g.id).map_err(|e| e.to_string())? {
+            out.milestones.push(MilestoneIn { goal_id: m.goal_id, day: m.day, title: m.title, done: m.done });
+        }
+        for m in db.list_metrics(g.id).map_err(|e| e.to_string())? {
+            let entries = db.list_entries(m.id).map_err(|e| e.to_string())?;
+            let first_value = entries.first().map(|e| e.value);
+            let latest = entries.last();
+            let mut recent: Vec<(NaiveDate, f64)> = entries
+                .iter()
+                .rev()
+                .take(CAP_METRIC_ENTRIES)
+                .filter_map(|e| NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok().map(|d| (d, e.value)))
+                .collect();
+            // already newest-first from rev()
+            let _ = &mut recent;
+            out.metrics.push(MetricIn {
+                id: m.id,
+                goal_id: m.goal_id,
+                name: m.name,
+                unit: m.unit,
+                baseline: m.baseline,
+                target: m.target,
+                first_value,
+                latest_value: latest.map(|e| e.value),
+                latest_date: latest.and_then(|e| NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok()),
+                recent_entries: recent,
+            });
+        }
+    }
+    for h in db.list_habits().map_err(|e| e.to_string())? {
+        let week_count = db.habit_week_count(h.id, today).map_err(|e| e.to_string())?;
+        let week_streak = db.habit_streak(h.id, today, h.target_per_week).map_err(|e| e.to_string())?;
+        let logged_today = db.habit_logged(h.id, today).map_err(|e| e.to_string())?;
+        let last_logged: Option<NaiveDate> = db
+            .conn
+            .query_row("SELECT date FROM habit_logs WHERE habit_id=?1 ORDER BY date DESC LIMIT 1", [h.id], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok()
+            .and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok());
+        out.habits.push(HabitIn {
+            id: h.id,
+            goal_id: h.goal_id,
+            name: h.name,
+            target_per_week: h.target_per_week,
+            week_count,
+            week_streak,
+            logged_today,
+            last_logged,
+        });
+    }
+    let completed_start = completed_window_start(today);
+    for t in db.list_tasks(true).map_err(|e| e.to_string())? {
+        let done_at = t.done_at.as_deref().and_then(|s| {
+            // done_at is ISO datetime; take date prefix
+            s.get(..10).and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        });
+        if done_at.is_some_and(|d| d < completed_start) {
+            continue; // drop ancient completions
+        }
+        let due_date = t.due_date.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+        out.tasks.push(TaskIn {
+            id: t.id,
+            goal_id: t.goal_id,
+            title: t.title,
+            due_date,
+            due_time: t.due_time,
+            priority: t.priority,
+            tags: t.tags,
+            done_at,
+            snooze_until: t.snooze_until,
+            notes: t.notes,
+            step_done: t.step_done,
+            step_total: t.step_total,
+            remind_at: t.remind_at,
+            recurrence_id: t.recurrence_id,
+        });
+    }
+    for r in db.list_recurrences().map_err(|e| e.to_string())? {
+        let start = NaiveDate::parse_from_str(&r.start_date, "%Y-%m-%d").ok();
+        let next_date = start.and_then(|s| {
+            let rule: Rule = serde_json::from_str(&r.rule_json).ok()?;
+            recur::next_after(&rule, s, today)
+        });
+        out.recurrences.push(RecurrenceIn {
+            id: r.id,
+            title: r.title,
+            rule_json: r.rule_json,
+            next_date,
+            paused: r.paused,
+            goal_id: r.goal_id,
+        });
+    }
+    Ok(out)
 }
 
 /// Build the handoff Markdown. `now` must be a fixed offset for portable goldens.
@@ -256,16 +505,26 @@ fn active_goals(input: &HandoffInput) -> impl Iterator<Item = &GoalIn> {
     input.goals.iter().filter(|g| goal_is_active(g))
 }
 
-fn active_goal_ids(input: &HandoffInput) -> std::collections::HashSet<i64> {
+fn active_goal_ids(input: &HandoffInput) -> HashSet<i64> {
     active_goals(input).map(|g| g.id).collect()
 }
 
+fn known_goal_ids(input: &HandoffInput) -> HashSet<i64> {
+    input.goals.iter().map(|g| g.id).collect()
+}
+
 /// Inbox (no goal) always exports; goal-linked rows only when the goal is active.
-fn goal_link_exports(goal_id: Option<i64>, active: &std::collections::HashSet<i64>) -> bool {
+fn goal_link_exports(goal_id: Option<i64>, active: &HashSet<i64>) -> bool {
     match goal_id {
         None => true,
         Some(id) => active.contains(&id),
     }
+}
+
+/// Tasks whose `goal_id` is set but not present in the loaded goals list.
+fn count_unknown_goal_tasks(input: &HandoffInput) -> usize {
+    let known = known_goal_ids(input);
+    input.tasks.iter().filter(|t| t.goal_id.is_some_and(|id| !known.contains(&id))).count()
 }
 
 fn scope_end(scope: Scope, today: NaiveDate) -> Option<NaiveDate> {
@@ -308,7 +567,8 @@ fn write_front_matter(
     out.push_str(&format!("today: {} ({})\n", today, weekday_short(today)));
     out.push_str(&format!("ask: {}\n", opts.ask.as_str()));
     out.push_str(&format!(
-        "options: {{notes: {}, reflection: {}, signals: {}, completed: {}, recurring: {}, inbox: {}}}\n",
+        "options: {{why: {}, notes: {}, reflection: {}, signals: {}, completed: {}, recurring: {}, inbox: {}}}\n",
+        opts.include_why,
         opts.include_notes,
         opts.include_reflection,
         opts.include_signals,
@@ -323,7 +583,7 @@ fn write_instructions(out: &mut String, opts: &Options) {
     out.push_str("## Instructions for the AI\n");
     out.push_str("This is a snapshot of one person's goals, habits and tasks from their local planner.\n");
     out.push_str(&format!("{}\n", opts.ask.instruction()));
-    let ctx = sanitize(&opts.context, TITLE_MAX);
+    let ctx = sanitize(&opts.context, CONTEXT_MAX);
     if !ctx.is_empty() {
         out.push_str(&format!("Context from the user: {ctx}\n"));
     }
@@ -335,10 +595,7 @@ fn write_instructions(out: &mut String, opts: &Options) {
     );
 }
 
-fn open_tasks<'a>(
-    input: &'a HandoffInput,
-    active: &'a std::collections::HashSet<i64>,
-) -> impl Iterator<Item = &'a TaskIn> + 'a {
+fn open_tasks<'a>(input: &'a HandoffInput, active: &'a HashSet<i64>) -> impl Iterator<Item = &'a TaskIn> + 'a {
     input.tasks.iter().filter(move |t| t.done_at.is_none() && goal_link_exports(t.goal_id, active))
 }
 
@@ -386,8 +643,9 @@ fn write_snapshot(
     } else {
         String::new()
     };
+    let unknown = count_unknown_goal_tasks(input);
     out.push_str(&format!(
-        "Today {} ({}). Overdue {}, due today {}, due in window {}{}, completed last 7 days {}.\n\n",
+        "Today {} ({}). Overdue {}, due today {}, due in window {}{}, completed last 7 days {}.\n",
         today,
         weekday_short(today),
         overdue.len(),
@@ -396,6 +654,10 @@ fn write_snapshot(
         backlog_bit,
         if opts.include_completed { completed_n } else { 0 }
     ));
+    if unknown > 0 {
+        out.push_str(&format!("{unknown} task{} skipped (goal not found).\n", if unknown == 1 { "" } else { "s" }));
+    }
+    out.push('\n');
     trunc
 }
 
@@ -751,11 +1013,14 @@ impl TaskIn {
 
 fn write_recurring(out: &mut String, input: &HandoffInput) {
     out.push_str("## Recurring\n");
-    if input.recurrences.is_empty() {
+    let active = active_goal_ids(input);
+    let series: Vec<&RecurrenceIn> =
+        input.recurrences.iter().filter(|r| goal_link_exports(r.goal_id, &active)).collect();
+    if series.is_empty() {
         out.push_str("(none)\n\n");
         return;
     }
-    for r in &input.recurrences {
+    for r in series {
         let label = serde_json::from_str::<Rule>(&r.rule_json)
             .map(|rule| recur::frequency_label(&rule))
             .unwrap_or_else(|_| "custom".into());
@@ -1107,6 +1372,7 @@ mod tests {
                 rule_json: serde_json::to_string(&Rule::daily()).unwrap(),
                 next_date: Some(NaiveDate::from_ymd_opt(2026, 12, 16).unwrap()),
                 paused: false,
+                goal_id: None,
             }],
         }
     }
@@ -1119,12 +1385,20 @@ mod tests {
     fn golden_week_matches_file() {
         let text = build(&sample_input(), &week_opts(), fixed_now());
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/handoff-week.md");
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            std::fs::write(&path, &text).unwrap();
-        }
         // Windows checkouts may use CRLF; builder always emits LF.
         let expected = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n").replace('\r', "\n");
-        assert_eq!(text, expected, "set UPDATE_GOLDEN=1 to refresh tests/golden/handoff-week.md");
+        assert_eq!(
+            text, expected,
+            "run `cargo test update_handoff_week_golden -- --ignored` to refresh tests/golden/handoff-week.md"
+        );
+    }
+
+    #[test]
+    #[ignore = "writes tests/golden/handoff-week.md — run with: cargo test update_handoff_week_golden -- --ignored"]
+    fn update_handoff_week_golden() {
+        let text = build(&sample_input(), &week_opts(), fixed_now());
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/handoff-week.md");
+        std::fs::write(&path, &text).unwrap();
     }
 
     #[test]
@@ -1354,5 +1628,200 @@ mod tests {
             let text = build(&sample_input(), &opts, fixed_now());
             assert!(text.contains(&format!("scope: {}", scope.as_str())), "{text}");
         }
+    }
+
+    #[test]
+    fn unknown_goal_tasks_counted_in_snapshot() {
+        let mut input = sample_input();
+        input.tasks.push(TaskIn {
+            id: 999,
+            goal_id: Some(4242),
+            title: "Orphan task".into(),
+            due_date: Some(NaiveDate::from_ymd_opt(2026, 12, 15).unwrap()),
+            due_time: None,
+            priority: "high".into(),
+            tags: String::new(),
+            done_at: None,
+            snooze_until: None,
+            notes: String::new(),
+            step_done: 0,
+            step_total: 0,
+            remind_at: None,
+            recurrence_id: None,
+        });
+        let text = build(&input, &week_opts(), fixed_now());
+        assert!(text.contains("1 task skipped (goal not found)"), "{text}");
+        assert!(!text.contains("Orphan task"), "{text}");
+    }
+
+    #[test]
+    fn inactive_goal_recurrence_omitted() {
+        let mut input = sample_input();
+        input.goals[0].status = "paused".into();
+        input.recurrences.push(RecurrenceIn {
+            id: 9,
+            title: "Paused-goal series".into(),
+            rule_json: serde_json::to_string(&Rule::daily()).unwrap(),
+            next_date: Some(NaiveDate::from_ymd_opt(2026, 12, 16).unwrap()),
+            paused: false,
+            goal_id: Some(1),
+        });
+        let text = build(&input, &week_opts(), fixed_now());
+        assert!(!text.contains("Paused-goal series"), "{text}");
+        assert!(text.contains("Do 20 pull-ups"), "{text}");
+    }
+
+    #[test]
+    fn settings_round_trip_and_unknown_enum_fallback() {
+        let mut opts = week_opts();
+        opts.scope = Scope::Month;
+        opts.ask = Ask::ReviewProgress;
+        opts.context = "hello".into();
+        opts.include_notes = true;
+        let json = options_to_json(&opts).unwrap();
+        let back = options_from_json(&json);
+        assert_eq!(back.scope, Scope::Month);
+        assert_eq!(back.ask, Ask::ReviewProgress);
+        assert_eq!(back.context, "hello");
+        assert!(back.include_notes);
+
+        let weird = r#"{"version":1,"scope":"nope","ask":"wat","context":"x"}"#;
+        let d = options_from_json(weird);
+        assert_eq!(d.scope, Scope::Week);
+        assert_eq!(d.ask, Ask::PlanWeek);
+        assert_eq!(d.context, "x");
+        assert!(d.include_why);
+    }
+
+    #[test]
+    fn options_persist_in_app_settings() {
+        let db = Db::open_in_memory().unwrap();
+        let mut opts = Options::default();
+        opts.context = "persisted".into();
+        opts.scope = Scope::Today;
+        save_options(&db, &opts).unwrap();
+        let loaded = load_options(&db);
+        assert_eq!(loaded.context, "persisted");
+        assert_eq!(loaded.scope, Scope::Today);
+    }
+
+    #[test]
+    fn assemble_then_build_golden() {
+        let db = Db::open_in_memory().unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO goals (title,category,why,start_date,plan_days,status)
+                 VALUES ('Ship v1','Projects','Show something','2026-11-05',90,'active')",
+                [],
+            )
+            .unwrap();
+        let gid = db.conn.last_insert_rowid();
+        db.conn
+            .execute(
+                "INSERT INTO tasks (goal_id,title,due_date,priority,tags,notes)
+                 VALUES (?1,'Fix signup bug','2026-12-15','high','code','')",
+                [gid],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO tasks (goal_id,title,due_date,priority,tags,notes)
+                 VALUES (NULL,'Renew passport',NULL,'low','','')",
+                [],
+            )
+            .unwrap();
+        db.conn
+            .execute("INSERT INTO goals (title,category,plan_days,status) VALUES ('Old','Archive',30,'done')", [])
+            .unwrap();
+        let done_gid = db.conn.last_insert_rowid();
+        db.conn
+            .execute(
+                "INSERT INTO tasks (goal_id,title,due_date,priority,tags,notes)
+                 VALUES (?1,'Should not appear','2026-12-10','high','','')",
+                [done_gid],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO recurrences (title,goal_id,priority,tags,rule_json,start_date,lead_days,missed_policy,paused,notes)
+                 VALUES ('Pull-ups',NULL,'medium','',?1,'2026-12-01',0,'roll_forward',0,'')",
+                [serde_json::to_string(&Rule::daily()).unwrap()],
+            )
+            .unwrap();
+
+        let input = assemble(&db, today).unwrap();
+        assert!(input.goals.iter().any(|g| g.status == "done"));
+        assert!(input.tasks.iter().any(|t| t.title == "Should not appear"));
+
+        let now = FixedOffset::east_opt(3600).unwrap().with_ymd_and_hms(2026, 12, 15, 9, 12, 0).unwrap();
+        let text = build(&input, &Options::default(), now);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/handoff-assembled-week.md");
+        let expected = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n").replace('\r', "\n");
+        assert_eq!(text, expected, "run `cargo test update_handoff_assembled_golden -- --ignored` to refresh");
+        assert!(!text.contains("Should not appear"), "{text}");
+        assert!(text.contains("Fix signup bug"), "{text}");
+        assert!(text.contains("Renew passport"), "{text}");
+    }
+
+    #[test]
+    #[ignore = "writes tests/golden/handoff-assembled-week.md"]
+    fn update_handoff_assembled_golden() {
+        // Re-run the seed from assemble_then_build_golden and write the file.
+        let db = Db::open_in_memory().unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO goals (title,category,why,start_date,plan_days,status)
+                 VALUES ('Ship v1','Projects','Show something','2026-11-05',90,'active')",
+                [],
+            )
+            .unwrap();
+        let gid = db.conn.last_insert_rowid();
+        db.conn
+            .execute(
+                "INSERT INTO tasks (goal_id,title,due_date,priority,tags,notes)
+                 VALUES (?1,'Fix signup bug','2026-12-15','high','code','')",
+                [gid],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO tasks (goal_id,title,due_date,priority,tags,notes)
+                 VALUES (NULL,'Renew passport',NULL,'low','','')",
+                [],
+            )
+            .unwrap();
+        db.conn
+            .execute("INSERT INTO goals (title,category,plan_days,status) VALUES ('Old','Archive',30,'done')", [])
+            .unwrap();
+        let done_gid = db.conn.last_insert_rowid();
+        db.conn
+            .execute(
+                "INSERT INTO tasks (goal_id,title,due_date,priority,tags,notes)
+                 VALUES (?1,'Should not appear','2026-12-10','high','','')",
+                [done_gid],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO recurrences (title,goal_id,priority,tags,rule_json,start_date,lead_days,missed_policy,paused,notes)
+                 VALUES ('Pull-ups',NULL,'medium','',?1,'2026-12-01',0,'roll_forward',0,'')",
+                [serde_json::to_string(&Rule::daily()).unwrap()],
+            )
+            .unwrap();
+        let input = assemble(&db, today).unwrap();
+        let now = FixedOffset::east_opt(3600).unwrap().with_ymd_and_hms(2026, 12, 15, 9, 12, 0).unwrap();
+        let text = build(&input, &Options::default(), now);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/handoff-assembled-week.md");
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn context_allows_long_notes() {
+        let mut opts = week_opts();
+        opts.context = "x".repeat(800);
+        let text = build(&sample_input(), &opts, fixed_now());
+        assert!(text.contains(&"x".repeat(800)), "context truncated too aggressively");
     }
 }

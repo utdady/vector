@@ -45,6 +45,7 @@ Recently completed: last **7** days (`done_at`).
 |---|---|
 | Goal why | on |
 | Goal problem / root cause / design (one “reflection” toggle) | off |
+| Context for the AI | remembered free text, up to **1000** characters |
 | Task notes | off (when on: first 300 chars in a fenced `text` block) |
 | Steps | counts only (`2/5`) — no titles in v1 |
 | Recurring series | on (one line each; never expand instances) |
@@ -67,7 +68,7 @@ Recently completed: last **7** days (`done_at`).
 
 ### Active goals only
 
-The builder omits goals whose status is not `active` (e.g. done, paused, archived), **and** omits their open tasks, habits, metrics, milestones, and related signals. Inbox tasks (no `goal_id`) still export. M2’s assembler may pre-filter, but `build` enforces this so a sloppy load cannot leak inactive-goal rows.
+The builder omits goals whose status is not `active` (e.g. done, paused, archived), **and** omits their open tasks, habits, metrics, milestones, recurring series (`RecurrenceIn.goal_id`), and related signals. Inbox tasks (no `goal_id`) still export. Assembler **loads every goal** (all statuses) so inactive IDs are known; `build` enforces the filter so a sloppy load cannot leak inactive-goal rows. Tasks whose `goal_id` is missing from the loaded set are counted in Snapshot as `N tasks skipped (goal not found).`
 
 ### Signals (match notification engine where applicable)
 
@@ -124,10 +125,11 @@ No clock, DB, or clipboard inside `build`. Assembler + UI + `--handoff` CLI are 
 
 ### Milestones
 
-1. **M1** — `build` + golden / escaping / cap tests (this PR). No schema.
-2. **M2** — dialog, copy/save, `app_settings` V14 key `handoff`, README paste examples.
-3. **M3** — polish / feedback link as needed.
-4. **M4** — `vector --handoff` CLI (bridge to agent hooks).
+1. **M1** — `build` + golden / escaping / cap tests. No schema.
+2. **M2 PR1** — schema V14 `app_settings`, settings get/set, `assemble`, recurrence `goal_id` filter, unknown-goal Snapshot count (no UI).
+3. **M2 PR2** — dialog, Today button, `H`, copy/save.
+4. **M2 PR3** — README paste examples + Discussions link.
+5. **M4** — `vector --handoff` CLI (bridge to agent hooks).
 
 ## Locked decisions
 

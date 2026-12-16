@@ -6,7 +6,7 @@ scope: week
 window: 2026-12-15..2026-12-20
 today: 2026-12-15 (Tue)
 ask: plan-week
-options: {notes: false, reflection: false, signals: true, completed: true, recurring: true, inbox: true}
+options: {why: true, notes: false, reflection: false, signals: true, completed: true, recurring: true, inbox: true}
 ---
 
 # Vector plan handoff

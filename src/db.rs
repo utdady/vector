@@ -283,8 +283,16 @@ CREATE UNIQUE INDEX idx_tasks_ext ON tasks(ext_source, ext_id)
     WHERE ext_source IS NOT NULL AND ext_id IS NOT NULL;
 ";
 
+/// Generic key/value app settings (e.g. handoff dialog options under key `handoff`).
+const SCHEMA_V14: &str = "
+CREATE TABLE app_settings (
+    key   TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+);
+";
+
 /// The newest schema version this build can open.
-const LATEST_VERSION: i64 = 13;
+const LATEST_VERSION: i64 = 14;
 
 pub struct Db {
     pub conn: Connection,
@@ -508,7 +516,27 @@ impl Db {
         if version < 13 {
             conn.execute_batch(&format!("BEGIN; {SCHEMA_V13} PRAGMA user_version=13; COMMIT;"))?;
         }
+        if version < 14 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V14} PRAGMA user_version=14; COMMIT;"))?;
+        }
         Ok(Db { conn })
+    }
+
+    // ---------- App settings ----------
+
+    /// Read a generic app setting by key (`None` if missing).
+    pub fn app_setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        self.conn.query_row("SELECT value FROM app_settings WHERE key=?1", [key], |r| r.get(0)).optional()
+    }
+
+    /// Insert or replace a generic app setting.
+    pub fn set_app_setting(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
     }
 
     // ---------- Areas ----------
@@ -1804,6 +1832,40 @@ mod tests {
     }
 
     #[test]
+    fn app_settings_round_trip() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(db.app_setting("handoff").unwrap().is_none());
+        db.set_app_setting("handoff", "{\"version\":1}").unwrap();
+        assert_eq!(db.app_setting("handoff").unwrap().as_deref(), Some("{\"version\":1}"));
+        db.set_app_setting("handoff", "{\"version\":1,\"scope\":\"today\"}").unwrap();
+        assert!(db.app_setting("handoff").unwrap().unwrap().contains("today"));
+    }
+
+    #[test]
+    fn migrates_v13_to_v14_app_settings() {
+        let path = std::env::temp_dir().join(format!("vector_v13_to_v14_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // Build a current DB, then rewind to v13 without app_settings and reopen.
+        {
+            let db = Db::open(&path).unwrap();
+            db.conn.execute_batch("DROP TABLE app_settings; PRAGMA user_version=13;").unwrap();
+            drop(db);
+        }
+        let db = Db::open(&path).unwrap();
+        let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 14);
+        let n: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='app_settings'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
     fn migration_sets_version_and_tables() {
         let db = Db::open_in_memory().unwrap();
         let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
@@ -1825,6 +1887,7 @@ mod tests {
             "notification_log",
             "task_steps",
             "recurrence_steps",
+            "app_settings",
         ] {
             let n: i64 =
                 db.conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name=?1", [t], |r| r.get(0)).unwrap();
