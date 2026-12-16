@@ -1,5 +1,7 @@
 //! “Copy plan for AI” dialog (M2 PR2). Assembles once on open; preview rebuilds when options change.
 
+use std::path::{Path, PathBuf};
+
 use chrono::Local;
 use eframe::egui::{self, Key, RichText, ScrollArea, TextEdit};
 
@@ -10,6 +12,12 @@ use crate::ui::overlay::{footer_hints, modal_anchored, modal_label, modal_offset
 
 /// Feedback — repo Discussions (enabled for M2; README paste examples are PR3).
 const DISCUSSIONS_URL: &str = "https://github.com/utdady/vector/discussions";
+
+/// Matches [`modal_anchored`] inner margin (`symmetric(18, 14)`).
+const FRAME_PAD_X: f32 = 36.0;
+const FRAME_PAD_Y: f32 = 28.0;
+/// Keep the window clear of the screen edge.
+const SCREEN_EDGE: f32 = 8.0;
 
 pub struct HandoffState {
     opts: Options,
@@ -60,23 +68,50 @@ impl HandoffState {
     }
 }
 
+/// Layout that keeps the modal chrome inside `screen_w` × `screen_h`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DialogLayout {
+    top: f32,
+    min_w: f32,
+    max_w: f32,
+    max_body_h: f32,
+    preview_h: f32,
+}
+
+fn dialog_layout(screen_w: f32, screen_h: f32, focus: bool) -> DialogLayout {
+    let avail_w = (screen_w - 2.0 * SCREEN_EDGE).max(200.0);
+    let avail_h = (screen_h - 2.0 * SCREEN_EDGE).max(160.0);
+    let top = if focus { SCREEN_EDGE } else { 120.0_f32.min((avail_h * 0.25).max(SCREEN_EDGE)) };
+    // Content width so frame + content ≤ available width.
+    let preferred_max: f32 = if focus { 300.0 } else { 640.0 };
+    let preferred_min: f32 = if focus { 280.0 } else { 560.0 };
+    let max_w = preferred_max.min(avail_w - FRAME_PAD_X).max(160.0);
+    let min_w = preferred_min.min(max_w);
+    let max_body_h = (avail_h - top - FRAME_PAD_Y).max(120.0);
+    let preview_h = if focus || avail_h < 520.0 { 100.0 } else { 220.0 };
+    DialogLayout { top, min_w, max_w, max_body_h, preview_h }
+}
+
+/// Ensure a save path ends in `.md` (Windows often strips the extension when a filter is active).
+fn ensure_md_extension(path: &Path) -> PathBuf {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("md") => path.to_path_buf(),
+        _ => path.with_extension("md"),
+    }
+}
+
 /// Returns `Some` while the dialog should stay open.
 pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<HandoffState> {
     let mut do_copy = false;
     let mut do_save = false;
     let focus = app.focus_mode;
-    let screen_h = ctx.screen_rect().height();
-    let top = if focus { 16.0 } else { 120.0 };
-    let max_body_h = (screen_h - top - 24.0).clamp(180.0, if focus { 360.0 } else { 900.0 });
-    let min_w = if focus { 280.0 } else { 560.0 };
-    let max_w = if focus { 300.0 } else { 640.0 };
-    // Shorter preview pane when the whole dialog must scroll (focus / short window).
-    let preview_h = if focus || screen_h < 560.0 { 100.0 } else { 220.0 };
+    let screen = ctx.screen_rect();
+    let layout = dialog_layout(screen.width(), screen.height(), focus);
 
-    modal_anchored("handoff", modal_offset(app), top).show(ctx, |ui| {
-        ui.set_min_width(min_w);
-        ui.set_max_width(max_w);
-        ScrollArea::vertical().max_height(max_body_h).show(ui, |ui| {
+    modal_anchored("handoff", modal_offset(app), layout.top).show(ctx, |ui| {
+        ui.set_min_width(layout.min_w);
+        ui.set_max_width(layout.max_w);
+        ScrollArea::vertical().max_height(layout.max_body_h).show(ui, |ui| {
             modal_label(ui, "COPY PLAN FOR AI");
             ui.label(
                 RichText::new("Read-only Markdown for any LLM. Nothing leaves this machine until you paste or save.")
@@ -153,7 +188,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
             });
             ui.add_space(4.0);
             let mut preview_buf = st.preview.clone();
-            ScrollArea::vertical().max_height(preview_h).id_salt("handoff_preview").show(ui, |ui| {
+            ScrollArea::vertical().max_height(layout.preview_h).id_salt("handoff_preview").show(ui, |ui| {
                 ui.add(
                     TextEdit::multiline(&mut preview_buf)
                         .desired_width(f32::INFINITY)
@@ -214,6 +249,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
         if let Some(path) =
             rfd::FileDialog::new().add_filter("Markdown", &["md"]).set_file_name(&default_name).save_file()
         {
+            let path = ensure_md_extension(&path);
             match std::fs::write(&path, &preview) {
                 Ok(()) => match persist(app, &st.opts) {
                     Ok(()) => st.status = Some((false, format!("Saved {}", path.display()))),
@@ -223,9 +259,9 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
                 },
                 Err(e) => st.status = Some((true, format!("Could not save: {e}"))),
             }
-        } else {
-            // Dialog cancelled — still try to keep current toggles.
-            let _ = persist(app, &st.opts);
+        } else if let Err(e) = persist(app, &st.opts) {
+            // Save picker cancelled — still persist toggles; show failure in-dialog.
+            st.status = Some((true, format!("Settings not saved: {e}")));
         }
         return Some(st);
     }
@@ -234,8 +270,11 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
 }
 
 /// Persist Scope / Ask / Context / toggles when the dialog closes.
+/// Failures land in [`App::error`] (footer) since the dialog is gone.
 pub fn on_close(app: &mut App, st: &HandoffState) {
-    let _ = persist(app, &st.opts);
+    if let Err(e) = persist(app, &st.opts) {
+        app.error = Some(format!("Could not save handoff settings: {e}"));
+    }
 }
 
 fn persist(app: &mut App, opts: &Options) -> Result<(), String> {
@@ -244,4 +283,40 @@ fn persist(app: &mut App, opts: &Options) -> Result<(), String> {
         app.error = Some(msg.clone());
         e
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_layout_fits_focus_min_window() {
+        // FOCUS_MIN is 320×400 — chrome must stay inside the 8px edge margins.
+        let layout = dialog_layout(320.0, 400.0, true);
+        let win_w = layout.max_w + FRAME_PAD_X;
+        let win_h = layout.max_body_h + FRAME_PAD_Y;
+        assert!(win_w <= 320.0 - 2.0 * SCREEN_EDGE, "width {win_w} overflows");
+        assert!(layout.top + win_h <= 400.0 - SCREEN_EDGE, "height {} overflows", layout.top + win_h);
+        assert!(layout.min_w <= layout.max_w);
+    }
+
+    #[test]
+    fn dialog_layout_full_view_keeps_preferred_width() {
+        let layout = dialog_layout(1180.0, 700.0, false);
+        assert_eq!(layout.min_w, 560.0);
+        assert_eq!(layout.max_w, 640.0);
+        assert_eq!(layout.top, 120.0);
+        assert_eq!(layout.preview_h, 220.0);
+    }
+
+    #[test]
+    fn ensure_md_extension_adds_or_keeps() {
+        assert_eq!(ensure_md_extension(Path::new("plan")), PathBuf::from("plan.md"));
+        assert_eq!(ensure_md_extension(Path::new("plan.txt")), PathBuf::from("plan.md"));
+        assert_eq!(ensure_md_extension(Path::new("plan.MD")), PathBuf::from("plan.MD"));
+        assert_eq!(
+            ensure_md_extension(Path::new(r"C:\tmp\vector-handoff-2026-12-16.md")),
+            PathBuf::from(r"C:\tmp\vector-handoff-2026-12-16.md")
+        );
+    }
 }
