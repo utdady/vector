@@ -197,10 +197,14 @@ fn load_wake_stamp() -> Option<NaiveDateTime> {
 
 fn store_wake_stamp(when: NaiveDateTime) {
     let Some(path) = wake_stamp_path() else { return };
-    let tmp = path.with_extension("tmp");
+    // Unique temp so concurrent processes cannot clobber each other; remove on failed rename.
+    let tmp = path.with_file_name(format!("wake-scheduled.{}.tmp", std::process::id()));
     let body = when.format("%Y-%m-%dT%H:%M:%S").to_string();
-    if std::fs::write(&tmp, &body).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    if std::fs::write(&tmp, &body).is_err() {
+        return;
+    }
+    if std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

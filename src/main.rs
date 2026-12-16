@@ -126,19 +126,54 @@ fn attach_parent_console() {
 #[cfg(not(all(windows, not(debug_assertions))))]
 fn attach_parent_console() {}
 
+/// True when `h` is an interactive console (not a redirected file/pipe).
 #[cfg(all(windows, not(debug_assertions)))]
-fn cli_stdout(s: &str) {
+fn is_console_handle(h: windows::Win32::Foundation::HANDLE) -> bool {
+    use windows::Win32::System::Console::{GetConsoleMode, CONSOLE_MODE};
+    if h.is_invalid() || h.0 as isize == 0 || h.0 as isize == -1 {
+        return false;
+    }
+    let mut mode = CONSOLE_MODE(0);
+    unsafe { GetConsoleMode(h, &mut mode) }.is_ok()
+}
+
+/// Write UTF-16 via WriteConsoleW so Hindi/emoji survive the console code page.
+#[cfg(all(windows, not(debug_assertions)))]
+fn write_console_utf16(h: windows::Win32::Foundation::HANDLE, s: &str) -> bool {
+    use windows::Win32::System::Console::WriteConsoleW;
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    // WriteConsoleW rejects huge buffers; chunk conservatively.
+    const CHUNK: usize = 8_000;
+    for chunk in wide.chunks(CHUNK) {
+        let mut written = 0u32;
+        if unsafe { WriteConsoleW(h, chunk, Some(&mut written), None) }.is_err() || written as usize != chunk.len() {
+            return false;
+        }
+    }
+    true
+}
+
+/// UTF-8 bytes for redirected stdout/stderr (pipes/files).
+#[cfg(all(windows, not(debug_assertions)))]
+fn write_handle_utf8(h: windows::Win32::Foundation::HANDLE, bytes: &[u8]) -> bool {
     use std::io::Write;
     use std::os::windows::io::{FromRawHandle, RawHandle};
+    let mut f = unsafe { std::fs::File::from_raw_handle(h.0 as RawHandle) };
+    let ok = f.write_all(bytes).is_ok() && f.flush().is_ok();
+    std::mem::forget(f);
+    ok
+}
+
+#[cfg(all(windows, not(debug_assertions)))]
+fn cli_stdout(s: &str) {
     use windows::Win32::System::Console::{GetStdHandle, STD_OUTPUT_HANDLE};
     if let Ok(h) = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) } {
-        if !h.is_invalid() && h.0 as isize != 0 && h.0 as isize != -1 {
-            let mut f = unsafe { std::fs::File::from_raw_handle(h.0 as RawHandle) };
-            let ok = f.write_all(s.as_bytes()).is_ok() && f.flush().is_ok();
-            std::mem::forget(f);
-            if ok {
+        if is_console_handle(h) {
+            if write_console_utf16(h, s) {
                 return;
             }
+        } else if !h.is_invalid() && h.0 as isize != 0 && h.0 as isize != -1 && write_handle_utf8(h, s.as_bytes()) {
+            return;
         }
     }
     print!("{s}");
@@ -146,20 +181,17 @@ fn cli_stdout(s: &str) {
 
 #[cfg(all(windows, not(debug_assertions)))]
 fn cli_stderr_line(s: &str) {
-    use std::io::Write;
-    use std::os::windows::io::{FromRawHandle, RawHandle};
     use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
     let mut line = String::with_capacity(s.len() + 1);
     line.push_str(s);
     line.push('\n');
     if let Ok(h) = unsafe { GetStdHandle(STD_ERROR_HANDLE) } {
-        if !h.is_invalid() && h.0 as isize != 0 && h.0 as isize != -1 {
-            let mut f = unsafe { std::fs::File::from_raw_handle(h.0 as RawHandle) };
-            let ok = f.write_all(line.as_bytes()).is_ok() && f.flush().is_ok();
-            std::mem::forget(f);
-            if ok {
+        if is_console_handle(h) {
+            if write_console_utf16(h, &line) {
                 return;
             }
+        } else if !h.is_invalid() && h.0 as isize != 0 && h.0 as isize != -1 && write_handle_utf8(h, line.as_bytes()) {
+            return;
         }
     }
     eprintln!("{s}");

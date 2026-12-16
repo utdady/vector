@@ -1306,7 +1306,10 @@ impl Db {
         Ok(())
     }
 
-    #[allow(dead_code)] // Series template editor uses this when wiring PR5 UI
+    /// Replace the series checklist template. Refuses more than [`MAX_TASK_STEPS`] nonempty titles
+    /// (same rule as [`Self::add_task_step`]). PR5 series UI should call this and surface the error
+    /// via [`format_db_error`] / `App::error` — there is no dialog path yet.
+    #[allow(dead_code)] // Series template editor lands with PR5 UI
     pub fn replace_recurrence_steps(&self, recurrence_id: i64, titles: &[&str]) -> rusqlite::Result<()> {
         let nonempty = titles.iter().filter(|t| !t.trim().is_empty()).count();
         if nonempty > MAX_TASK_STEPS {

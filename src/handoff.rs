@@ -372,7 +372,7 @@ pub fn load_options(db: &Db) -> Options {
 
 pub fn save_options(db: &Db, opts: &Options) -> Result<(), String> {
     let json = options_to_json(opts)?;
-    db.set_app_setting(SETTINGS_KEY, &json).map_err(|e| e.to_string())
+    db.set_app_setting(SETTINGS_KEY, &json).map_err(crate::db::format_db_error)
 }
 
 /// Load every goal (all statuses) plus related rows for [`build`].
