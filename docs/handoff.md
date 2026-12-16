@@ -1,6 +1,6 @@
 # Vector handoff: Copy plan for AI
 
-Spec for Vector 0.1.18+. Step 1 of the AI roadmap: a **read-only** export. No network, no new dependency. Schema V14 (`app_settings`) lands with the dialog (M2), not with the pure builder (M1).
+Spec for Vector 0.1.18+. Step 1 of the AI roadmap: a **read-only** export. No network, no new dependency. Schema V14 (`app_settings`) and `assemble` landed in M2 PR1; the dialog is M2 PR2.
 
 ## Goal and non-goals
 
@@ -121,7 +121,7 @@ Pure module `handoff.rs`:
 build(input: &HandoffInput, opts: &Options, now: DateTime<FixedOffset>) -> String
 ```
 
-No clock, DB, or clipboard inside `build`. Assembler + UI + `--handoff` CLI are later milestones.
+No clock, DB, or clipboard inside `build`. `assemble` loads from `Db` (M2 PR1). UI + `--handoff` CLI are later milestones.
 
 ### Milestones
 

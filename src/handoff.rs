@@ -251,8 +251,19 @@ struct HandoffSettingsStored {
     include_inbox: bool,
 }
 
+const SETTINGS_VERSION: u32 = 1;
+
 fn settings_version_default() -> u32 {
-    1
+    SETTINGS_VERSION
+}
+
+fn clamp_context(s: &str) -> String {
+    let n = s.chars().count();
+    if n <= CONTEXT_MAX {
+        s.to_string()
+    } else {
+        s.chars().take(CONTEXT_MAX).collect()
+    }
 }
 fn default_true() -> bool {
     true
@@ -261,7 +272,7 @@ fn default_true() -> bool {
 impl Default for HandoffSettingsStored {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: SETTINGS_VERSION,
             scope: Scope::Week.as_str().into(),
             ask: Ask::PlanWeek.as_str().into(),
             context: String::new(),
@@ -279,10 +290,10 @@ impl Default for HandoffSettingsStored {
 impl From<&Options> for HandoffSettingsStored {
     fn from(o: &Options) -> Self {
         Self {
-            version: 1,
+            version: SETTINGS_VERSION,
             scope: o.scope.as_str().into(),
             ask: o.ask.as_str().into(),
-            context: o.context.clone(),
+            context: clamp_context(&o.context),
             include_why: o.include_why,
             include_reflection: o.include_reflection,
             include_notes: o.include_notes,
@@ -299,7 +310,7 @@ impl From<HandoffSettingsStored> for Options {
         Self {
             scope: Scope::from_settings(&s.scope),
             ask: Ask::from_settings(&s.ask),
-            context: s.context,
+            context: clamp_context(&s.context),
             include_why: s.include_why,
             include_reflection: s.include_reflection,
             include_notes: s.include_notes,
@@ -311,9 +322,13 @@ impl From<HandoffSettingsStored> for Options {
     }
 }
 
-/// Parse stored JSON into [`Options`]; unknown / invalid JSON → defaults.
+/// Parse stored JSON into [`Options`]; invalid JSON or a newer settings version → defaults.
 pub fn options_from_json(json: &str) -> Options {
-    serde_json::from_str::<HandoffSettingsStored>(json).map(Options::from).unwrap_or_default()
+    match serde_json::from_str::<HandoffSettingsStored>(json) {
+        Ok(s) if s.version > SETTINGS_VERSION => Options::default(),
+        Ok(s) => Options::from(s),
+        Err(_) => Options::default(),
+    }
 }
 
 pub fn options_to_json(opts: &Options) -> Result<String, String> {
@@ -521,10 +536,11 @@ fn goal_link_exports(goal_id: Option<i64>, active: &HashSet<i64>) -> bool {
     }
 }
 
-/// Tasks whose `goal_id` is set but not present in the loaded goals list.
+/// Open tasks whose `goal_id` is set but not present in the loaded goals list.
+/// Completed unknowns are ignored so the Snapshot line does not inflate when completed is off.
 fn count_unknown_goal_tasks(input: &HandoffInput) -> usize {
     let known = known_goal_ids(input);
-    input.tasks.iter().filter(|t| t.goal_id.is_some_and(|id| !known.contains(&id))).count()
+    input.tasks.iter().filter(|t| t.done_at.is_none() && t.goal_id.is_some_and(|id| !known.contains(&id))).count()
 }
 
 fn scope_end(scope: Scope, today: NaiveDate) -> Option<NaiveDate> {
@@ -1696,13 +1712,52 @@ mod tests {
     #[test]
     fn options_persist_in_app_settings() {
         let db = Db::open_in_memory().unwrap();
-        let mut opts = Options::default();
-        opts.context = "persisted".into();
-        opts.scope = Scope::Today;
+        let opts = Options { context: "persisted".into(), scope: Scope::Today, ..Options::default() };
         save_options(&db, &opts).unwrap();
         let loaded = load_options(&db);
         assert_eq!(loaded.context, "persisted");
         assert_eq!(loaded.scope, Scope::Today);
+    }
+
+    #[test]
+    fn future_settings_version_falls_back_to_defaults() {
+        let json = r#"{"version":99,"scope":"month","ask":"review-progress","context":"keep?"}"#;
+        let opts = options_from_json(json);
+        assert_eq!(opts, Options::default());
+    }
+
+    #[test]
+    fn save_options_clamps_context() {
+        let db = Db::open_in_memory().unwrap();
+        let opts = Options { context: "あ".repeat(CONTEXT_MAX + 50), ..Options::default() };
+        save_options(&db, &opts).unwrap();
+        let loaded = load_options(&db);
+        assert_eq!(loaded.context.chars().count(), CONTEXT_MAX);
+    }
+
+    #[test]
+    fn unknown_goal_count_ignores_completed() {
+        let mut input = sample_input();
+        input.tasks.push(TaskIn {
+            id: 998,
+            goal_id: Some(4242),
+            title: "Done orphan".into(),
+            due_date: None,
+            due_time: None,
+            priority: "low".into(),
+            tags: String::new(),
+            done_at: Some(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap()),
+            snooze_until: None,
+            notes: String::new(),
+            step_done: 0,
+            step_total: 0,
+            remind_at: None,
+            recurrence_id: None,
+        });
+        let mut opts = week_opts();
+        opts.include_completed = false;
+        let text = build(&input, &opts, fixed_now());
+        assert!(!text.contains("skipped (goal not found)"), "{text}");
     }
 
     #[test]
