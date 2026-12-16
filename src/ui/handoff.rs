@@ -33,6 +33,8 @@ pub struct HandoffState {
     focus_context: bool,
     /// Short status under the buttons (“Copied”, save path, errors).
     status: Option<(bool, String)>,
+    /// Last laid-out window width (for Goals offset clamp without assuming max_w).
+    win_w: Option<f32>,
 }
 
 impl HandoffState {
@@ -48,6 +50,7 @@ impl HandoffState {
             size_warn: false,
             focus_context: true,
             status: None,
+            win_w: None,
         };
         st.rebuild_preview();
         st
@@ -95,7 +98,14 @@ fn dialog_layout(screen_w: f32, screen_h: f32, focus: bool) -> DialogLayout {
         120.0_f32.clamp(y_min, (y_max - 160.0).max(y_min))
     };
     let max_body_h = (y_max - top - FRAME_PAD_Y).max(100.0);
-    let preview_h = if focus || (y_max - y_min) < 520.0 { 100.0 } else { 220.0 };
+    // Prefer 220 when the body can hold it (FULL_MIN 900×560 has ~366px body); shrink only when tight.
+    let preview_h = if focus {
+        100.0
+    } else if max_body_h >= 340.0 {
+        220.0
+    } else {
+        (max_body_h * 0.45).clamp(80.0, 220.0)
+    };
     DialogLayout { top, min_w, max_w, max_body_h, preview_h }
 }
 
@@ -134,10 +144,11 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
     let focus = app.focus_mode;
     let screen = ctx.screen_rect();
     let layout = dialog_layout(screen.width(), screen.height(), focus);
-    let win_w = layout.max_w + FRAME_PAD_X;
+    // Clamp with the measured width when known; until then prefer min_w so we don't over-shift left.
+    let win_w = st.win_w.unwrap_or(layout.min_w + FRAME_PAD_X);
     let offset = modal_offset_clamped(app, screen.width(), win_w);
 
-    modal_anchored("handoff", offset, layout.top).show(ctx, |ui| {
+    if let Some(inner) = modal_anchored("handoff", offset, layout.top).show(ctx, |ui| {
         ui.set_min_width(layout.min_w);
         ui.set_max_width(layout.max_w);
         ScrollArea::vertical().max_height(layout.max_body_h).show(ui, |ui| {
@@ -251,7 +262,9 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
                 do_copy = true;
             }
         });
-    });
+    }) {
+        st.win_w = Some(inner.response.rect.width());
+    }
 
     if st.opts != st.preview_opts {
         st.rebuild_preview();
@@ -321,6 +334,7 @@ fn persist(app: &mut App, opts: &Options) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::overlay::{clamp_center_offset, modal_offset, modal_offset_clamped};
 
     #[test]
     fn dialog_layout_fits_focus_min_window() {
@@ -344,20 +358,35 @@ mod tests {
     }
 
     #[test]
-    fn modal_offset_clamp_keeps_goals_dialog_on_screen() {
-        // Same math as `modal_offset_clamped` for Goals (desired 250) at FULL_MIN width.
-        const EDGE: f32 = 8.0;
+    fn dialog_layout_full_min_keeps_preview_at_220() {
+        // FULL_MIN 900×560 — usable body is under the old 520 cliff but still fits a 220 preview.
+        let layout = dialog_layout(900.0, 560.0, false);
+        assert_eq!(layout.preview_h, 220.0);
+        assert!(layout.max_body_h >= 340.0, "body {}", layout.max_body_h);
+    }
+
+    #[test]
+    fn clamp_center_offset_keeps_goals_dialog_on_screen() {
         let screen_w = 900.0;
         let win_w = 640.0 + FRAME_PAD_X;
-        let desired = 250.0;
+        let offset = clamp_center_offset(250.0, screen_w, win_w);
+        assert!(offset < 250.0, "should pull left from 250");
         let half = win_w / 2.0;
-        let min_center = EDGE + half;
-        let max_center = (screen_w - EDGE - half).max(min_center);
-        let center = (screen_w / 2.0 + desired).clamp(min_center, max_center);
-        let offset = center - screen_w / 2.0;
-        assert!(offset < desired, "should pull left from 250");
-        assert!((screen_w / 2.0 + offset) - half >= EDGE);
-        assert!((screen_w / 2.0 + offset) + half <= screen_w - EDGE);
+        assert!((screen_w / 2.0 + offset) - half >= SCREEN_EDGE);
+        assert!((screen_w / 2.0 + offset) + half <= screen_w - SCREEN_EDGE);
+    }
+
+    #[test]
+    fn modal_offset_clamped_uses_app_goals_offset() {
+        let mut app = App::new(crate::db::Db::open_in_memory().unwrap(), None);
+        app.goto(crate::app::Screen::Goals);
+        assert_eq!(modal_offset(&app), 250.0);
+        let wide = modal_offset_clamped(&app, 900.0, 640.0 + FRAME_PAD_X);
+        let narrow = modal_offset_clamped(&app, 900.0, 560.0 + FRAME_PAD_X);
+        // Narrower dialog needs less left pull — stays closer to the desired Goals offset.
+        assert!(narrow > wide, "narrow {narrow} should be right of wide {wide}");
+        assert!(narrow < 250.0);
+        assert_eq!(wide, clamp_center_offset(250.0, 900.0, 640.0 + FRAME_PAD_X));
     }
 
     #[test]
