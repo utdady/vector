@@ -110,27 +110,104 @@ fn window_icon() -> egui::IconData {
     egui::IconData { rgba: include_bytes!("../assets/icon_128.rgba").to_vec(), width: 128, height: 128 }
 }
 
-/// Attach to the parent console so release (`windows_subsystem = "windows"`) CLI flags
-/// can still write stdout/stderr when launched from a terminal.
+/// Attach to the parent console when stdout is not already a real handle (redirect / pipe).
 #[cfg(all(windows, not(debug_assertions)))]
 fn attach_parent_console() {
-    use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
-    // Ignore failure (no parent console, or already attached).
-    let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Console::{AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE};
+    let needs_attach = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) }
+        .ok()
+        .is_none_or(|h: HANDLE| h.is_invalid() || h.0 as isize == 0 || h.0 as isize == -1);
+    if needs_attach {
+        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
 }
 
 #[cfg(not(all(windows, not(debug_assertions))))]
 fn attach_parent_console() {}
 
-/// Parse `--out` / `-o <path>` for `--handoff`. Errors if the flag is present without a path.
-fn handoff_out_path(args: &[String]) -> Result<Option<std::path::PathBuf>, String> {
-    let Some(i) = args.iter().position(|a| a == "--out" || a == "-o") else {
-        return Ok(None);
-    };
-    match args.get(i + 1) {
-        Some(path) if !path.starts_with('-') => Ok(Some(std::path::PathBuf::from(path))),
-        _ => Err("usage: vector --handoff [--out|-o <path.md>]".into()),
+#[cfg(all(windows, not(debug_assertions)))]
+fn cli_stdout(s: &str) {
+    use std::io::Write;
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    use windows::Win32::System::Console::{GetStdHandle, STD_OUTPUT_HANDLE};
+    if let Ok(h) = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) } {
+        if !h.is_invalid() && h.0 as isize != 0 && h.0 as isize != -1 {
+            let mut f = unsafe { std::fs::File::from_raw_handle(h.0 as RawHandle) };
+            let ok = f.write_all(s.as_bytes()).is_ok() && f.flush().is_ok();
+            std::mem::forget(f);
+            if ok {
+                return;
+            }
+        }
     }
+    print!("{s}");
+}
+
+#[cfg(all(windows, not(debug_assertions)))]
+fn cli_stderr_line(s: &str) {
+    use std::io::Write;
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
+    let mut line = String::with_capacity(s.len() + 1);
+    line.push_str(s);
+    line.push('\n');
+    if let Ok(h) = unsafe { GetStdHandle(STD_ERROR_HANDLE) } {
+        if !h.is_invalid() && h.0 as isize != 0 && h.0 as isize != -1 {
+            let mut f = unsafe { std::fs::File::from_raw_handle(h.0 as RawHandle) };
+            let ok = f.write_all(line.as_bytes()).is_ok() && f.flush().is_ok();
+            std::mem::forget(f);
+            if ok {
+                return;
+            }
+        }
+    }
+    eprintln!("{s}");
+}
+
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn cli_stdout(s: &str) {
+    print!("{s}");
+}
+
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn cli_stderr_line(s: &str) {
+    eprintln!("{s}");
+}
+
+const HANDOFF_USAGE: &str = "usage: vector --handoff [--out|-o <path.md>]";
+
+/// Parse `--out` / `-o` (space or `=` form) for `--handoff`.
+fn handoff_out_path(args: &[String]) -> Result<Option<std::path::PathBuf>, String> {
+    let mut out = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--handoff" {
+            i += 1;
+            continue;
+        }
+        if let Some(path) = a.strip_prefix("--out=").or_else(|| a.strip_prefix("-o=")) {
+            if path.is_empty() {
+                return Err(HANDOFF_USAGE.into());
+            }
+            out = Some(std::path::PathBuf::from(path));
+            i += 1;
+            continue;
+        }
+        if a == "--out" || a == "-o" {
+            match args.get(i + 1) {
+                Some(path) if !path.starts_with('-') => {
+                    out = Some(std::path::PathBuf::from(path));
+                    i += 2;
+                    continue;
+                }
+                _ => return Err(HANDOFF_USAGE.into()),
+            }
+        }
+        return Err(format!("unknown argument for --handoff: {a}\n{HANDOFF_USAGE}"));
+    }
+    Ok(out)
 }
 
 /// Headless “Copy plan for AI” (`vector --handoff` → stdout, or `--out path.md`).
@@ -144,7 +221,7 @@ fn run_handoff(out: Option<&std::path::Path>) -> Result<(), String> {
     match out {
         Some(path) => std::fs::write(path, &md).map_err(|e| format!("could not write {}: {e}", path.display())),
         None => {
-            print!("{md}");
+            cli_stdout(&md);
             Ok(())
         }
     }
@@ -172,18 +249,18 @@ fn main() -> eframe::Result {
     if let Some(i) = args.iter().position(|a| a == "--import") {
         let result = match args.get(i + 1) {
             None => Err("usage: vector --import <template.json>".to_string()),
-            Some(path) => Db::open_default().and_then(|mut db| import_file(&mut db, std::path::Path::new(path))),
+            Some(path) => Db::open_default_cli().and_then(|mut db| import_file(&mut db, std::path::Path::new(path))),
         };
         return match result {
             Ok((msg, warnings)) => {
-                println!("{msg}");
+                cli_stdout(&format!("{msg}\n"));
                 for w in &warnings {
-                    eprintln!("--import warning: {w}");
+                    cli_stderr_line(&format!("--import warning: {w}"));
                 }
                 Ok(())
             }
             Err(e) => {
-                eprintln!("{e}");
+                cli_stderr_line(&e);
                 std::process::exit(1)
             }
         };
@@ -191,20 +268,20 @@ fn main() -> eframe::Result {
     if let Some(i) = args.iter().position(|a| a == "--import-todo") {
         let path = args.get(i + 1).map(String::as_str).unwrap_or("");
         if path.is_empty() {
-            eprintln!("usage: vector --import-todo <list.json>");
+            cli_stderr_line("usage: vector --import-todo <list.json>");
             return Ok(());
         }
-        let result = match (std::fs::read_to_string(path), Db::open_default()) {
+        let result = match (std::fs::read_to_string(path), Db::open_default_cli()) {
             (Ok(json), Ok(mut db)) => mstodo::import_list_json(&mut db, &json).map(|r| {
-                println!(
-                    "--import-todo: created={} preserved={} skipped={} warnings={}",
+                cli_stdout(&format!(
+                    "--import-todo: created={} preserved={} skipped={} warnings={}\n",
                     r.created,
                     r.preserved,
                     r.skipped.len(),
                     r.warnings.len()
-                );
+                ));
                 for w in &r.warnings {
-                    eprintln!("--import-todo warning: {w}");
+                    cli_stderr_line(&format!("--import-todo warning: {w}"));
                 }
             }),
             (Err(e), _) => Err(format!("read failed: {e}")),
@@ -213,7 +290,7 @@ fn main() -> eframe::Result {
         return match result {
             Ok(()) => Ok(()),
             Err(e) => {
-                eprintln!("--import-todo: {e}");
+                cli_stderr_line(&format!("--import-todo: {e}"));
                 std::process::exit(1)
             }
         };
@@ -222,7 +299,7 @@ fn main() -> eframe::Result {
         return match handoff_out_path(&args).and_then(|out| run_handoff(out.as_deref())) {
             Ok(()) => Ok(()),
             Err(e) => {
-                eprintln!("--handoff: {e}");
+                cli_stderr_line(&format!("--handoff: {e}"));
                 std::process::exit(1)
             }
         };
@@ -294,7 +371,7 @@ fn run_notify_once() {
     let now = Local::now().naive_local();
     // Schedule the next wake before any work so a later failure cannot kill the chain.
     // Daily fallback inside schedule_wake still covers a missed one-shot.
-    let db = match Db::open_default() {
+    let db = match Db::open_default_cli() {
         Ok(db) => db,
         Err(_) => {
             let wake = notify::next_wake(now, &notify::Settings::default());
@@ -357,7 +434,7 @@ fn run_notify_once() {
 /// target). Quiet mode leaves one reminder row on purpose. Use Desktop/release exe so `vector://`
 /// hits the same database.
 fn run_notify_test(mode: &str) {
-    let Ok(db) = Db::open_default() else {
+    let Ok(db) = Db::open_default_cli() else {
         eprintln!("--notify-test: could not open database");
         return;
     };
@@ -494,7 +571,7 @@ fn run_uri(uri: &str) {
     if matches!(action, toast::UriAction::Open) {
         return;
     }
-    let Ok(db) = Db::open_default() else { return };
+    let Ok(db) = Db::open_default_cli() else { return };
     let wall = Local::now().naive_local();
     let now = wall.format("%Y-%m-%dT%H:%M:%S").to_string();
     match action {
@@ -644,7 +721,7 @@ mod tests {
 
     #[test]
     fn handoff_out_path_parses_and_rejects_missing_value() {
-        assert_eq!(handoff_out_path(&[]).unwrap(), None);
+        assert_eq!(handoff_out_path(&["--handoff".into()]).unwrap(), None);
         assert_eq!(
             handoff_out_path(&["--handoff".into(), "-o".into(), "plan.md".into()]).unwrap(),
             Some(std::path::PathBuf::from("plan.md"))
@@ -653,9 +730,19 @@ mod tests {
             handoff_out_path(&["--handoff".into(), "--out".into(), "x.md".into()]).unwrap(),
             Some(std::path::PathBuf::from("x.md"))
         );
+        assert_eq!(
+            handoff_out_path(&["--handoff".into(), "--out=eq.md".into()]).unwrap(),
+            Some(std::path::PathBuf::from("eq.md"))
+        );
+        assert_eq!(
+            handoff_out_path(&["--handoff".into(), "-o=short.md".into()]).unwrap(),
+            Some(std::path::PathBuf::from("short.md"))
+        );
         let err = handoff_out_path(&["--handoff".into(), "-o".into()]).unwrap_err();
         assert!(err.contains("usage"), "{err}");
         let err = handoff_out_path(&["--handoff".into(), "--out".into(), "--notify".into()]).unwrap_err();
         assert!(err.contains("usage"), "{err}");
+        let err = handoff_out_path(&["--handoff".into(), "--extra".into()]).unwrap_err();
+        assert!(err.contains("unknown"), "{err}");
     }
 }

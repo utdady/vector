@@ -1,7 +1,9 @@
 //! SQLite storage: schema, migrations, queries and derived values (streaks, progress).
 //! Nothing here runs on a timer; callers query after a mutation and cache the result.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -10,6 +12,35 @@ use crate::models::*;
 
 /// Max checklist steps per task / series template (UI add + import).
 pub const MAX_TASK_STEPS: usize = 100;
+
+/// GUI opens wait this long on SQLITE_BUSY (keep the window responsive).
+pub const BUSY_MS_GUI: u64 = 500;
+/// CLI / `--notify` / `--import` can wait longer without a visible freeze.
+pub const BUSY_MS_CLI: u64 = 5000;
+
+/// Map rusqlite errors for the footer: busy → clear retry hint.
+pub fn format_db_error(e: rusqlite::Error) -> String {
+    match &e {
+        rusqlite::Error::SqliteFailure(err, _) if err.code == rusqlite::ErrorCode::DatabaseBusy => {
+            "database busy, try again".into()
+        }
+        _ => e.to_string(),
+    }
+}
+
+/// Log once per process when a legacy over-cap series template is truncated on materialize.
+fn warn_legacy_over_cap_series_once(recurrence_id: i64, count: i64) {
+    static WARNED: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
+    let set = WARNED.get_or_init(|| Mutex::new(HashSet::new()));
+    let Ok(mut guard) = set.lock() else { return };
+    if !guard.insert(recurrence_id) {
+        return;
+    }
+    crate::log_session(
+        "series_steps_capped",
+        &format!("recurrence_id={recurrence_id}\tcount={count}\tkept={MAX_TASK_STEPS}"),
+    );
+}
 
 const SCHEMA_V1: &str = "
 CREATE TABLE goals (
@@ -367,20 +398,27 @@ pub fn ensure_area(conn: &Connection, name: &str) -> rusqlite::Result<String> {
 /// `VECTOR_DATA_DIR` overrides all of these (database, backups and, off Windows, the single-instance
 /// lock file; on Windows the session mutex name gets a hash of the folder, so a sandbox can run next
 /// to a normal Vector). bench/scale.ps1 uses it to run against throwaway data.
-pub fn data_dir() -> Result<PathBuf, String> {
+/// Resolve the data folder path without creating it (safe for `--handoff` read-only).
+pub fn data_dir_path() -> Result<PathBuf, String> {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let dir = if let Some(d) = env("VECTOR_DATA_DIR") {
-        d
-    } else if cfg!(windows) {
-        env("APPDATA").ok_or("APPDATA is not set")?.join("Vector")
+    if let Some(d) = env("VECTOR_DATA_DIR") {
+        return Ok(d);
+    }
+    if cfg!(windows) {
+        Ok(env("APPDATA").ok_or("APPDATA is not set")?.join("Vector"))
     } else {
         let home = env("HOME").ok_or("HOME is not set")?;
         if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/Vector")
+            Ok(home.join("Library/Application Support/Vector"))
         } else {
-            env("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")).join("vector")
+            Ok(env("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")).join("vector"))
         }
-    };
+    }
+}
+
+/// Data folder, creating it if needed (GUI / import / notify).
+pub fn data_dir() -> Result<PathBuf, String> {
+    let dir = data_dir_path()?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
@@ -421,14 +459,21 @@ const RECURRENCE_SELECT: &str = "SELECT id,title,goal_id,priority,tags,rule_json
                  FROM recurrences";
 
 impl Db {
-    /// `vector.db` inside [`data_dir`].
+    /// `vector.db` inside the data folder (does not create the folder).
     pub fn default_path() -> Result<PathBuf, String> {
-        Ok(data_dir()?.join("vector.db"))
+        Ok(data_dir_path()?.join("vector.db"))
     }
 
-    /// Opens the database in the per-user data folder.
+    /// Opens the database in the per-user data folder (creates the folder; GUI busy timeout).
     pub fn open_default() -> Result<Db, String> {
+        let _ = data_dir()?;
         Self::open(&Self::default_path()?).map_err(|e| e.to_string())
+    }
+
+    /// Like [`open_default`] but with the longer CLI busy timeout (`--import`, `--notify`, …).
+    pub fn open_default_cli() -> Result<Db, String> {
+        let _ = data_dir()?;
+        Self::open_cli(&Self::default_path()?).map_err(|e| e.to_string())
     }
 
     /// Read-only open of the default DB for `--handoff` (no create, no migrate).
@@ -437,11 +482,15 @@ impl Db {
     }
 
     pub fn open(path: &Path) -> rusqlite::Result<Db> {
-        Self::init(Connection::open(path)?)
+        Self::init(Connection::open(path)?, BUSY_MS_GUI)
+    }
+
+    pub fn open_cli(path: &Path) -> rusqlite::Result<Db> {
+        Self::init(Connection::open(path)?, BUSY_MS_CLI)
     }
 
     pub fn open_in_memory() -> rusqlite::Result<Db> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, BUSY_MS_GUI)
     }
 
     /// Open an existing database for reads only. Does not create files or run migrations.
@@ -455,7 +504,7 @@ impl Db {
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
         let conn = Connection::open_with_flags(path, flags).map_err(|e| e.to_string())?;
-        conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+        conn.busy_timeout(std::time::Duration::from_millis(BUSY_MS_CLI)).map_err(|e| e.to_string())?;
         let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
         if version < LATEST_VERSION {
@@ -471,9 +520,9 @@ impl Db {
         Ok(Db { conn })
     }
 
-    fn init(conn: Connection) -> rusqlite::Result<Db> {
+    fn init(conn: Connection, busy_ms: u64) -> rusqlite::Result<Db> {
         // Wait briefly on SQLITE_BUSY instead of failing when the GUI and `--notify` overlap.
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(std::time::Duration::from_millis(busy_ms))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > LATEST_VERSION {
@@ -1239,6 +1288,14 @@ impl Db {
     }
 
     fn copy_recurrence_steps_to_task(&self, recurrence_id: i64, task_id: i64) -> rusqlite::Result<()> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM recurrence_steps WHERE recurrence_id=?1",
+            [recurrence_id],
+            |r| r.get(0),
+        )?;
+        if n as usize > MAX_TASK_STEPS {
+            warn_legacy_over_cap_series_once(recurrence_id, n);
+        }
         self.conn.execute(
             "INSERT INTO task_steps (task_id, title, position)
              SELECT ?1, title, position FROM recurrence_steps
@@ -1251,10 +1308,17 @@ impl Db {
 
     #[allow(dead_code)] // Series template editor uses this when wiring PR5 UI
     pub fn replace_recurrence_steps(&self, recurrence_id: i64, titles: &[&str]) -> rusqlite::Result<()> {
+        let nonempty = titles.iter().filter(|t| !t.trim().is_empty()).count();
+        if nonempty > MAX_TASK_STEPS {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some(format!("At most {MAX_TASK_STEPS} steps")),
+            ));
+        }
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM recurrence_steps WHERE recurrence_id=?1", [recurrence_id])?;
         let mut pos = 0i64;
-        for title in titles.iter().take(MAX_TASK_STEPS) {
+        for title in titles {
             let title = title.trim();
             if title.is_empty() {
                 continue;
@@ -1882,10 +1946,53 @@ mod tests {
     }
 
     #[test]
-    fn busy_timeout_is_five_seconds() {
+    fn busy_timeout_gui_is_500_ms() {
         let db = Db::open_in_memory().unwrap();
         let ms: i64 = db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
-        assert_eq!(ms, 5000);
+        assert_eq!(ms, BUSY_MS_GUI as i64);
+    }
+
+    #[test]
+    fn busy_timeout_cli_is_five_seconds() {
+        let path = std::env::temp_dir().join(format!("vector_busy_cli_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let _ = Db::open(&path).unwrap();
+        }
+        let db = Db::open_cli(&path).unwrap();
+        let ms: i64 = db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        assert_eq!(ms, BUSY_MS_CLI as i64);
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn format_db_error_maps_busy() {
+        let e = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("database is locked".into()),
+        );
+        assert_eq!(format_db_error(e), "database busy, try again");
+    }
+
+    #[test]
+    fn replace_recurrence_steps_refuses_over_cap() {
+        let db = Db::open_in_memory().unwrap();
+        let g = seed_goal(&db);
+        db.conn
+            .execute(
+                "INSERT INTO recurrences (title,goal_id,priority,tags,rule_json,start_date)
+                 VALUES ('S',?1,'medium','','{}','2026-03-01')",
+                [g],
+            )
+            .unwrap();
+        let rid = db.conn.last_insert_rowid();
+        let titles: Vec<String> = (0..(MAX_TASK_STEPS + 5)).map(|i| format!("s{i}")).collect();
+        let refs: Vec<&str> = titles.iter().map(|s| s.as_str()).collect();
+        let err = db.replace_recurrence_steps(rid, &refs).unwrap_err();
+        assert!(format_db_error(err).contains("At most"));
     }
 
     #[test]
@@ -2095,7 +2202,7 @@ mod tests {
     fn newer_schema_is_refused() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA user_version=99;").unwrap();
-        let err = Db::init(conn).err().expect("a newer schema must not open").to_string();
+        let err = Db::init(conn, BUSY_MS_GUI).err().expect("a newer schema must not open").to_string();
         assert!(err.contains("newer Vector"), "{err}");
     }
 

@@ -144,7 +144,7 @@ pub fn import_list_json(db: &mut Db, json: &str) -> Result<ImportReport, String>
         if task.is_reminder_on {
             note_unmapped_tz(&mut report, task.reminder.as_ref(), "reminderDateTime", task.title.as_deref());
         }
-        match upsert_task(db, task, &list_tag) {
+        match upsert_task(db, task, &list_tag, &mut report) {
             Ok(Upsert::Created) => report.created += 1,
             Ok(Upsert::Preserved) => report.preserved += 1,
             Err(e) => report.skipped.push(e),
@@ -173,7 +173,7 @@ fn note_unmapped_tz(report: &mut ImportReport, dt: Option<&GraphDateTime>, field
     }
 }
 
-fn upsert_task(db: &mut Db, task: &GraphTask, list_tag: &str) -> Result<Upsert, String> {
+fn upsert_task(db: &mut Db, task: &GraphTask, list_tag: &str, report: &mut ImportReport) -> Result<Upsert, String> {
     let title = task.title.as_deref().unwrap_or("").trim();
     if title.is_empty() {
         return Err("empty title".into());
@@ -245,6 +245,14 @@ fn upsert_task(db: &mut Db, task: &GraphTask, list_tag: &str) -> Result<Upsert, 
     )
     .map_err(|e| e.to_string())?;
     let id = tx.last_insert_rowid();
+    let nonempty: usize =
+        task.checklist.iter().filter(|s| !s.display_name.as_deref().unwrap_or("").trim().is_empty()).count();
+    if nonempty > crate::db::MAX_TASK_STEPS {
+        let label = title;
+        report
+            .warnings
+            .push(format!("task \"{label}\": brought {nonempty} steps, kept first {}", crate::db::MAX_TASK_STEPS));
+    }
     let mut pos = 0i64;
     for step in &task.checklist {
         if pos as usize >= crate::db::MAX_TASK_STEPS {
@@ -391,6 +399,26 @@ mod tests {
         let t = db.list_tasks(true).unwrap().into_iter().find(|t| t.title == "Call").unwrap();
         // Treated as local wall clock — no UTC shift.
         assert_eq!(t.remind_at.as_deref(), Some("2026-12-20T17:00:00"));
+    }
+
+    #[test]
+    fn import_caps_checklist_and_warns() {
+        let mut db = Db::open_in_memory().unwrap();
+        let steps: String = (0..(crate::db::MAX_TASK_STEPS + 20))
+            .map(|i| format!(r#"{{"displayName":"s{i}","isChecked":false}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let json =
+            format!(r#"{{"displayName":"Work","value":[{{"id":"t1","title":"Big","checklistItems":[{steps}]}}]}}"#);
+        let report = import_list_json(&mut db, &json).unwrap();
+        assert_eq!(report.created, 1);
+        assert!(
+            report.warnings.iter().any(|w| w.contains("brought") && w.contains("kept first")),
+            "{:?}",
+            report.warnings
+        );
+        let t = db.list_tasks(true).unwrap().into_iter().find(|t| t.title == "Big").unwrap();
+        assert_eq!(t.step_total, crate::db::MAX_TASK_STEPS as i64);
     }
 
     #[test]

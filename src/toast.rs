@@ -196,8 +196,11 @@ fn load_wake_stamp() -> Option<NaiveDateTime> {
 }
 
 fn store_wake_stamp(when: NaiveDateTime) {
-    if let Some(path) = wake_stamp_path() {
-        let _ = std::fs::write(path, when.format("%Y-%m-%dT%H:%M:%S").to_string());
+    let Some(path) = wake_stamp_path() else { return };
+    let tmp = path.with_extension("tmp");
+    let body = when.format("%Y-%m-%dT%H:%M:%S").to_string();
+    if std::fs::write(&tmp, &body).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
     }
 }
 

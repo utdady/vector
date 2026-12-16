@@ -957,7 +957,7 @@ fn search(app: &mut App, ctx: &egui::Context, mut st: SearchState) -> Overlay {
             st.hits = match app.db.search(&st.query, 8) {
                 Ok(h) => h,
                 Err(e) => {
-                    app.error = Some(e.to_string());
+                    app.error = Some(crate::db::format_db_error(e));
                     Vec::new()
                 }
             };
@@ -1013,7 +1013,7 @@ fn search(app: &mut App, ctx: &egui::Context, mut st: SearchState) -> Overlay {
         match app.db.list_tasks(true).map(|ts| ts.into_iter().find(|t| t.id == hit.id)) {
             Ok(Some(t)) => return Overlay::QuickAdd(QuickAddState::editing(&t)),
             Ok(None) => {}
-            Err(e) => app.error = Some(e.to_string()),
+            Err(e) => app.error = Some(crate::db::format_db_error(e)),
         }
     } else if let Some(i) = app.cache.goals.iter().position(|g| g.goal.id == hit.id) {
         app.goto(Screen::Goals);

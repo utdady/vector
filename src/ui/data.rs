@@ -170,7 +170,9 @@ fn show_data_tab(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
                 }
                 if !p.warnings.is_empty() {
                     ui.label(
-                        RichText::new(format!("Warnings: {}", p.warnings.join("; "))).size(12.0).color(theme::AMBER),
+                        RichText::new(format!("Warnings: {}", format_warnings(&p.warnings)))
+                            .size(12.0)
+                            .color(theme::AMBER),
                     );
                 }
                 ui.add_space(8.0);
@@ -545,7 +547,7 @@ fn import(app: &mut App) {
                 p.goals, p.updated, p.milestones, p.metrics, p.habits, p.tasks
             );
             if !p.warnings.is_empty() {
-                msg.push_str(&format!(" Warnings: {}.", p.warnings.join("; ")));
+                msg.push_str(&format!(" Warnings: {}.", format_warnings(&p.warnings)));
             }
             (false, msg)
         }
@@ -587,11 +589,37 @@ fn pick_todo(app: &mut App) {
                 msg.push_str(&format!(" Skipped {}.", r.skipped.len()));
             }
             if !r.warnings.is_empty() {
-                msg.push_str(&format!(" Warnings: {}.", r.warnings.join("; ")));
+                msg.push_str(&format!(" Warnings: {}.", format_warnings(&r.warnings)));
             }
             (false, msg)
         }
         Err(e) => (true, e),
     });
     app.reload();
+}
+
+/// First few warnings joined with "; ", then "and N more" when the list is long.
+fn format_warnings(warnings: &[String]) -> String {
+    const SHOW: usize = 3;
+    if warnings.len() <= SHOW {
+        return warnings.join("; ");
+    }
+    let head = warnings[..SHOW].join("; ");
+    format!("{head}; and {} more", warnings.len() - SHOW)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_warnings;
+
+    #[test]
+    fn format_warnings_truncates_after_three() {
+        assert_eq!(format_warnings(&[]), "");
+        assert_eq!(format_warnings(&["a".into()]), "a");
+        assert_eq!(format_warnings(&["a".into(), "b".into(), "c".into()]), "a; b; c");
+        assert_eq!(
+            format_warnings(&["a".into(), "b".into(), "c".into(), "d".into(), "e".into()]),
+            "a; b; c; and 2 more"
+        );
+    }
 }

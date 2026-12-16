@@ -460,7 +460,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.error = Some(crate::db::format_db_error(e));
                 false
             }
         }
@@ -471,7 +471,7 @@ impl App {
         self.flush_draft();
         let today = Local::now().date_naive();
         if let Err(e) = self.db.generate_recurrences(today) {
-            self.error = Some(format!("Could not generate recurring tasks: {e}"));
+            self.error = Some(format!("Could not generate recurring tasks: {}", crate::db::format_db_error(e)));
         }
         if let Ok(s) = self.db.notification_settings() {
             self.notify_settings = s;
@@ -482,7 +482,7 @@ impl App {
                 self.goal_draft.stale = true;
                 self.cache = c;
             }
-            Err(e) => self.error = Some(format!("Could not load data: {e}")),
+            Err(e) => self.error = Some(format!("Could not load data: {}", crate::db::format_db_error(e))),
         }
         // An area can disappear (deleted or renamed elsewhere); fall back to all goals.
         if self.area_filter.as_ref().is_some_and(|a| !self.cache.areas.contains(a)) {
@@ -618,7 +618,7 @@ impl App {
 
     /// Runs a mutation, surfaces any error, and refreshes the cache.
     pub fn run(&mut self, f: impl FnOnce(&Db) -> rusqlite::Result<()>) {
-        self.error = f(&self.db).err().map(|e| e.to_string());
+        self.error = f(&self.db).err().map(crate::db::format_db_error);
         self.reload();
     }
 
