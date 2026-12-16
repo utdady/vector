@@ -2092,12 +2092,16 @@ mod tests {
         };
         cleanup();
         let db = Db::open(&path).unwrap();
-        // Occupy the live millisecond stamp so backup must use `-1` (retry if the clock ticks).
+        // Occupy the live millisecond stamp so backup must use `-1`. Only call backup while
+        // that stamp is still current — otherwise the function picks a fresh stamp and misses.
         let mut saw_suffix = false;
-        for _ in 0..50 {
-            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+        for _ in 0..200 {
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
             let primary = format!("{}.bak-import-{stamp}", path.display());
             let _ = std::fs::File::create(&primary);
+            if chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string() != stamp {
+                continue;
+            }
             backup_before_import(&db.conn).unwrap();
             let suffix = format!("{}.bak-import-{stamp}-1", path.display());
             if std::path::Path::new(&suffix).exists() {

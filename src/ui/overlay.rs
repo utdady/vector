@@ -1048,6 +1048,17 @@ pub fn modal_offset(app: &App) -> f32 {
     }
 }
 
+/// Like [`modal_offset`], but clamped so a window of `win_w` stays inside `screen_w` (8px edge).
+pub fn modal_offset_clamped(app: &App, screen_w: f32, win_w: f32) -> f32 {
+    const EDGE: f32 = 8.0;
+    let desired = modal_offset(app);
+    let half = win_w / 2.0;
+    let min_center = EDGE + half;
+    let max_center = (screen_w - EDGE - half).max(min_center);
+    let center = (screen_w / 2.0 + desired).clamp(min_center, max_center);
+    center - screen_w / 2.0
+}
+
 pub fn modal(id: &str, offset_x: f32) -> egui::Window<'static> {
     modal_anchored(id, offset_x, 120.0)
 }
