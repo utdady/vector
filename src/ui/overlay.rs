@@ -14,6 +14,7 @@ use crate::quickadd::{self, Kind};
 use crate::recur::{self, Anchor, Ends, Frequency, MonthlyMode, Rule};
 use crate::theme;
 use crate::ui::dialogs::{self, AreaState, NewGoalState, ScheduleState, StopTimerState};
+use crate::ui::handoff::{self, HandoffState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RepeatPick {
@@ -43,6 +44,7 @@ pub enum Overlay {
     Area(AreaState),
     StopTimer(StopTimerState),
     Details(crate::ui::details::DetailsState),
+    Handoff(HandoffState),
 }
 
 pub struct QuickAddState {
@@ -315,7 +317,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             app.overlay.discard_input();
         }
     } else if esc || outside {
-        app.overlay = Overlay::None;
+        if let Overlay::Handoff(st) = std::mem::replace(&mut app.overlay, Overlay::None) {
+            handoff::on_close(app, &st);
+        }
         return;
     }
     // Take the state out so the overlay can borrow `app` freely; put it back if it stays open.
@@ -353,6 +357,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         }
         Overlay::Details(st) => {
             app.overlay = crate::ui::details::show(app, ctx, st);
+        }
+        Overlay::Handoff(st) => {
+            if let Some(st) = handoff::show(app, ctx, st) {
+                app.overlay = Overlay::Handoff(st);
+            } else {
+                // show() returned None — options already persisted inside if needed.
+            }
         }
         Overlay::None => {}
     }

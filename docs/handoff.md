@@ -1,6 +1,6 @@
 # Vector handoff: Copy plan for AI
 
-Spec for Vector 0.1.18+. Step 1 of the AI roadmap: a **read-only** export. No network, no new dependency. Schema V14 (`app_settings`) and `assemble` landed in M2 PR1; the dialog is M2 PR2.
+Spec for Vector 0.1.18+. Step 1 of the AI roadmap: a **read-only** export. No network, no new dependency. Schema V14 (`app_settings`), `assemble`, and the Copy-plan dialog (M2 PR1–PR2) are in tree; README / Discussions paste examples are M2 PR3.
 
 ## Goal and non-goals
 
@@ -121,13 +121,13 @@ Pure module `handoff.rs`:
 build(input: &HandoffInput, opts: &Options, now: DateTime<FixedOffset>) -> String
 ```
 
-No clock, DB, or clipboard inside `build`. `assemble` loads from `Db` (M2 PR1). UI + `--handoff` CLI are later milestones.
+No clock, DB, or clipboard inside `build`. `assemble` loads from `Db` (M2 PR1). Dialog is M2 PR2; `--handoff` CLI is M4.
 
 ### Milestones
 
 1. **M1** — `build` + golden / escaping / cap tests. No schema.
 2. **M2 PR1** — schema V14 `app_settings`, settings get/set, `assemble`, recurrence `goal_id` filter, unknown-goal Snapshot count (no UI).
-3. **M2 PR2** — dialog, Today button, `H`, copy/save.
+3. **M2 PR2** — dialog, Today button, `H`, copy/save. ✅
 4. **M2 PR3** — README paste examples + Discussions link.
 5. **M4** — `vector --handoff` CLI (bridge to agent hooks).
 

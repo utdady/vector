@@ -18,6 +18,7 @@ pub(crate) enum Action {
     Search,
     Timer,
     Focus,
+    Handoff,
 }
 
 impl App {
@@ -28,6 +29,7 @@ impl App {
             return;
         }
         let typing = ctx.wants_keyboard_input();
+        let handoff_ok = matches!(self.screen, Screen::Today | Screen::Goals);
         let mut actions = Vec::new();
         ctx.input(|i| {
             use egui::Key;
@@ -59,6 +61,9 @@ impl App {
                 }
                 if i.key_pressed(Key::F) {
                     actions.push(Action::Focus);
+                }
+                if handoff_ok && i.key_pressed(Key::H) {
+                    actions.push(Action::Handoff);
                 }
                 for (key, screen) in [
                     (Key::Num1, Screen::Dashboard),
@@ -99,6 +104,9 @@ impl App {
                 Action::Search => self.overlay = Overlay::Search(ui::overlay::SearchState::new()),
                 Action::Timer => self.toggle_timer(),
                 Action::Focus => self.set_focus_mode(ctx, !self.focus_mode),
+                Action::Handoff => {
+                    self.overlay = Overlay::Handoff(ui::handoff::HandoffState::open(self));
+                }
             }
         }
     }

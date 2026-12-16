@@ -252,9 +252,11 @@ impl App {
         } else {
             match self.screen {
                 Screen::Dashboard => &[("J K", "Move"), ("Space", "Toggle habit"), ("Enter", "Open goal")],
-                Screen::Goals => &[("J K", "Move"), ("Enter", "Open"), ("N", "New goal"), ("L", "Log metric")],
+                Screen::Goals => {
+                    &[("J K", "Move"), ("Enter", "Open"), ("N", "New goal"), ("L", "Log metric"), ("H", "Handoff")]
+                }
                 Screen::Data => &[("1-5", "Switch screen"), (theme::CTRL_K, "Search")],
-                Screen::Inbox | Screen::Today => &[
+                Screen::Inbox => &[
                     ("N", "New"),
                     ("Space", "Toggle"),
                     ("J K", "Move"),
@@ -262,6 +264,16 @@ impl App {
                     ("S", "Schedule"),
                     ("T", "Timer"),
                     ("L", "Log metric"),
+                ],
+                Screen::Today => &[
+                    ("N", "New"),
+                    ("Space", "Toggle"),
+                    ("J K", "Move"),
+                    ("Enter", "Edit"),
+                    ("S", "Schedule"),
+                    ("T", "Timer"),
+                    ("L", "Log metric"),
+                    ("H", "Handoff"),
                 ],
             }
         };

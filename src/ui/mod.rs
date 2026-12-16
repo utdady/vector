@@ -3,6 +3,7 @@ pub mod data;
 pub mod details;
 pub mod dialogs;
 pub mod goals;
+pub mod handoff;
 pub mod inbox;
 pub mod overlay;
 pub mod tasklist;

@@ -1,7 +1,6 @@
 //! Read-only “Copy plan for AI” Markdown builder (`docs/handoff.md`).
 //! [`build`] is pure (no clock/DB/clipboard). [`assemble`] loads from [`crate::db::Db`].
 //! Dialog/UI wire-up is M2 PR2.
-#![allow(dead_code)]
 
 use std::collections::HashSet;
 
@@ -47,6 +46,15 @@ impl Scope {
         }
     }
 
+    pub fn label(self) -> &'static str {
+        match self {
+            Scope::Today => "Today",
+            Scope::Week => "This week",
+            Scope::Month => "This month",
+            Scope::AllOpen => "All open",
+        }
+    }
+
     fn from_settings(s: &str) -> Self {
         match s {
             "today" => Scope::Today,
@@ -72,6 +80,15 @@ impl Ask {
             Ask::ReviewProgress => "review-progress",
             Ask::PrioritizeBacklog => "prioritize-backlog",
             Ask::FreeForm => "free-form",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Ask::PlanWeek => "Plan the week",
+            Ask::ReviewProgress => "Review progress",
+            Ask::PrioritizeBacklog => "Prioritize backlog",
+            Ask::FreeForm => "Free form",
         }
     }
 

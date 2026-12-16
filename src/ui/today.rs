@@ -13,6 +13,7 @@ const SCROLL_END_PAD: f32 = 48.0;
 pub fn show(app: &mut App, ui: &mut Ui) {
     let mut acts: Vec<tasklist::Act> = Vec::new();
     let mut open_series: Option<i64> = None;
+    let mut open_handoff = false;
     {
         let focus = app.focus_mode;
         let overlay_open = !matches!(app.overlay, Overlay::None);
@@ -29,7 +30,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             .show(ui, |ui| {
                 egui::Frame::new().inner_margin(Margin::symmetric(margin_x, 28)).show(ui, |ui| {
                     let tasks = cache.today_tasks();
-                    header(ui, cache);
+                    if header(ui, cache, focus) {
+                        open_handoff = true;
+                    }
                     if cache.goals.is_empty() && tasks.is_empty() && row_count == 0 {
                         ui.add_space(24.0);
                         ui.label(
@@ -89,7 +92,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
     }
     app.scroll_to_selected = false;
-    if let Some(rid) = open_series {
+    if open_handoff {
+        app.overlay = Overlay::Handoff(crate::ui::handoff::HandoffState::open(app));
+    } else if let Some(rid) = open_series {
         if let Some(r) = app.cache.recurrences.iter().find(|r| r.id == rid).cloned() {
             app.overlay = Overlay::QuickAdd(QuickAddState::editing_series(&r));
         }
@@ -121,13 +126,18 @@ fn series_preview_row(ui: &mut Ui, cache: &Cache, p: &UpcomingSeriesPreview) -> 
     resp.on_hover_text("Open series").clicked()
 }
 
-fn header(ui: &mut Ui, cache: &Cache) {
+/// Returns true when the user clicked “Copy plan for AI”.
+fn header(ui: &mut Ui, cache: &Cache, focus_mode: bool) -> bool {
     let (done, total) = cache.today_progress();
+    let mut handoff = false;
     ui.horizontal(|ui| {
         ui.heading("Today");
         ui.add_space(6.0);
         ui.label(RichText::new(cache.today.format("%a %-d %b").to_string()).monospace().size(12.0).color(theme::MUTED));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !focus_mode && ui.button("Copy plan for AI").on_hover_text("H").clicked() {
+                handoff = true;
+            }
             ui.label(RichText::new(format!("{done} of {total} done")).monospace().size(13.0).color(theme::TEXT_2));
             if cache.focus_secs >= 60 {
                 ui.add_space(10.0);
@@ -136,6 +146,7 @@ fn header(ui: &mut Ui, cache: &Cache) {
             }
         });
     });
+    handoff
 }
 
 fn section(ui: &mut Ui, left: &str, right: &str) {
