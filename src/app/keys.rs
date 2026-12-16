@@ -29,7 +29,8 @@ impl App {
             return;
         }
         let typing = ctx.wants_keyboard_input();
-        let handoff_ok = matches!(self.screen, Screen::Today | Screen::Goals);
+        // Focus mode is a 320×400 My Day window — handoff UI does not fit; button is hidden too.
+        let handoff_ok = matches!(self.screen, Screen::Today | Screen::Goals) && !self.focus_mode;
         let mut actions = Vec::new();
         ctx.input(|i| {
             use egui::Key;

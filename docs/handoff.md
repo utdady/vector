@@ -16,8 +16,8 @@ One button turns the current plan into a single Markdown document for any LLM or
 
 ## Entry points (UI — M2)
 
-- **Copy plan for AI** on the Today header
-- **`H`** on Today and Goals (when no overlay)
+- **Copy plan for AI** on the Today header (full view; hidden in focus mode)
+- **`H`** on Today and Goals (when no overlay, not in focus mode)
 - Search hit later (Ctrl+K is Search today, not a command palette)
 
 ## Dialog (M2, thin v1)

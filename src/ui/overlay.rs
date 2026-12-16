@@ -1049,10 +1049,15 @@ pub fn modal_offset(app: &App) -> f32 {
 }
 
 pub fn modal(id: &str, offset_x: f32) -> egui::Window<'static> {
+    modal_anchored(id, offset_x, 120.0)
+}
+
+/// Like [`modal`], but with a custom top offset (e.g. handoff in a short focus-mode window).
+pub fn modal_anchored(id: &str, offset_x: f32, top: f32) -> egui::Window<'static> {
     egui::Window::new(id.to_owned())
         .title_bar(false)
         .order(Order::Foreground)
-        .anchor(Align2::CENTER_TOP, vec2(offset_x, 120.0))
+        .anchor(Align2::CENTER_TOP, vec2(offset_x, top))
         .resizable(false)
         .collapsible(false)
         .frame(

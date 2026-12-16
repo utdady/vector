@@ -24,9 +24,20 @@ const TITLE_MAX: usize = 140;
 const NOTES_MAX: usize = 300;
 /// Free-text context is the highest-value field — allow a long note.
 pub const CONTEXT_MAX: usize = 1_000;
-/// Soft warning when output exceeds ~3k tokens (chars/4 estimate).
-const WARN_ABOUT_TOKENS: usize = 3_000;
-const WARN_CHARS: usize = WARN_ABOUT_TOKENS * 4;
+/// Soft warning when output exceeds ~3k tokens (byte-len/4 estimate).
+pub const WARN_ABOUT_TOKENS: usize = 3_000;
+/// Byte length that triggers the soft size warning (`WARN_ABOUT_TOKENS * 4`).
+pub const WARN_CHARS: usize = WARN_ABOUT_TOKENS * 4;
+
+/// Rough token count matching the builder soft warning (`md.len() / 4`).
+pub fn estimate_tokens(md: &str) -> usize {
+    md.len() / 4
+}
+
+/// True when Markdown is at/over the soft size warning threshold.
+pub fn over_size_warn(md: &str) -> bool {
+    md.len() >= WARN_CHARS
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -505,11 +516,11 @@ pub fn build(input: &HandoffInput, opts: &Options, now: DateTime<FixedOffset>) -
          IDs like t:12 are internal; never invent them.\n",
     );
 
-    if out.len() >= WARN_CHARS {
+    if over_size_warn(&out) {
         out.push_str(&format!(
             "\n> Size warning: {} characters (about {} tokens). Consider a tighter scope.\n",
             out.len(),
-            out.len() / 4
+            estimate_tokens(&out)
         ));
     }
     out
@@ -1750,6 +1761,27 @@ mod tests {
         save_options(&db, &opts).unwrap();
         let loaded = load_options(&db);
         assert_eq!(loaded.context.chars().count(), CONTEXT_MAX);
+    }
+
+    #[test]
+    fn estimate_tokens_matches_builder_byte_len() {
+        let ascii = "abcd"; // 4 bytes → 1 token
+        assert_eq!(estimate_tokens(ascii), 1);
+        assert!(!over_size_warn(ascii));
+
+        // Hindi / emoji: char count ≠ byte length; dialog and builder must agree on bytes.
+        let hindi = "नमस्ते"; // 18 bytes, 6 chars
+        assert_eq!(hindi.len(), 18);
+        assert_eq!(hindi.chars().count(), 6);
+        assert_eq!(estimate_tokens(hindi), 4); // 18/4
+        assert_ne!(estimate_tokens(hindi), hindi.chars().count() / 4);
+
+        let emoji = "🙂".repeat(3_000); // 4 bytes each → exactly WARN_CHARS
+        assert_eq!(emoji.len(), WARN_CHARS);
+        assert!(over_size_warn(&emoji));
+        assert_eq!(estimate_tokens(&emoji), WARN_ABOUT_TOKENS);
+        // Char-based estimate would under-count and miss the amber threshold.
+        assert!(emoji.chars().count() / 4 < WARN_ABOUT_TOKENS);
     }
 
     #[test]

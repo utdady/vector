@@ -865,6 +865,10 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(PINNED_KEY, self.pinned.to_string());
         storage.set_string(FOCUS_KEY, self.focus_mode.to_string());
+        // Esc / backdrop persist via on_close; quitting with the dialog open must too.
+        if let Overlay::Handoff(st) = &self.overlay {
+            let _ = crate::handoff::save_options(&self.db, st.options());
+        }
     }
 
     /// The window rect is restored by eframe; egui's own memory (scroll, open sections) is not.
