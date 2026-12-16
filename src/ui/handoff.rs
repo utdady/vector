@@ -10,7 +10,7 @@ use crate::handoff::{self, Ask, HandoffInput, Options, Scope, CONTEXT_MAX};
 use crate::theme;
 use crate::ui::overlay::{footer_hints, modal_anchored, modal_label, modal_offset_clamped};
 
-/// Feedback — repo Discussions (enabled for M2; README paste examples are PR3).
+/// Feedback — also linked from the README (M2 PR3).
 const DISCUSSIONS_URL: &str = "https://github.com/utdady/vector/discussions";
 
 /// Matches [`modal_anchored`] inner margin (`symmetric(18, 14)`).

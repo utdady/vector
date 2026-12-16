@@ -71,3 +71,27 @@ Window size, position and the pin setting are saved by the app's UI framework in
 **Recurring tasks:** Edit a generated task as *This instance* (detaches), *This and following* (ends the old series and starts a new one), or *Whole series*. Data → Recurring: Edit, pause, delete, lead days, end date, and “Reset lead days to 0”. New series default to lead 0 (materialize when due); raise lead days to plan ahead. Missed open instances roll forward (marked missed). Upcoming shows one-off futures plus a computed next date per series. Custom Repeat supports monthly last-day / nth-weekday and after-completion anchoring.
 
 **Notifications:** Rules engine with quiet hours and a daily cap (Data → Notifications). Cap counts only toasts that were **shown** (Done/Snooze clicks do not consume slots). Snooze clears the day’s shown row so a due toast can re-fire after `snooze_until`. Timed reminders bypass the cap, respect quiet hours (backlog collapses to one summary toast at quiet end), and use Done / 10m / 1h buttons. In-app banner on open/reload (ambient); on non-Windows, reminders also use the in-app banner. On Windows, `vector.exe --notify` shows toasts under Vector’s AUMID; Task Scheduler registers a one-shot wake plus a daily fallback. Toast Done / Snooze use the `vector://` protocol (HKCU) so buttons work after `--notify` exits. Both the protocol handler and the scheduled wake use **whichever `vector.exe` path last registered them** (usually the build you launched). If you move or delete that file, launch Vector again from the new location so toast buttons and closed-app wakes retarget. Due times that pass during Modern Standby (lid closed) typically toast on wake, not while asleep — expected, not a bug. Schema upgrades auto-copy `vector.db.pre-v8` before the tasks AUTOINCREMENT rebuild.
+
+## Copy plan for AI
+
+Local-only Markdown export of your current plan for any LLM or agent. Vector does not send the document anywhere — you copy or save it, then paste it yourself.
+
+1. On **Today**, click **Copy plan for AI** (or press **H** on Today or Goals; not available in focus mode).
+2. Pick scope (today / this week / …), ask mode, and optional context. Notes and reflection stay off unless you turn them on.
+3. **Copy** to the clipboard or **Save as `.md`**, then paste into ChatGPT, Claude, Cursor, or another model.
+
+The export already includes instructions for the model (ask mode, rules, “plain text only — no import JSON”). You can paste it as-is, or add a short line above it:
+
+```text
+Use this Vector handoff. Keep the plan under 2 hours on weekdays.
+```
+
+```text
+Review only — don’t propose new tasks. Call out the riskiest goal.
+```
+
+```text
+Prioritize the backlog. Say which items to schedule, drop, or leave undated.
+```
+
+Format details and caps live in [`docs/handoff.md`](docs/handoff.md). Feedback and paste examples from real use: [GitHub Discussions](https://github.com/utdady/vector/discussions).
