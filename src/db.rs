@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::models::*;
 
@@ -431,12 +431,44 @@ impl Db {
         Self::open(&Self::default_path()?).map_err(|e| e.to_string())
     }
 
+    /// Read-only open of the default DB for `--handoff` (no create, no migrate).
+    pub fn open_default_readonly() -> Result<Db, String> {
+        Self::open_readonly(&Self::default_path()?)
+    }
+
     pub fn open(path: &Path) -> rusqlite::Result<Db> {
         Self::init(Connection::open(path)?)
     }
 
     pub fn open_in_memory() -> rusqlite::Result<Db> {
         Self::init(Connection::open_in_memory()?)
+    }
+
+    /// Open an existing database for reads only. Does not create files or run migrations.
+    /// Fails if the path is missing or `user_version` is not exactly [`LATEST_VERSION`].
+    pub fn open_readonly(path: &Path) -> Result<Db, String> {
+        if !path.exists() {
+            return Err(format!(
+                "database not found at {} — open Vector once to create it, or check VECTOR_DATA_DIR",
+                path.display()
+            ));
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+        let conn = Connection::open_with_flags(path, flags).map_err(|e| e.to_string())?;
+        conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+        let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if version < LATEST_VERSION {
+            return Err(format!(
+                "database schema v{version} is too old (need v{LATEST_VERSION}); open the Vector app once to migrate"
+            ));
+        }
+        if version > LATEST_VERSION {
+            return Err(format!(
+                "database schema v{version} is newer than this build (understands up to v{LATEST_VERSION})"
+            ));
+        }
+        Ok(Db { conn })
     }
 
     fn init(conn: Connection) -> rusqlite::Result<Db> {
@@ -1854,6 +1886,52 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let ms: i64 = db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
         assert_eq!(ms, 5000);
+    }
+
+    #[test]
+    fn open_readonly_missing_path_fails() {
+        let path = std::env::temp_dir().join(format!("vector_ro_missing_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let err = Db::open_readonly(&path).map(|_| ()).unwrap_err();
+        assert!(err.contains("database not found"), "{err}");
+    }
+
+    #[test]
+    fn open_readonly_current_schema_reads_and_rejects_writes() {
+        let path = std::env::temp_dir().join(format!("vector_ro_ok_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let db = Db::open(&path).unwrap();
+            seed_goal(&db);
+        }
+        let db = Db::open_readonly(&path).unwrap();
+        assert_eq!(db.list_goals().unwrap().len(), 1);
+        let write = db.conn.execute("INSERT INTO goals (title,category,plan_days) VALUES ('X','Career',1)", []);
+        assert!(write.is_err(), "read-only connection must reject writes");
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn open_readonly_old_schema_fails_without_migrating() {
+        let path = std::env::temp_dir().join(format!("vector_ro_old_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let db = Db::open(&path).unwrap();
+            db.conn.execute_batch(&format!("PRAGMA user_version={};", LATEST_VERSION - 1)).unwrap();
+        }
+        let err = Db::open_readonly(&path).map(|_| ()).unwrap_err();
+        assert!(err.contains("too old"), "{err}");
+        // File left at old version — open_readonly must not migrate.
+        let conn = Connection::open(&path).unwrap();
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, LATEST_VERSION - 1);
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     }
 
     #[test]

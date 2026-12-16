@@ -63,7 +63,7 @@ Window size, position and the pin setting are saved by the app's UI framework in
 | `VECTOR_SCREEN` | Start on a given screen: `dashboard` / `1`, `inbox` / `2`, `today` / `3` (default), `goals` / `4`, `data` / `5`. |
 | `vector --import <file.json>` | Headless import into the active data dir, then exit. Same merge rules as Data → Import. |
 | `vector --import-todo <list.json>` | Same as Data → Import To Do list… (headless). |
-| `vector --handoff` | Print the current plan handoff Markdown to stdout (saved dialog options). `--out path.md` / `-o` writes a file instead. |
+| `vector --handoff` | Print the current plan handoff Markdown to stdout (saved dialog options). Read-only: fails if the DB is missing or needs a migrate (open the app once first). `--out path.md` / `-o` writes a file instead and **overwrites without prompting**. |
 
 **Import** (Data screen) never deletes rows. Matching titles/names update existing goals and children; anything removed from the JSON stays in the database. Renaming a goal in the file creates a new goal (no stable ids). Before each import of an on-disk database, Vector writes a `vector.db.bak-import-<timestamp>` backup and aborts if that fails.
 
@@ -95,4 +95,4 @@ Review only — don’t propose new tasks. Call out the riskiest goal.
 Prioritize the backlog. Say which items to schedule, drop, or leave undated.
 ```
 
-Format details and caps live in [`docs/handoff.md`](docs/handoff.md). From a shell (agent hooks): `vector --handoff` or `vector --handoff -o plan.md`. Feedback and paste examples from real use: [GitHub Discussions](https://github.com/utdady/vector/discussions).
+Format details and caps live in [`docs/handoff.md`](docs/handoff.md). From a shell (agent hooks): `vector --handoff` or `vector --handoff -o plan.md` (`-o` / `--out` overwrites an existing file). Feedback and paste examples from real use: [GitHub Discussions](https://github.com/utdady/vector/discussions).

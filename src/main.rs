@@ -110,10 +110,33 @@ fn window_icon() -> egui::IconData {
     egui::IconData { rgba: include_bytes!("../assets/icon_128.rgba").to_vec(), width: 128, height: 128 }
 }
 
+/// Attach to the parent console so release (`windows_subsystem = "windows"`) CLI flags
+/// can still write stdout/stderr when launched from a terminal.
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_parent_console() {
+    use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    // Ignore failure (no parent console, or already attached).
+    let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn attach_parent_console() {}
+
+/// Parse `--out` / `-o <path>` for `--handoff`. Errors if the flag is present without a path.
+fn handoff_out_path(args: &[String]) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(i) = args.iter().position(|a| a == "--out" || a == "-o") else {
+        return Ok(None);
+    };
+    match args.get(i + 1) {
+        Some(path) if !path.starts_with('-') => Ok(Some(std::path::PathBuf::from(path))),
+        _ => Err("usage: vector --handoff [--out|-o <path.md>]".into()),
+    }
+}
+
 /// Headless “Copy plan for AI” (`vector --handoff` → stdout, or `--out path.md`).
-/// Uses saved dialog options from `app_settings`. Honors `VECTOR_DATA_DIR`.
+/// Read-only DB open (no create / migrate). Uses saved dialog options. Honors `VECTOR_DATA_DIR`.
 fn run_handoff(out: Option<&std::path::Path>) -> Result<(), String> {
-    let db = Db::open_default().map_err(|e| e.to_string())?;
+    let db = Db::open_default_readonly()?;
     let today = Local::now().date_naive();
     let opts = handoff::load_options(&db);
     let input = handoff::assemble(&db, today)?;
@@ -139,6 +162,13 @@ fn import_file(db: &mut Db, path: &std::path::Path) -> Result<String, String> {
 fn main() -> eframe::Result {
     install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let is_cli = args.iter().any(|a| {
+        matches!(a.as_str(), "--import" | "--import-todo" | "--handoff" | "--notify" | "--notify-test")
+            || a.starts_with("vector://")
+    });
+    if is_cli {
+        attach_parent_console();
+    }
     if let Some(i) = args.iter().position(|a| a == "--import") {
         let result = match args.get(i + 1) {
             None => Err("usage: vector --import <template.json>".to_string()),
@@ -186,11 +216,7 @@ fn main() -> eframe::Result {
         };
     }
     if args.iter().any(|a| a == "--handoff") {
-        let out = args
-            .iter()
-            .position(|a| a == "--out" || a == "-o")
-            .and_then(|i| args.get(i + 1).map(std::path::PathBuf::from));
-        return match run_handoff(out.as_deref()) {
+        return match handoff_out_path(&args).and_then(|out| run_handoff(out.as_deref())) {
             Ok(()) => Ok(()),
             Err(e) => {
                 eprintln!("--handoff: {e}");
@@ -610,5 +636,22 @@ mod tests {
         let mut db = Db::open_in_memory().unwrap();
         let err = import_file(&mut db, std::path::Path::new("definitely-not-here.json")).unwrap_err();
         assert!(err.contains("cannot read"), "{err}");
+    }
+
+    #[test]
+    fn handoff_out_path_parses_and_rejects_missing_value() {
+        assert_eq!(handoff_out_path(&[]).unwrap(), None);
+        assert_eq!(
+            handoff_out_path(&["--handoff".into(), "-o".into(), "plan.md".into()]).unwrap(),
+            Some(std::path::PathBuf::from("plan.md"))
+        );
+        assert_eq!(
+            handoff_out_path(&["--handoff".into(), "--out".into(), "x.md".into()]).unwrap(),
+            Some(std::path::PathBuf::from("x.md"))
+        );
+        let err = handoff_out_path(&["--handoff".into(), "-o".into()]).unwrap_err();
+        assert!(err.contains("usage"), "{err}");
+        let err = handoff_out_path(&["--handoff".into(), "--out".into(), "--notify".into()]).unwrap_err();
+        assert!(err.contains("usage"), "{err}");
     }
 }

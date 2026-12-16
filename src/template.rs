@@ -28,6 +28,8 @@ pub struct Preview {
     pub tasks: usize,
     /// Duplicate titles inside the file (only the first of each is kept).
     pub skipped: Vec<String>,
+    /// Non-fatal notes (e.g. over-cap steps left unchanged on re-import).
+    pub warnings: Vec<String>,
 }
 
 fn db_err(e: rusqlite::Error) -> String {
@@ -129,7 +131,12 @@ fn split<'a>(conn: &Connection, t: &'a Template) -> Result<SplitGoals<'a>, Strin
     Ok((new, updated, skipped))
 }
 
-fn count(new: &[&TemplateGoal], updated: &[(i64, &TemplateGoal)], skipped: Vec<String>) -> Preview {
+fn count(
+    new: &[&TemplateGoal],
+    updated: &[(i64, &TemplateGoal)],
+    skipped: Vec<String>,
+    warnings: Vec<String>,
+) -> Preview {
     let children = new.iter().copied().chain(updated.iter().map(|(_, g)| *g));
     Preview {
         goals: new.len(),
@@ -139,6 +146,7 @@ fn count(new: &[&TemplateGoal], updated: &[(i64, &TemplateGoal)], skipped: Vec<S
         habits: children.clone().map(|g| g.habits.len()).sum(),
         tasks: children.map(|g| g.tasks.len()).sum(),
         skipped,
+        warnings,
     }
 }
 
@@ -192,7 +200,12 @@ fn insert_template_task(tx: &Connection, gid: i64, task: &TemplateTask) -> Resul
     Ok(())
 }
 
-fn apply_optional_task_fields(tx: &Connection, id: i64, task: &TemplateTask) -> Result<(), String> {
+fn apply_optional_task_fields(
+    tx: &Connection,
+    id: i64,
+    task: &TemplateTask,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
     if let Some(notes) = &task.notes {
         tx.execute("UPDATE tasks SET notes=?1 WHERE id=?2", rusqlite::params![notes, id]).map_err(db_err)?;
     }
@@ -208,8 +221,19 @@ fn apply_optional_task_fields(tx: &Connection, id: i64, task: &TemplateTask) -> 
             .map_err(db_err)?;
     }
     if !task.steps.is_empty() {
-        tx.execute("DELETE FROM task_steps WHERE task_id=?1", [id]).map_err(db_err)?;
-        insert_capped_steps(tx, id, &task.steps)?;
+        let existing: i64 =
+            tx.query_row("SELECT COUNT(*) FROM task_steps WHERE task_id=?1", [id], |r| r.get(0)).map_err(db_err)?;
+        // Legacy rows can exceed the cap; never silently shrink them on re-import.
+        if existing as usize > crate::db::MAX_TASK_STEPS {
+            warnings.push(format!(
+                "task \"{}\": kept {existing} existing steps (import would cap at {})",
+                task.title.trim(),
+                crate::db::MAX_TASK_STEPS
+            ));
+        } else {
+            tx.execute("DELETE FROM task_steps WHERE task_id=?1", [id]).map_err(db_err)?;
+            insert_capped_steps(tx, id, &task.steps)?;
+        }
     }
     Ok(())
 }
@@ -238,7 +262,7 @@ fn insert_capped_steps(tx: &Connection, task_id: i64, steps: &[TemplateStep]) ->
 
 /// Updates goal fields and upserts children by day/name/title. Does not delete extras (preserves
 /// done milestones, metric history, habit logs, and completed tasks).
-fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal) -> Result<(), String> {
+fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal, warnings: &mut Vec<String>) -> Result<(), String> {
     let area = crate::db::ensure_area(tx, &g.category).map_err(db_err)?;
     tx.execute(
         "UPDATE goals SET title=?1, category=?2, why=?3, start_date=?4, plan_days=?5, problem=?6, root_cause=?7, design=?8
@@ -345,7 +369,7 @@ fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal) -> Result<(), String
                     rusqlite::params![task.due_date, task.priority, id],
                 )
                 .map_err(db_err)?;
-                apply_optional_task_fields(tx, id, task)?;
+                apply_optional_task_fields(tx, id, task, warnings)?;
             }
             None => {
                 insert_template_task(tx, gid, task)?;
@@ -355,11 +379,45 @@ fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal) -> Result<(), String
     Ok(())
 }
 
+/// Warn when a matched task already has more than [`crate::db::MAX_TASK_STEPS`] and the
+/// template would replace them (re-import keeps the legacy list instead).
+fn step_cap_warnings(conn: &Connection, updated: &[(i64, &TemplateGoal)]) -> Result<Vec<String>, String> {
+    let mut warnings = Vec::new();
+    for &(gid, g) in updated {
+        for task in &g.tasks {
+            if task.steps.is_empty() {
+                continue;
+            }
+            let existing: Option<i64> = conn
+                .query_row(
+                    "SELECT id FROM tasks WHERE goal_id=?1 AND lower(title)=lower(?2) AND done_at IS NULL",
+                    rusqlite::params![gid, task.title],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            let Some(id) = existing else { continue };
+            let n: i64 = conn
+                .query_row("SELECT COUNT(*) FROM task_steps WHERE task_id=?1", [id], |r| r.get(0))
+                .map_err(db_err)?;
+            if n as usize > crate::db::MAX_TASK_STEPS {
+                warnings.push(format!(
+                    "task \"{}\": will keep {n} existing steps (import would cap at {})",
+                    task.title.trim(),
+                    crate::db::MAX_TASK_STEPS
+                ));
+            }
+        }
+    }
+    Ok(warnings)
+}
+
 /// What an import would create or update, without writing anything.
 pub fn preview(db: &Db, t: &Template) -> Result<Preview, String> {
     validate(t)?;
     let (new, updated, skipped) = split(&db.conn, t)?;
-    Ok(count(&new, &updated, skipped))
+    let warnings = step_cap_warnings(&db.conn, &updated)?;
+    Ok(count(&new, &updated, skipped, warnings))
 }
 
 /// Inserts new goals and updates existing ones (matched by title) in one transaction.
@@ -368,15 +426,16 @@ pub fn import(db: &mut Db, t: &Template) -> Result<Preview, String> {
     validate(t)?;
     crate::db::backup_before_import(&db.conn)?;
     let (new, updated, skipped) = split(&db.conn, t)?;
+    let mut warnings = Vec::new();
     let tx = db.conn.transaction().map_err(db_err)?;
     for g in &new {
         insert_goal(&tx, g)?;
     }
     for (gid, g) in &updated {
-        update_goal(&tx, *gid, g)?;
+        update_goal(&tx, *gid, g, &mut warnings)?;
     }
     tx.commit().map_err(db_err)?;
-    Ok(count(&new, &updated, skipped))
+    Ok(count(&new, &updated, skipped, warnings))
 }
 
 /// Current plan structure in template v2 form (open tasks that belong to a goal only).
@@ -663,5 +722,49 @@ mod tests {
         assert_eq!(steps.len(), crate::db::MAX_TASK_STEPS);
         assert_eq!(steps[0].title, "s0");
         assert_eq!(steps.last().unwrap().title, format!("s{}", crate::db::MAX_TASK_STEPS - 1));
+    }
+
+    #[test]
+    fn reimport_keeps_over_cap_steps_and_warns() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut t = parse(SMALL).unwrap();
+        t.version = VERSION;
+        t.goals[0].tasks[0].steps = vec![TemplateStep { title: "seed".into(), done: false }];
+        import(&mut db, &t).unwrap();
+        let task_id = db.list_tasks(false).unwrap().into_iter().find(|x| x.title == "Buy shoes").unwrap().id;
+        // Bypass add_task_step cap to simulate a legacy over-cap checklist.
+        let over = crate::db::MAX_TASK_STEPS + 12;
+        db.conn.execute("DELETE FROM task_steps WHERE task_id=?1", [task_id]).unwrap();
+        for i in 0..over {
+            db.conn
+                .execute(
+                    "INSERT INTO task_steps (task_id, title, position) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![task_id, format!("legacy{i}"), i as i64],
+                )
+                .unwrap();
+        }
+        assert_eq!(db.list_task_steps(task_id).unwrap().len(), over);
+
+        t.goals[0].tasks[0].steps = vec![
+            TemplateStep { title: "new-a".into(), done: false },
+            TemplateStep { title: "new-b".into(), done: false },
+        ];
+        let prev = preview(&db, &t).unwrap();
+        assert!(
+            prev.warnings.iter().any(|w| w.contains("will keep") && w.contains(&over.to_string())),
+            "{:?}",
+            prev.warnings
+        );
+
+        let again = import(&mut db, &t).unwrap();
+        assert!(
+            again.warnings.iter().any(|w| w.contains("kept") && w.contains(&over.to_string())),
+            "{:?}",
+            again.warnings
+        );
+        let steps = db.list_task_steps(task_id).unwrap();
+        assert_eq!(steps.len(), over);
+        assert_eq!(steps[0].title, "legacy0");
+        assert_eq!(steps.last().unwrap().title, format!("legacy{}", over - 1));
     }
 }

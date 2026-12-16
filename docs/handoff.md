@@ -129,7 +129,7 @@ No clock, DB, or clipboard inside `build`. `assemble` loads from `Db` (M2 PR1). 
 2. **M2 PR1** — schema V14 `app_settings`, settings get/set, `assemble`, recurrence `goal_id` filter, unknown-goal Snapshot count (no UI).
 3. **M2 PR2** — dialog, Today button, `H`, copy/save. ✅
 4. **M2 PR3** — README paste examples + Discussions link. ✅
-5. **M4** — `vector --handoff` CLI (bridge to agent hooks). ✅
+5. **M4** — `vector --handoff` CLI (bridge to agent hooks). ✅ Read-only DB open; `--out`/`-o` overwrites without prompt.
 
 ## Locked decisions
 
