@@ -15,6 +15,7 @@ mod theme;
 mod timer;
 mod toast;
 mod ui;
+mod update;
 
 use std::io::Write;
 use std::path::Path;

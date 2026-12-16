@@ -40,9 +40,12 @@ enum Act {
     End(i64, Option<NaiveDate>),
     ApplyLeadDefaults,
     SaveNotify,
+    ToggleUpdateCheck(bool),
+    CheckUpdate,
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
     let mut act = None;
     ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         Frame::new().inner_margin(Margin::symmetric(56, 32)).show(ui, |ui| {
@@ -67,7 +70,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 HubTab::Data => show_data_tab(app, ui, &mut act),
                 HubTab::Settings => show_settings_tab(app, ui, &mut act),
                 HubTab::Help => show_help_tab(ui),
-                HubTab::About => show_about_tab(ui),
+                HubTab::About => show_about_tab(app, ui),
             }
 
             if let Some((is_err, text)) = &app.data.status {
@@ -127,6 +130,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             app.run(|db| db.save_notification_settings(&s));
             app.schedule_wake_async();
         }
+        Some(Act::ToggleUpdateCheck(on)) => app.set_update_check_enabled(on),
+        Some(Act::CheckUpdate) => app.request_update_check(&ctx),
         None => {}
     }
 }
@@ -311,6 +316,57 @@ fn show_settings_tab(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
             }
         }
     });
+
+    ui.add_space(16.0);
+    card(ui, "UPDATES", |ui| {
+        ui.label(
+            RichText::new(
+                "Optional check against GitHub Releases. Off by default — Vector stays offline \
+                 until you turn this on. Checks run in the background and never download or \
+                 install anything.",
+            )
+            .size(12.0)
+            .color(theme::MUTED),
+        );
+        ui.add_space(8.0);
+        let mut on = app.update_check_enabled;
+        if ui.checkbox(&mut on, "Check for updates (at most once a day when the app opens)").changed() {
+            *act = Some(Act::ToggleUpdateCheck(on));
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let checking = matches!(app.update_check, crate::update::CheckState::Checking);
+            if ui.add_enabled(!checking, egui::Button::new("Check now")).clicked() {
+                *act = Some(Act::CheckUpdate);
+            }
+            if let Some(when) = crate::update::format_last_check_local(&app.db) {
+                ui.label(RichText::new(format!("Last checked {when}")).size(12.0).color(theme::MUTED));
+            }
+        });
+        ui.add_space(6.0);
+        match &app.update_check {
+            crate::update::CheckState::Idle => {}
+            crate::update::CheckState::Checking => {
+                ui.label(RichText::new("Checking…").size(12.0).color(theme::TEXT_2));
+            }
+            crate::update::CheckState::UpToDate => {
+                ui.label(
+                    RichText::new(format!("You are on the latest release ({}).", env!("CARGO_PKG_VERSION")))
+                        .size(12.0)
+                        .color(theme::TEAL),
+                );
+            }
+            crate::update::CheckState::Available(a) => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("{} available", a.version)).size(12.0).color(theme::TEAL));
+                    ui.hyperlink_to(RichText::new("Open release page").size(12.0), &a.html_url);
+                });
+            }
+            crate::update::CheckState::Error(e) => {
+                ui.label(RichText::new(e).size(12.0).color(theme::DANGER));
+            }
+        }
+    });
 }
 
 fn show_help_tab(ui: &mut Ui) {
@@ -366,16 +422,24 @@ fn show_help_tab(ui: &mut Ui) {
     });
 }
 
-fn show_about_tab(ui: &mut Ui) {
+fn show_about_tab(app: &App, ui: &mut Ui) {
     ui.label(RichText::new("Version, license, and where your data lives.").color(theme::TEXT_2));
 
     card(ui, "VERSION", |ui| {
         ui.label(RichText::new(format!("Vector {}", env!("CARGO_PKG_VERSION"))).size(15.0).color(theme::TEXT));
-        ui.label(
-            RichText::new("A small native app for goals, tasks and daily effort. Local SQLite, no network.")
-                .size(12.0)
-                .color(theme::TEXT_2),
-        );
+        let blurb = if app.update_check_enabled {
+            "A small native app for goals, tasks and daily effort. Local SQLite; optional GitHub update checks when enabled in Settings."
+        } else {
+            "A small native app for goals, tasks and daily effort. Local SQLite, no network."
+        };
+        ui.label(RichText::new(blurb).size(12.0).color(theme::TEXT_2));
+        if let crate::update::CheckState::Available(a) = &app.update_check {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("{} available", a.version)).size(12.0).color(theme::TEAL));
+                ui.hyperlink_to(RichText::new("Open release page").size(12.0), &a.html_url);
+            });
+        }
         ui.add_space(6.0);
         ui.label(RichText::new(env!("CARGO_PKG_REPOSITORY")).monospace().size(12.0).color(theme::TEAL));
     });

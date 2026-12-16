@@ -14,7 +14,11 @@ use crate::models::*;
 use crate::notify::{self, HabitSnap, Notification, PlanInput, Settings as NotifySettings, TaskSnap};
 use crate::toast;
 use crate::ui::overlay::Overlay;
+use crate::update::{self, Available, CheckState};
 use crate::{theme, timer, ui};
+use std::sync::mpsc::{self, Receiver};
+
+type UpdateCheckRx = Receiver<(bool, Result<Option<Available>, String>)>;
 
 pub fn now_iso() -> String {
     Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
@@ -357,6 +361,12 @@ pub struct App {
     was_focused: bool,
     /// Once we have logged a close request to `sessions.log`, stay quiet.
     close_logged: bool,
+    /// Opt-in GitHub update checks (Stage 1: notice only).
+    pub update_check_enabled: bool,
+    pub update_check: CheckState,
+    update_rx: Option<UpdateCheckRx>,
+    /// Quiet launch check attempted once this session.
+    update_quiet_tried: bool,
 }
 
 /// Storage key for `App::pinned`.
@@ -412,9 +422,81 @@ impl App {
             full_inner: None,
             was_focused: true,
             close_logged: false,
+            update_check_enabled: false,
+            update_check: CheckState::Idle,
+            update_rx: None,
+            update_quiet_tried: false,
         };
         app.reload();
+        app.update_check_enabled = update::load_enabled(&app.db);
         app
+    }
+
+    /// Persist the opt-in toggle and clear a stale error when turning off.
+    pub fn set_update_check_enabled(&mut self, on: bool) {
+        self.update_check_enabled = on;
+        let _ = update::save_enabled(&self.db, on);
+        // Keep Available / UpToDate so the last result remains visible until the next check.
+        if !on && matches!(self.update_check, CheckState::Error(_)) {
+            self.update_check = CheckState::Idle;
+        }
+    }
+
+    /// Manual "Check now" — surfaces errors in Settings.
+    pub fn request_update_check(&mut self, ctx: &egui::Context) {
+        self.spawn_update_check(ctx, true);
+    }
+
+    fn spawn_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        self.update_check = CheckState::Checking;
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let ctx = ctx.clone();
+        let _ = std::thread::Builder::new().name("vector-update".into()).spawn(move || {
+            let result = update::check_for_update(&current);
+            let _ = tx.send((manual, result));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Poll the background check; start a quiet launch check when due.
+    pub fn poll_update_check(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.update_rx {
+            match rx.try_recv() {
+                Ok((manual, result)) => {
+                    self.update_rx = None;
+                    let _ = update::save_last_check_now(&self.db);
+                    match result {
+                        Ok(Some(avail)) => self.update_check = CheckState::Available(avail),
+                        Ok(None) => self.update_check = CheckState::UpToDate,
+                        Err(e) => {
+                            self.update_check = if manual { CheckState::Error(e) } else { CheckState::Idle };
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.update_rx = None;
+                    if matches!(self.update_check, CheckState::Checking) {
+                        self.update_check = CheckState::Idle;
+                    }
+                }
+            }
+        }
+
+        if self.blocked || self.update_quiet_tried || self.update_rx.is_some() {
+            return;
+        }
+        if update::quiet_check_due(&self.db) {
+            self.update_quiet_tried = true;
+            self.spawn_update_check(ctx, false);
+        } else {
+            self.update_quiet_tried = true;
+        }
     }
 
     /// Compact My Day: narrow always-on-top window with today's list. Pin and focus are exclusive.
@@ -802,6 +884,7 @@ impl eframe::App for App {
         }
         // One timed repaint at midnight; refresh when the date has changed.
         theme::repaint_at_midnight(ctx);
+        self.poll_update_check(ctx);
         if Local::now().date_naive() != self.cache.today {
             self.reload();
         }
