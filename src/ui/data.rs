@@ -168,6 +168,11 @@ fn show_data_tab(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
                             .color(theme::AMBER),
                     );
                 }
+                if !p.warnings.is_empty() {
+                    ui.label(
+                        RichText::new(format!("Warnings: {}", p.warnings.join("; "))).size(12.0).color(theme::AMBER),
+                    );
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Import").clicked() {
@@ -534,13 +539,16 @@ fn pick(app: &mut App) {
 fn import(app: &mut App) {
     let Some((_, t, _)) = app.data.pending.take() else { return };
     app.data.status = Some(match template::import(&mut app.db, &t) {
-        Ok(p) => (
-            false,
-            format!(
+        Ok(p) => {
+            let mut msg = format!(
                 "Added {} goals, updated {}, touching {} milestones, {} metrics, {} habits, {} tasks.",
                 p.goals, p.updated, p.milestones, p.metrics, p.habits, p.tasks
-            ),
-        ),
+            );
+            if !p.warnings.is_empty() {
+                msg.push_str(&format!(" Warnings: {}.", p.warnings.join("; ")));
+            }
+            (false, msg)
+        }
         Err(e) => (true, e),
     });
     app.reload();

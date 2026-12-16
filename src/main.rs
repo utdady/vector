@@ -152,11 +152,11 @@ fn run_handoff(out: Option<&std::path::Path>) -> Result<(), String> {
 
 /// Headless template import (`vector --import file.json`), used by bench/scale.ps1.
 /// Honors `VECTOR_DATA_DIR` so it can seed a throwaway database.
-fn import_file(db: &mut Db, path: &std::path::Path) -> Result<String, String> {
+fn import_file(db: &mut Db, path: &std::path::Path) -> Result<(String, Vec<String>), String> {
     let json = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let t = template::parse(&json)?;
     let p = template::import(db, &t)?;
-    Ok(format!("imported: {} goals, {} tasks", p.goals, p.tasks))
+    Ok((format!("imported: {} goals, {} tasks, warnings={}", p.goals, p.tasks, p.warnings.len()), p.warnings))
 }
 
 fn main() -> eframe::Result {
@@ -175,8 +175,11 @@ fn main() -> eframe::Result {
             Some(path) => Db::open_default().and_then(|mut db| import_file(&mut db, std::path::Path::new(path))),
         };
         return match result {
-            Ok(msg) => {
+            Ok((msg, warnings)) => {
                 println!("{msg}");
+                for w in &warnings {
+                    eprintln!("--import warning: {w}");
+                }
                 Ok(())
             }
             Err(e) => {
@@ -626,9 +629,10 @@ mod tests {
         );
         std::fs::write(&path, json).unwrap();
         let mut db = Db::open_in_memory().unwrap();
-        let msg = import_file(&mut db, &path).unwrap();
+        let (msg, warnings) = import_file(&mut db, &path).unwrap();
         std::fs::remove_file(&path).ok();
-        assert_eq!(msg, "imported: 1 goals, 1 tasks");
+        assert_eq!(msg, "imported: 1 goals, 1 tasks, warnings=0");
+        assert!(warnings.is_empty());
     }
 
     #[test]

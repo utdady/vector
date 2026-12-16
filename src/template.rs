@@ -150,7 +150,33 @@ fn count(
     }
 }
 
-fn insert_goal(tx: &Connection, g: &TemplateGoal) -> Result<i64, String> {
+fn nonempty_step_count(steps: &[TemplateStep]) -> usize {
+    steps.iter().filter(|s| !s.title.trim().is_empty()).count()
+}
+
+fn warn_incoming_capped(warnings: &mut Vec<String>, task_title: &str, steps: &[TemplateStep], future: bool) {
+    let n = nonempty_step_count(steps);
+    if n <= crate::db::MAX_TASK_STEPS {
+        return;
+    }
+    let verb = if future { "will keep" } else { "kept" };
+    warnings.push(format!(
+        "task \"{}\": brought {n} steps, {verb} first {}",
+        task_title.trim(),
+        crate::db::MAX_TASK_STEPS
+    ));
+}
+
+fn warn_keep_over_cap(warnings: &mut Vec<String>, task_title: &str, existing: i64, future: bool) {
+    let verb = if future { "will keep" } else { "kept" };
+    warnings.push(format!(
+        "task \"{}\": {verb} {existing} existing steps (already over the {} cap; not replaced)",
+        task_title.trim(),
+        crate::db::MAX_TASK_STEPS
+    ));
+}
+
+fn insert_goal(tx: &Connection, g: &TemplateGoal, warnings: &mut Vec<String>) -> Result<i64, String> {
     let area = crate::db::ensure_area(tx, &g.category).map_err(db_err)?;
     tx.execute(
         "INSERT INTO goals (title,category,why,start_date,plan_days,problem,root_cause,design)
@@ -181,12 +207,17 @@ fn insert_goal(tx: &Connection, g: &TemplateGoal) -> Result<i64, String> {
         .map_err(db_err)?;
     }
     for task in &g.tasks {
-        insert_template_task(tx, gid, task)?;
+        insert_template_task(tx, gid, task, warnings)?;
     }
     Ok(gid)
 }
 
-fn insert_template_task(tx: &Connection, gid: i64, task: &TemplateTask) -> Result<(), String> {
+fn insert_template_task(
+    tx: &Connection,
+    gid: i64,
+    task: &TemplateTask,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
     let tags = if task.tags.is_empty() { String::new() } else { task.tags.join(" ") };
     let notes = task.notes.clone().unwrap_or_default();
     tx.execute(
@@ -196,6 +227,7 @@ fn insert_template_task(tx: &Connection, gid: i64, task: &TemplateTask) -> Resul
     )
     .map_err(db_err)?;
     let task_id = tx.last_insert_rowid();
+    warn_incoming_capped(warnings, &task.title, &task.steps, false);
     insert_capped_steps(tx, task_id, &task.steps)?;
     Ok(())
 }
@@ -225,12 +257,9 @@ fn apply_optional_task_fields(
             tx.query_row("SELECT COUNT(*) FROM task_steps WHERE task_id=?1", [id], |r| r.get(0)).map_err(db_err)?;
         // Legacy rows can exceed the cap; never silently shrink them on re-import.
         if existing as usize > crate::db::MAX_TASK_STEPS {
-            warnings.push(format!(
-                "task \"{}\": kept {existing} existing steps (import would cap at {})",
-                task.title.trim(),
-                crate::db::MAX_TASK_STEPS
-            ));
+            warn_keep_over_cap(warnings, &task.title, existing, false);
         } else {
+            warn_incoming_capped(warnings, &task.title, &task.steps, false);
             tx.execute("DELETE FROM task_steps WHERE task_id=?1", [id]).map_err(db_err)?;
             insert_capped_steps(tx, id, &task.steps)?;
         }
@@ -372,17 +401,25 @@ fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal, warnings: &mut Vec<S
                 apply_optional_task_fields(tx, id, task, warnings)?;
             }
             None => {
-                insert_template_task(tx, gid, task)?;
+                insert_template_task(tx, gid, task, warnings)?;
             }
         }
     }
     Ok(())
 }
 
-/// Warn when a matched task already has more than [`crate::db::MAX_TASK_STEPS`] and the
-/// template would replace them (re-import keeps the legacy list instead).
-fn step_cap_warnings(conn: &Connection, updated: &[(i64, &TemplateGoal)]) -> Result<Vec<String>, String> {
+/// Preview warnings for step caps: incoming truncation, or leaving a legacy over-cap list alone.
+fn step_cap_warnings(
+    conn: &Connection,
+    new: &[&TemplateGoal],
+    updated: &[(i64, &TemplateGoal)],
+) -> Result<Vec<String>, String> {
     let mut warnings = Vec::new();
+    for g in new {
+        for task in &g.tasks {
+            warn_incoming_capped(&mut warnings, &task.title, &task.steps, true);
+        }
+    }
     for &(gid, g) in updated {
         for task in &g.tasks {
             if task.steps.is_empty() {
@@ -396,16 +433,18 @@ fn step_cap_warnings(conn: &Connection, updated: &[(i64, &TemplateGoal)]) -> Res
                 )
                 .optional()
                 .map_err(db_err)?;
-            let Some(id) = existing else { continue };
+            let Some(id) = existing else {
+                // New task on an existing goal — same as insert.
+                warn_incoming_capped(&mut warnings, &task.title, &task.steps, true);
+                continue;
+            };
             let n: i64 = conn
                 .query_row("SELECT COUNT(*) FROM task_steps WHERE task_id=?1", [id], |r| r.get(0))
                 .map_err(db_err)?;
             if n as usize > crate::db::MAX_TASK_STEPS {
-                warnings.push(format!(
-                    "task \"{}\": will keep {n} existing steps (import would cap at {})",
-                    task.title.trim(),
-                    crate::db::MAX_TASK_STEPS
-                ));
+                warn_keep_over_cap(&mut warnings, &task.title, n, true);
+            } else {
+                warn_incoming_capped(&mut warnings, &task.title, &task.steps, true);
             }
         }
     }
@@ -416,7 +455,7 @@ fn step_cap_warnings(conn: &Connection, updated: &[(i64, &TemplateGoal)]) -> Res
 pub fn preview(db: &Db, t: &Template) -> Result<Preview, String> {
     validate(t)?;
     let (new, updated, skipped) = split(&db.conn, t)?;
-    let warnings = step_cap_warnings(&db.conn, &updated)?;
+    let warnings = step_cap_warnings(&db.conn, &new, &updated)?;
     Ok(count(&new, &updated, skipped, warnings))
 }
 
@@ -429,7 +468,7 @@ pub fn import(db: &mut Db, t: &Template) -> Result<Preview, String> {
     let mut warnings = Vec::new();
     let tx = db.conn.transaction().map_err(db_err)?;
     for g in &new {
-        insert_goal(&tx, g)?;
+        insert_goal(&tx, g, &mut warnings)?;
     }
     for (gid, g) in &updated {
         update_goal(&tx, *gid, g, &mut warnings)?;
@@ -713,15 +752,51 @@ mod tests {
         let mut db = Db::open_in_memory().unwrap();
         let mut t = parse(SMALL).unwrap();
         t.version = VERSION;
-        t.goals[0].tasks[0].steps = (0..(crate::db::MAX_TASK_STEPS + 25))
-            .map(|i| TemplateStep { title: format!("s{i}"), done: false })
-            .collect();
-        import(&mut db, &t).unwrap();
+        let brought = crate::db::MAX_TASK_STEPS + 25;
+        t.goals[0].tasks[0].steps =
+            (0..brought).map(|i| TemplateStep { title: format!("s{i}"), done: false }).collect();
+        let prev = preview(&db, &t).unwrap();
+        assert!(
+            prev.warnings.iter().any(|w| w.contains("brought") && w.contains(&brought.to_string())),
+            "{:?}",
+            prev.warnings
+        );
+        let p = import(&mut db, &t).unwrap();
+        assert!(p.warnings.iter().any(|w| w.contains("brought") && w.contains("kept first")), "{:?}", p.warnings);
         let task = db.list_tasks(false).unwrap().into_iter().find(|x| x.title == "Buy shoes").unwrap();
         let steps = db.list_task_steps(task.id).unwrap();
         assert_eq!(steps.len(), crate::db::MAX_TASK_STEPS);
         assert_eq!(steps[0].title, "s0");
         assert_eq!(steps.last().unwrap().title, format!("s{}", crate::db::MAX_TASK_STEPS - 1));
+    }
+
+    #[test]
+    fn reimport_caps_incoming_steps_when_existing_under_cap() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut t = parse(SMALL).unwrap();
+        t.version = VERSION;
+        t.goals[0].tasks[0].steps = vec![TemplateStep { title: "seed".into(), done: false }];
+        import(&mut db, &t).unwrap();
+        let brought = crate::db::MAX_TASK_STEPS + 30;
+        t.goals[0].tasks[0].steps =
+            (0..brought).map(|i| TemplateStep { title: format!("n{i}"), done: false }).collect();
+        let prev = preview(&db, &t).unwrap();
+        assert!(
+            prev.warnings.iter().any(|w| w.contains("brought") && w.contains(&brought.to_string())),
+            "{:?}",
+            prev.warnings
+        );
+        let again = import(&mut db, &t).unwrap();
+        assert!(
+            again.warnings.iter().any(|w| w.contains("brought") && w.contains("kept first")),
+            "{:?}",
+            again.warnings
+        );
+        let task_id = db.list_tasks(false).unwrap().into_iter().find(|x| x.title == "Buy shoes").unwrap().id;
+        let steps = db.list_task_steps(task_id).unwrap();
+        assert_eq!(steps.len(), crate::db::MAX_TASK_STEPS);
+        assert_eq!(steps[0].title, "n0");
+        assert_eq!(steps.last().unwrap().title, format!("n{}", crate::db::MAX_TASK_STEPS - 1));
     }
 
     #[test]
@@ -751,14 +826,19 @@ mod tests {
         ];
         let prev = preview(&db, &t).unwrap();
         assert!(
-            prev.warnings.iter().any(|w| w.contains("will keep") && w.contains(&over.to_string())),
+            prev.warnings
+                .iter()
+                .any(|w| w.contains("will keep") && w.contains(&over.to_string()) && w.contains("not replaced")),
             "{:?}",
             prev.warnings
         );
 
         let again = import(&mut db, &t).unwrap();
         assert!(
-            again.warnings.iter().any(|w| w.contains("kept") && w.contains(&over.to_string())),
+            again
+                .warnings
+                .iter()
+                .any(|w| w.contains("kept") && w.contains(&over.to_string()) && w.contains("not replaced")),
             "{:?}",
             again.warnings
         );
