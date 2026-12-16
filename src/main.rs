@@ -137,6 +137,20 @@ fn is_console_handle(h: windows::Win32::Foundation::HANDLE) -> bool {
     unsafe { GetConsoleMode(h, &mut mode) }.is_ok()
 }
 
+/// End index for a UTF-16 write chunk: at most `max_units` from `start`, never ending on a
+/// high surrogate when more units follow (keeps emoji pairs intact across chunk cuts).
+#[cfg(any(test, all(windows, not(debug_assertions))))]
+fn utf16_chunk_end(wide: &[u16], start: usize, max_units: usize) -> usize {
+    if start >= wide.len() || max_units == 0 {
+        return start;
+    }
+    let mut end = start.saturating_add(max_units).min(wide.len());
+    if end > start && end < wide.len() && (0xD800..=0xDBFF).contains(&wide[end - 1]) {
+        end -= 1;
+    }
+    end
+}
+
 /// Write UTF-16 via WriteConsoleW so Hindi/emoji survive the console code page.
 #[cfg(all(windows, not(debug_assertions)))]
 fn write_console_utf16(h: windows::Win32::Foundation::HANDLE, s: &str) -> bool {
@@ -144,10 +158,23 @@ fn write_console_utf16(h: windows::Win32::Foundation::HANDLE, s: &str) -> bool {
     let wide: Vec<u16> = s.encode_utf16().collect();
     // WriteConsoleW rejects huge buffers; chunk conservatively.
     const CHUNK: usize = 8_000;
-    for chunk in wide.chunks(CHUNK) {
-        let mut written = 0u32;
-        if unsafe { WriteConsoleW(h, chunk, Some(&mut written), None) }.is_err() || written as usize != chunk.len() {
+    let mut i = 0;
+    while i < wide.len() {
+        let end = utf16_chunk_end(&wide, i, CHUNK);
+        if end <= i {
             return false;
+        }
+        // Resume after partial writes instead of falling back to print! for the whole string.
+        while i < end {
+            let mut written = 0u32;
+            if unsafe { WriteConsoleW(h, &wide[i..end], Some(&mut written), None) }.is_err() {
+                return false;
+            }
+            let n = written as usize;
+            if n == 0 {
+                return false;
+            }
+            i += n;
         }
     }
     true
@@ -776,5 +803,21 @@ mod tests {
         assert!(err.contains("usage"), "{err}");
         let err = handoff_out_path(&["--handoff".into(), "--extra".into()]).unwrap_err();
         assert!(err.contains("unknown"), "{err}");
+    }
+
+    #[test]
+    fn utf16_chunk_end_does_not_split_surrogate_pairs() {
+        // U+1F600 😀 encodes as high D83D + low DE00.
+        let wide: Vec<u16> = "x😀y".encode_utf16().collect();
+        assert_eq!(wide.len(), 4); // 'x', high, low, 'y'
+                                   // Cut would land on high surrogate → pull back so the pair stays together.
+        assert_eq!(utf16_chunk_end(&wide, 0, 2), 1);
+        assert_eq!(&wide[0..1], &[b'x' as u16]);
+        // Full remaining after 'x' includes the whole emoji.
+        assert_eq!(utf16_chunk_end(&wide, 1, 8_000), 4);
+        // Exact pair alone is fine.
+        assert_eq!(utf16_chunk_end(&wide, 1, 2), 3);
+        // At end of buffer, high surrogate alone is allowed (nothing follows).
+        assert_eq!(utf16_chunk_end(&[0xD83D], 0, 8_000), 1);
     }
 }
