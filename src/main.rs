@@ -110,6 +110,23 @@ fn window_icon() -> egui::IconData {
     egui::IconData { rgba: include_bytes!("../assets/icon_128.rgba").to_vec(), width: 128, height: 128 }
 }
 
+/// Headless “Copy plan for AI” (`vector --handoff` → stdout, or `--out path.md`).
+/// Uses saved dialog options from `app_settings`. Honors `VECTOR_DATA_DIR`.
+fn run_handoff(out: Option<&std::path::Path>) -> Result<(), String> {
+    let db = Db::open_default().map_err(|e| e.to_string())?;
+    let today = Local::now().date_naive();
+    let opts = handoff::load_options(&db);
+    let input = handoff::assemble(&db, today)?;
+    let md = handoff::build(&input, &opts, Local::now().fixed_offset());
+    match out {
+        Some(path) => std::fs::write(path, &md).map_err(|e| format!("could not write {}: {e}", path.display())),
+        None => {
+            print!("{md}");
+            Ok(())
+        }
+    }
+}
+
 /// Headless template import (`vector --import file.json`), used by bench/scale.ps1.
 /// Honors `VECTOR_DATA_DIR` so it can seed a throwaway database.
 fn import_file(db: &mut Db, path: &std::path::Path) -> Result<String, String> {
@@ -164,6 +181,19 @@ fn main() -> eframe::Result {
             Ok(()) => Ok(()),
             Err(e) => {
                 eprintln!("--import-todo: {e}");
+                std::process::exit(1)
+            }
+        };
+    }
+    if args.iter().any(|a| a == "--handoff") {
+        let out = args
+            .iter()
+            .position(|a| a == "--out" || a == "-o")
+            .and_then(|i| args.get(i + 1).map(std::path::PathBuf::from));
+        return match run_handoff(out.as_deref()) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                eprintln!("--handoff: {e}");
                 std::process::exit(1)
             }
         };

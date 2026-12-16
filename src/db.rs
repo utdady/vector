@@ -8,6 +8,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::*;
 
+/// Max checklist steps per task / series template (UI add + import).
+pub const MAX_TASK_STEPS: usize = 100;
+
 const SCHEMA_V1: &str = "
 CREATE TABLE goals (
     id         INTEGER PRIMARY KEY,
@@ -437,6 +440,8 @@ impl Db {
     }
 
     fn init(conn: Connection) -> rusqlite::Result<Db> {
+        // Wait briefly on SQLITE_BUSY instead of failing when the GUI and `--notify` overlap.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > LATEST_VERSION {
@@ -1164,10 +1169,10 @@ impl Db {
         }
         let n: i64 =
             self.conn.query_row("SELECT COUNT(*) FROM task_steps WHERE task_id=?1", [task_id], |r| r.get(0))?;
-        if n >= 100 {
+        if n as usize >= MAX_TASK_STEPS {
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                Some("At most 100 steps".into()),
+                Some(format!("At most {MAX_TASK_STEPS} steps")),
             ));
         }
         let pos: i64 = self.conn.query_row(
@@ -1205,8 +1210,9 @@ impl Db {
         self.conn.execute(
             "INSERT INTO task_steps (task_id, title, position)
              SELECT ?1, title, position FROM recurrence_steps
-             WHERE recurrence_id=?2 ORDER BY position, id",
-            params![task_id, recurrence_id],
+             WHERE recurrence_id=?2 ORDER BY position, id
+             LIMIT ?3",
+            params![task_id, recurrence_id, MAX_TASK_STEPS as i64],
         )?;
         Ok(())
     }
@@ -1215,15 +1221,17 @@ impl Db {
     pub fn replace_recurrence_steps(&self, recurrence_id: i64, titles: &[&str]) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM recurrence_steps WHERE recurrence_id=?1", [recurrence_id])?;
-        for (i, title) in titles.iter().enumerate() {
+        let mut pos = 0i64;
+        for title in titles.iter().take(MAX_TASK_STEPS) {
             let title = title.trim();
             if title.is_empty() {
                 continue;
             }
             tx.execute(
                 "INSERT INTO recurrence_steps (recurrence_id, title, position) VALUES (?1, ?2, ?3)",
-                params![recurrence_id, title, i as i64],
+                params![recurrence_id, title, pos],
             )?;
+            pos += 1;
         }
         tx.commit()
     }
@@ -1839,6 +1847,13 @@ mod tests {
         assert_eq!(db.app_setting("handoff").unwrap().as_deref(), Some("{\"version\":1}"));
         db.set_app_setting("handoff", "{\"version\":1,\"scope\":\"today\"}").unwrap();
         assert!(db.app_setting("handoff").unwrap().unwrap().contains("today"));
+    }
+
+    #[test]
+    fn busy_timeout_is_five_seconds() {
+        let db = Db::open_in_memory().unwrap();
+        let ms: i64 = db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        assert_eq!(ms, 5000);
     }
 
     #[test]

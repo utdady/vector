@@ -188,18 +188,7 @@ fn insert_template_task(tx: &Connection, gid: i64, task: &TemplateTask) -> Resul
     )
     .map_err(db_err)?;
     let task_id = tx.last_insert_rowid();
-    for (i, step) in task.steps.iter().enumerate() {
-        let title = step.title.trim();
-        if title.is_empty() {
-            continue;
-        }
-        let done_at: Option<&str> = if step.done { Some("1970-01-01T00:00:00") } else { None };
-        tx.execute(
-            "INSERT INTO task_steps (task_id, title, position, done_at) VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![task_id, title, i as i64, done_at],
-        )
-        .map_err(db_err)?;
-    }
+    insert_capped_steps(tx, task_id, &task.steps)?;
     Ok(())
 }
 
@@ -220,18 +209,29 @@ fn apply_optional_task_fields(tx: &Connection, id: i64, task: &TemplateTask) -> 
     }
     if !task.steps.is_empty() {
         tx.execute("DELETE FROM task_steps WHERE task_id=?1", [id]).map_err(db_err)?;
-        for (i, step) in task.steps.iter().enumerate() {
-            let title = step.title.trim();
-            if title.is_empty() {
-                continue;
-            }
-            let done_at: Option<&str> = if step.done { Some("1970-01-01T00:00:00") } else { None };
-            tx.execute(
-                "INSERT INTO task_steps (task_id, title, position, done_at) VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![id, title, i as i64, done_at],
-            )
-            .map_err(db_err)?;
+        insert_capped_steps(tx, id, &task.steps)?;
+    }
+    Ok(())
+}
+
+/// Insert checklist steps, keeping at most [`crate::db::MAX_TASK_STEPS`] (skip empty titles).
+fn insert_capped_steps(tx: &Connection, task_id: i64, steps: &[TemplateStep]) -> Result<(), String> {
+    let mut pos = 0i64;
+    for step in steps {
+        if pos as usize >= crate::db::MAX_TASK_STEPS {
+            break;
         }
+        let title = step.title.trim();
+        if title.is_empty() {
+            continue;
+        }
+        let done_at: Option<&str> = if step.done { Some("1970-01-01T00:00:00") } else { None };
+        tx.execute(
+            "INSERT INTO task_steps (task_id, title, position, done_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![task_id, title, pos, done_at],
+        )
+        .map_err(db_err)?;
+        pos += 1;
     }
     Ok(())
 }
@@ -647,5 +647,21 @@ mod tests {
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].title, "Measure");
         assert!(!steps[0].done);
+    }
+
+    #[test]
+    fn import_caps_steps_at_max() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut t = parse(SMALL).unwrap();
+        t.version = VERSION;
+        t.goals[0].tasks[0].steps = (0..(crate::db::MAX_TASK_STEPS + 25))
+            .map(|i| TemplateStep { title: format!("s{i}"), done: false })
+            .collect();
+        import(&mut db, &t).unwrap();
+        let task = db.list_tasks(false).unwrap().into_iter().find(|x| x.title == "Buy shoes").unwrap();
+        let steps = db.list_task_steps(task.id).unwrap();
+        assert_eq!(steps.len(), crate::db::MAX_TASK_STEPS);
+        assert_eq!(steps[0].title, "s0");
+        assert_eq!(steps.last().unwrap().title, format!("s{}", crate::db::MAX_TASK_STEPS - 1));
     }
 }

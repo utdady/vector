@@ -245,7 +245,11 @@ fn upsert_task(db: &mut Db, task: &GraphTask, list_tag: &str) -> Result<Upsert, 
     )
     .map_err(|e| e.to_string())?;
     let id = tx.last_insert_rowid();
-    for (i, step) in task.checklist.iter().enumerate() {
+    let mut pos = 0i64;
+    for step in &task.checklist {
+        if pos as usize >= crate::db::MAX_TASK_STEPS {
+            break;
+        }
         let st = step.display_name.as_deref().unwrap_or("").trim();
         if st.is_empty() {
             continue;
@@ -253,9 +257,10 @@ fn upsert_task(db: &mut Db, task: &GraphTask, list_tag: &str) -> Result<Upsert, 
         let done = if step.is_checked { Some("1970-01-01T00:00:00") } else { None };
         tx.execute(
             "INSERT INTO task_steps (task_id, title, position, done_at) VALUES (?1,?2,?3,?4)",
-            params![id, st, i as i64, done],
+            params![id, st, pos, done],
         )
         .map_err(|e| e.to_string())?;
+        pos += 1;
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(Upsert::Created)

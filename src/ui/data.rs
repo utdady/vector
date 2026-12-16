@@ -320,7 +320,7 @@ fn show_help_tab(ui: &mut Ui) {
             ("S", "Schedule selected task"),
             ("T", "Start or stop timer"),
             ("F", "Focus mode (compact My Day)"),
-            ("H", "Copy plan for AI (Today / Goals)"),
+            ("H", "Copy plan for AI (Today / Goals; not in focus mode)"),
             ("L", "Log a metric"),
             (search, "Search"),
             ("Esc", "Close overlay (keeps timer running from Stop Timer)"),

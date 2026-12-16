@@ -1,6 +1,6 @@
 # Vector handoff: Copy plan for AI
 
-Spec for Vector 0.1.18+. Step 1 of the AI roadmap: a **read-only** export. No network, no new dependency. Schema V14, `assemble`, the Copy-plan dialog, and README paste examples (M2 PR1–PR3) are in tree; `--handoff` CLI is M4.
+Spec for Vector 0.1.18+. Step 1 of the AI roadmap: a **read-only** export. No network, no new dependency. Schema V14, `assemble`, dialog, README, and `vector --handoff` (M1–M4) are in tree.
 
 ## Goal and non-goals
 
@@ -101,7 +101,7 @@ Leading `#`, `---`, or `` ``` `` get visible substitutes. Never emit file paths,
 | Backlog | 15 | priority |
 | Recently completed | 20 | newest first |
 
-Truncation lines: `...and N more overdue (lower priority omitted)` (overdue is sorted by priority, then oldest due). Soft size warning around **~3k tokens** (`chars/4`, labelled “about”).
+Truncation lines: `...and N more overdue (lower priority omitted)` (overdue is sorted by priority, then oldest due). Soft size warning around **~3k tokens** (`byte-len/4`, labelled “about”).
 
 ## Round trip
 
@@ -129,7 +129,7 @@ No clock, DB, or clipboard inside `build`. `assemble` loads from `Db` (M2 PR1). 
 2. **M2 PR1** — schema V14 `app_settings`, settings get/set, `assemble`, recurrence `goal_id` filter, unknown-goal Snapshot count (no UI).
 3. **M2 PR2** — dialog, Today button, `H`, copy/save. ✅
 4. **M2 PR3** — README paste examples + Discussions link. ✅
-5. **M4** — `vector --handoff` CLI (bridge to agent hooks).
+5. **M4** — `vector --handoff` CLI (bridge to agent hooks). ✅
 
 ## Locked decisions
 

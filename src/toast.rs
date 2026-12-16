@@ -166,7 +166,7 @@ pub fn build_task_xml(exe: &str, when: NaiveDateTime) -> String {
 }
 
 /// Queue a wake for the coalescing scheduler thread (GUI reloads). Keeps only the latest time and
-/// skips `schtasks` when unchanged. Prefer this over spawning one thread per [`schedule_wake`].
+/// skips `schtasks` when unchanged (in-memory **and** on-disk stamp, so `--notify` is visible).
 /// `--notify` should still call [`schedule_wake`] synchronously before exit.
 pub fn request_wake(when: NaiveDateTime) {
     #[cfg(test)]
@@ -183,19 +183,38 @@ pub fn request_wake(when: NaiveDateTime) {
     }
 }
 
+/// Shared stamp so the GUI wake thread does not skip after another process ran [`schedule_wake`].
+fn wake_stamp_path() -> Option<std::path::PathBuf> {
+    crate::db::data_dir().ok().map(|d| d.join("wake-scheduled"))
+}
+
+#[cfg(not(test))]
+fn load_wake_stamp() -> Option<NaiveDateTime> {
+    let path = wake_stamp_path()?;
+    let s = std::fs::read_to_string(path).ok()?;
+    NaiveDateTime::parse_from_str(s.trim(), "%Y-%m-%dT%H:%M:%S").ok()
+}
+
+fn store_wake_stamp(when: NaiveDateTime) {
+    if let Some(path) = wake_stamp_path() {
+        let _ = std::fs::write(path, when.format("%Y-%m-%dT%H:%M:%S").to_string());
+    }
+}
+
 #[cfg(not(test))]
 fn wake_sender() -> &'static Sender<NaiveDateTime> {
     static TX: OnceLock<Sender<NaiveDateTime>> = OnceLock::new();
     TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel();
         let _ = std::thread::Builder::new().name("vector-wake".into()).spawn(move || {
-            let mut last_applied: Option<NaiveDateTime> = None;
+            let mut last_applied: Option<NaiveDateTime> = load_wake_stamp();
             while let Ok(first) = rx.recv() {
                 let mut when = first;
                 while let Ok(newer) = rx.try_recv() {
                     when = newer;
                 }
-                if last_applied == Some(when) {
+                // Skip only when both this process and the on-disk stamp already match.
+                if last_applied == Some(when) && load_wake_stamp() == Some(when) {
                     continue;
                 }
                 if schedule_wake(when).is_ok() {
@@ -237,10 +256,12 @@ pub fn schedule_wake(when: NaiveDateTime) -> Result<(), String> {
         if !status.success() {
             return Err(format!("schtasks failed with {status}"));
         }
+        store_wake_stamp(when);
         Ok(())
     }
     #[cfg(not(windows))]
     {
+        store_wake_stamp(when);
         // Keep the pure XML builder linked on Linux CI (schtasks itself is Windows-only).
         let _ = build_task_xml("vector", when);
         Ok(())

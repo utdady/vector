@@ -63,6 +63,7 @@ Window size, position and the pin setting are saved by the app's UI framework in
 | `VECTOR_SCREEN` | Start on a given screen: `dashboard` / `1`, `inbox` / `2`, `today` / `3` (default), `goals` / `4`, `data` / `5`. |
 | `vector --import <file.json>` | Headless import into the active data dir, then exit. Same merge rules as Data → Import. |
 | `vector --import-todo <list.json>` | Same as Data → Import To Do list… (headless). |
+| `vector --handoff` | Print the current plan handoff Markdown to stdout (saved dialog options). `--out path.md` / `-o` writes a file instead. |
 
 **Import** (Data screen) never deletes rows. Matching titles/names update existing goals and children; anything removed from the JSON stays in the database. Renaming a goal in the file creates a new goal (no stable ids). Before each import of an on-disk database, Vector writes a `vector.db.bak-import-<timestamp>` backup and aborts if that fails.
 
@@ -77,8 +78,8 @@ Window size, position and the pin setting are saved by the app's UI framework in
 Local-only Markdown export of your current plan for any LLM or agent. Vector does not send the document anywhere — you copy or save it, then paste it yourself.
 
 1. On **Today**, click **Copy plan for AI** (or press **H** on Today or Goals; not available in focus mode).
-2. Pick scope (today / this week / …), ask mode, and optional context. Notes and reflection stay off unless you turn them on.
-3. **Copy** to the clipboard or **Save as `.md`**, then paste into ChatGPT, Claude, Cursor, or another model.
+2. Pick scope (today / this week / …), ask mode, and optional context. Scope, ask, context, and include toggles are remembered; notes and reflection default off until you turn them on.
+3. **Copy** (or Ctrl/Cmd+Enter) to the clipboard, or **Save as `.md`**, then paste into ChatGPT, Claude, Cursor, or another model. If Save adds `.md` and that file already exists, Vector asks before overwriting.
 
 The export already includes instructions for the model (ask mode, rules, “plain text only — no import JSON”). You can paste it as-is, or add a short line above it:
 
@@ -94,4 +95,4 @@ Review only — don’t propose new tasks. Call out the riskiest goal.
 Prioritize the backlog. Say which items to schedule, drop, or leave undated.
 ```
 
-Format details and caps live in [`docs/handoff.md`](docs/handoff.md). Feedback and paste examples from real use: [GitHub Discussions](https://github.com/utdady/vector/discussions).
+Format details and caps live in [`docs/handoff.md`](docs/handoff.md). From a shell (agent hooks): `vector --handoff` or `vector --handoff -o plan.md`. Feedback and paste examples from real use: [GitHub Discussions](https://github.com/utdady/vector/discussions).
