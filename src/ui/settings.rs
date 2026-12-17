@@ -148,7 +148,14 @@ fn show_preferences(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let checking = matches!(app.update_check, crate::update::CheckState::Checking);
-            if ui.add_enabled(!checking, egui::Button::new("Check now")).clicked() {
+            let can_check = app.update_check_enabled && !checking;
+            let check = ui.add_enabled(can_check, egui::Button::new("Check now"));
+            let check = if app.update_check_enabled {
+                check
+            } else {
+                check.on_disabled_hover_text("Turn on update checks first")
+            };
+            if check.clicked() {
                 *act = Some(Act::CheckUpdate);
             }
             if let Some(when) = crate::update::format_last_check_local(&app.db) {

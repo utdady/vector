@@ -12,10 +12,11 @@ pub const KEY_LAST_CHECK: &str = "last_update_check";
 
 const CHECK_INTERVAL_SECS: i64 = 24 * 60 * 60;
 const REQUEST_TIMEOUT_SECS: u64 = 10;
-const RELEASES_URL: &str = "https://api.github.com/repos/utdady/vector/releases?per_page=10";
+const RELEASES_URL: &str = "https://api.github.com/repos/utdady/vector/releases?per_page=30";
 const USER_AGENT: &str = concat!("vector/", env!("CARGO_PKG_VERSION"));
 /// Only open release links under this prefix (trailing slash required).
 const RELEASE_URL_PREFIX: &str = "https://github.com/utdady/vector/";
+const RELEASE_PATH_MARKER: &str = "/releases/";
 
 /// One stable release that is newer than the running build.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,10 +74,10 @@ pub fn tag_is_prerelease(tag: &str) -> bool {
     s.contains('-')
 }
 
-/// Prefer API `html_url` only when it stays on this repo; otherwise the tag page.
+/// Prefer API `html_url` only when it stays on this repo's Releases pages; otherwise the tag page.
 pub fn release_page_url(tag: &str, html_url: &str) -> String {
     let fallback = format!("https://github.com/utdady/vector/releases/tag/{tag}");
-    if html_url.starts_with(RELEASE_URL_PREFIX) {
+    if html_url.starts_with(RELEASE_URL_PREFIX) && html_url.contains(RELEASE_PATH_MARKER) && !html_url.contains("..") {
         html_url.to_string()
     } else {
         fallback
@@ -144,6 +145,7 @@ pub fn save_last_check_now(db: &Db) -> rusqlite::Result<()> {
 }
 
 /// Whether a quiet launch check is due (enabled and last check older than 24h / missing).
+/// A stamp in the future (clock jumped back) counts as due so quiet checks are not blocked.
 pub fn quiet_check_due(db: &Db) -> bool {
     if !load_enabled(db) {
         return false;
@@ -152,7 +154,7 @@ pub fn quiet_check_due(db: &Db) -> bool {
         None => true,
         Some(last) => {
             let age = Utc::now().signed_duration_since(last);
-            age.num_seconds() >= CHECK_INTERVAL_SECS
+            age.num_seconds() >= CHECK_INTERVAL_SECS || age.num_seconds() < 0
         }
     }
 }
@@ -192,20 +194,23 @@ mod tests {
     }
 
     #[test]
-    fn release_page_url_allowlists_repo_prefix() {
-        assert_eq!(
-            release_page_url("v0.1.19", "https://github.com/utdady/vector/releases/tag/v0.1.19"),
-            "https://github.com/utdady/vector/releases/tag/v0.1.19"
-        );
-        assert_eq!(
-            release_page_url("v0.1.19", "https://evil.example/phish"),
-            "https://github.com/utdady/vector/releases/tag/v0.1.19"
-        );
-        assert_eq!(
-            release_page_url("v0.1.19", "https://github.com/utdady/vector.evil/x"),
-            "https://github.com/utdady/vector/releases/tag/v0.1.19"
-        );
-        assert_eq!(release_page_url("v0.1.19", ""), "https://github.com/utdady/vector/releases/tag/v0.1.19");
+    fn release_page_url_allowlists_repo_releases() {
+        let ok = "https://github.com/utdady/vector/releases/tag/v0.1.19";
+        assert_eq!(release_page_url("v0.1.19", ok), ok);
+        assert_eq!(release_page_url("v0.1.19", "https://evil.example/phish"), ok);
+        assert_eq!(release_page_url("v0.1.19", "https://github.com/utdady/vector.evil/x"), ok);
+        assert_eq!(release_page_url("v0.1.19", "https://github.com/utdady/vector/tree/main"), ok);
+        assert_eq!(release_page_url("v0.1.19", "https://github.com/utdady/vector/releases/../evil"), ok);
+        assert_eq!(release_page_url("v0.1.19", ""), ok);
+    }
+
+    #[test]
+    fn quiet_check_due_when_stamp_is_in_the_future() {
+        let db = Db::open_in_memory().unwrap();
+        save_enabled(&db, true).unwrap();
+        let future = (Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+        db.set_app_setting(KEY_LAST_CHECK, &future).unwrap();
+        assert!(quiet_check_due(&db));
     }
 
     #[test]

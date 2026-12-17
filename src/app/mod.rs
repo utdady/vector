@@ -445,10 +445,17 @@ impl App {
         if !on && matches!(self.update_check, CheckState::Error(_)) {
             self.update_check = CheckState::Idle;
         }
+        // Allow a quiet check this session once the user opts in (still respects 24h stamp).
+        if on {
+            self.update_quiet_tried = false;
+        }
     }
 
-    /// Manual "Check now" — surfaces errors in Settings.
+    /// Manual "Check now" — only when opt-in is on; surfaces errors in Settings.
     pub fn request_update_check(&mut self, ctx: &egui::Context) {
+        if !self.update_check_enabled {
+            return;
+        }
         self.spawn_update_check(ctx, true);
     }
 
@@ -474,11 +481,18 @@ impl App {
             match rx.try_recv() {
                 Ok((manual, result)) => {
                     self.update_rx = None;
-                    let _ = update::save_last_check_now(&self.db);
                     match result {
-                        Ok(Some(avail)) => self.update_check = CheckState::Available(avail),
-                        Ok(None) => self.update_check = CheckState::UpToDate,
+                        Ok(Some(avail)) => {
+                            let _ = update::save_last_check_now(&self.db);
+                            self.update_check = CheckState::Available(avail);
+                        }
+                        Ok(None) => {
+                            let _ = update::save_last_check_now(&self.db);
+                            self.update_check = CheckState::UpToDate;
+                        }
                         Err(e) => {
+                            // Do not stamp failures — quiet checks can retry next launch, and
+                            // "Last checked" only reflects a successful response.
                             self.update_check = if manual { CheckState::Error(e) } else { CheckState::Idle };
                         }
                     }
