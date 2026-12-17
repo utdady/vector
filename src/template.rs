@@ -140,6 +140,7 @@ fn count(
     new: &[&TemplateGoal],
     updated: &[(i64, &TemplateGoal)],
     skipped: Vec<String>,
+    task_count: usize,
     warnings: Vec<String>,
 ) -> Preview {
     let children = new.iter().copied().chain(updated.iter().map(|(_, g)| *g));
@@ -148,11 +149,52 @@ fn count(
         updated: updated.len(),
         milestones: children.clone().map(|g| g.milestones.len()).sum(),
         metrics: children.clone().map(|g| g.metrics.len()).sum(),
-        habits: children.clone().map(|g| g.habits.len()).sum(),
-        tasks: children.map(|g| g.tasks.len()).sum(),
+        habits: children.map(|g| g.habits.len()).sum(),
+        tasks: task_count,
         skipped,
         warnings,
     }
+}
+
+/// Missing, null, or whitespace-only → treat as omitted (do not blank existing values).
+fn nonempty_opt(opt: &Option<String>) -> Option<&str> {
+    opt.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn task_title_key(title: &str) -> String {
+    title.trim().to_lowercase()
+}
+
+fn open_task_ids(conn: &Connection, gid: i64, title: &str) -> Result<Vec<i64>, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT id FROM tasks WHERE goal_id=?1 AND lower(trim(title))=lower(trim(?2)) AND done_at IS NULL ORDER BY id",
+        )
+        .map_err(db_err)?;
+    let ids: Vec<i64> = st
+        .query_map(rusqlite::params![gid, title], |r| r.get(0))
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+    Ok(ids)
+}
+
+/// First occurrence of each trimmed title wins; later in-file duplicates are skipped with a warning.
+fn unique_tasks<'a>(tasks: &'a [TemplateTask], warnings: &mut Vec<String>) -> Vec<&'a TemplateTask> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for task in tasks {
+        let key = task_title_key(&task.title);
+        if !seen.insert(key) {
+            warnings.push(format!(
+                "task \"{}\": duplicate title in file (kept first)",
+                task.title.trim()
+            ));
+            continue;
+        }
+        out.push(task);
+    }
+    out
 }
 
 fn nonempty_step_count(steps: &[TemplateStep]) -> usize {
@@ -186,7 +228,16 @@ fn insert_goal(tx: &Connection, g: &TemplateGoal, warnings: &mut Vec<String>) ->
     tx.execute(
         "INSERT INTO goals (title,category,why,start_date,plan_days,problem,root_cause,design)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-        rusqlite::params![g.title.trim(), area, g.why, g.start_date, g.plan_days, g.problem, g.root_cause, g.design],
+        rusqlite::params![
+            g.title.trim(),
+            area,
+            nonempty_opt(&g.why),
+            nonempty_opt(&g.start_date),
+            g.plan_days,
+            nonempty_opt(&g.problem),
+            nonempty_opt(&g.root_cause),
+            nonempty_opt(&g.design),
+        ],
     )
     .map_err(db_err)?;
     let gid = tx.last_insert_rowid();
@@ -211,7 +262,7 @@ fn insert_goal(tx: &Connection, g: &TemplateGoal, warnings: &mut Vec<String>) ->
         )
         .map_err(db_err)?;
     }
-    for task in &g.tasks {
+    for task in unique_tasks(&g.tasks, warnings) {
         insert_template_task(tx, gid, task, warnings)?;
     }
     Ok(gid)
@@ -224,12 +275,21 @@ fn insert_template_task(
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
     let tags = if task.tags.is_empty() { String::new() } else { task.tags.join(" ") };
-    let notes = task.notes.clone().unwrap_or_default();
-    let priority = task.priority.as_deref().unwrap_or("medium");
+    let notes = nonempty_opt(&task.notes).unwrap_or("");
+    let priority = nonempty_opt(&task.priority).unwrap_or("medium");
     tx.execute(
         "INSERT INTO tasks (goal_id,title,due_date,priority,tags,notes,due_time,remind_at)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-        rusqlite::params![gid, task.title, task.due_date, priority, tags, notes, task.due_time, task.remind_at],
+        rusqlite::params![
+            gid,
+            task.title.trim(),
+            nonempty_opt(&task.due_date),
+            priority,
+            tags,
+            notes,
+            nonempty_opt(&task.due_time),
+            nonempty_opt(&task.remind_at),
+        ],
     )
     .map_err(db_err)?;
     let task_id = tx.last_insert_rowid();
@@ -244,19 +304,18 @@ fn apply_optional_task_fields(
     task: &TemplateTask,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
-    if let Some(notes) = &task.notes {
+    if let Some(notes) = nonempty_opt(&task.notes) {
         tx.execute("UPDATE tasks SET notes=?1 WHERE id=?2", rusqlite::params![notes, id]).map_err(db_err)?;
     }
     if !task.tags.is_empty() {
         tx.execute("UPDATE tasks SET tags=?1 WHERE id=?2", rusqlite::params![task.tags.join(" "), id])
             .map_err(db_err)?;
     }
-    if task.due_time.is_some() {
-        tx.execute("UPDATE tasks SET due_time=?1 WHERE id=?2", rusqlite::params![task.due_time, id]).map_err(db_err)?;
+    if let Some(due_time) = nonempty_opt(&task.due_time) {
+        tx.execute("UPDATE tasks SET due_time=?1 WHERE id=?2", rusqlite::params![due_time, id]).map_err(db_err)?;
     }
-    if task.remind_at.is_some() {
-        tx.execute("UPDATE tasks SET remind_at=?1 WHERE id=?2", rusqlite::params![task.remind_at, id])
-            .map_err(db_err)?;
+    if let Some(remind_at) = nonempty_opt(&task.remind_at) {
+        tx.execute("UPDATE tasks SET remind_at=?1 WHERE id=?2", rusqlite::params![remind_at, id]).map_err(db_err)?;
     }
     if !task.steps.is_empty() {
         let existing: i64 =
@@ -298,11 +357,11 @@ fn insert_capped_steps(tx: &Connection, task_id: i64, steps: &[TemplateStep]) ->
 /// Updates goal fields and upserts children by day/name/title. Does not delete extras (preserves
 /// done milestones, metric history, habit logs, and completed tasks).
 ///
-/// Optional goal/task fields that are **omitted** (`None`) leave the existing DB value alone — they
-/// do not blank. Ambiguous open-task title matches are skipped with a warning (never overwrite).
+/// Optional goal/task fields that are omitted, null, or whitespace-only leave the existing DB value
+/// alone. Ambiguous open-task title matches are skipped with a warning (never overwrite).
 fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal, warnings: &mut Vec<String>) -> Result<(), String> {
     let area = crate::db::ensure_area(tx, &g.category).map_err(db_err)?;
-    // COALESCE so missing JSON optionals do not NULL out why / reflection / start_date.
+    // COALESCE / blank-as-omit so missing or "" optionals do not wipe why / reflection / start_date.
     tx.execute(
         "UPDATE goals SET title=?1, category=?2,
             why=COALESCE(?3, why),
@@ -315,12 +374,12 @@ fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal, warnings: &mut Vec<S
         rusqlite::params![
             g.title.trim(),
             area,
-            g.why,
-            g.start_date,
+            nonempty_opt(&g.why),
+            nonempty_opt(&g.start_date),
             g.plan_days,
-            g.problem,
-            g.root_cause,
-            g.design,
+            nonempty_opt(&g.problem),
+            nonempty_opt(&g.root_cause),
+            nonempty_opt(&g.design),
             gid
         ],
     )
@@ -357,8 +416,12 @@ fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal, warnings: &mut Vec<S
             .map_err(db_err)?;
         match existing {
             Some(id) => {
+                // Empty / whitespace unit leaves the existing value alone (same idea as baseline).
                 tx.execute(
-                    "UPDATE metrics SET name=?1, unit=?2, baseline=COALESCE(?3, baseline), target=?4, direction=?5 WHERE id=?6",
+                    "UPDATE metrics SET name=?1,
+                        unit=CASE WHEN length(trim(?2))=0 THEN unit ELSE ?2 END,
+                        baseline=COALESCE(?3, baseline),
+                        target=?4, direction=?5 WHERE id=?6",
                     rusqlite::params![m.name, m.unit, m.baseline, m.target, m.direction, id],
                 )
                 .map_err(db_err)?;
@@ -398,24 +461,16 @@ fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal, warnings: &mut Vec<S
             }
         }
     }
-    for task in &g.tasks {
-        let mut st = tx
-            .prepare("SELECT id FROM tasks WHERE goal_id=?1 AND lower(title)=lower(?2) AND done_at IS NULL ORDER BY id")
-            .map_err(db_err)?;
-        let ids: Vec<i64> = st
-            .query_map(rusqlite::params![gid, task.title], |r| r.get(0))
-            .map_err(db_err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(db_err)?;
-        drop(st);
+    for task in unique_tasks(&g.tasks, warnings) {
+        let ids = open_task_ids(tx, gid, &task.title)?;
         match ids.as_slice() {
             [] => insert_template_task(tx, gid, task, warnings)?,
             [id] => {
-                if let Some(due) = &task.due_date {
+                if let Some(due) = nonempty_opt(&task.due_date) {
                     tx.execute("UPDATE tasks SET due_date=?1 WHERE id=?2", rusqlite::params![due, id])
                         .map_err(db_err)?;
                 }
-                if let Some(pri) = &task.priority {
+                if let Some(pri) = nonempty_opt(&task.priority) {
                     tx.execute("UPDATE tasks SET priority=?1 WHERE id=?2", rusqlite::params![pri, id])
                         .map_err(db_err)?;
                 }
@@ -433,55 +488,70 @@ fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal, warnings: &mut Vec<S
     Ok(())
 }
 
-/// Preview warnings for step caps: incoming truncation, or leaving a legacy over-cap list alone.
-fn step_cap_warnings(
+/// Collect preview warnings (in-file task dups, ambiguous title matches, step caps) and the
+/// accurate task touch count (unique titles that would insert or update — not skipped).
+fn preview_task_side(
     conn: &Connection,
     new: &[&TemplateGoal],
     updated: &[(i64, &TemplateGoal)],
-) -> Result<Vec<String>, String> {
+) -> Result<(usize, Vec<String>), String> {
     let mut warnings = Vec::new();
-    for g in new {
-        for task in &g.tasks {
-            warn_incoming_capped(&mut warnings, &task.title, &task.steps, true);
+    let mut task_count = 0usize;
+
+    let mut consider = |gid: Option<i64>, g: &TemplateGoal| -> Result<(), String> {
+        for task in unique_tasks(&g.tasks, &mut warnings) {
+            if let Some(gid) = gid {
+                let ids = open_task_ids(conn, gid, &task.title)?;
+                match ids.as_slice() {
+                    [] => {
+                        task_count += 1;
+                        warn_incoming_capped(&mut warnings, &task.title, &task.steps, true);
+                    }
+                    [_] => {
+                        task_count += 1;
+                        if !task.steps.is_empty() {
+                            let id = ids[0];
+                            let n: i64 = conn
+                                .query_row("SELECT COUNT(*) FROM task_steps WHERE task_id=?1", [id], |r| r.get(0))
+                                .map_err(db_err)?;
+                            if n as usize > crate::db::MAX_TASK_STEPS {
+                                warn_keep_over_cap(&mut warnings, &task.title, n, true);
+                            } else {
+                                warn_incoming_capped(&mut warnings, &task.title, &task.steps, true);
+                            }
+                        }
+                    }
+                    many => {
+                        warnings.push(format!(
+                            "task \"{}\": skipped update ({} open tasks share that title under this goal)",
+                            task.title.trim(),
+                            many.len()
+                        ));
+                    }
+                }
+            } else {
+                task_count += 1;
+                warn_incoming_capped(&mut warnings, &task.title, &task.steps, true);
+            }
         }
+        Ok(())
+    };
+
+    for g in new {
+        consider(None, g)?;
     }
     for &(gid, g) in updated {
-        for task in &g.tasks {
-            if task.steps.is_empty() {
-                continue;
-            }
-            let existing: Option<i64> = conn
-                .query_row(
-                    "SELECT id FROM tasks WHERE goal_id=?1 AND lower(title)=lower(?2) AND done_at IS NULL",
-                    rusqlite::params![gid, task.title],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(db_err)?;
-            let Some(id) = existing else {
-                // New task on an existing goal — same as insert.
-                warn_incoming_capped(&mut warnings, &task.title, &task.steps, true);
-                continue;
-            };
-            let n: i64 = conn
-                .query_row("SELECT COUNT(*) FROM task_steps WHERE task_id=?1", [id], |r| r.get(0))
-                .map_err(db_err)?;
-            if n as usize > crate::db::MAX_TASK_STEPS {
-                warn_keep_over_cap(&mut warnings, &task.title, n, true);
-            } else {
-                warn_incoming_capped(&mut warnings, &task.title, &task.steps, true);
-            }
-        }
+        consider(Some(gid), g)?;
     }
-    Ok(warnings)
+    Ok((task_count, warnings))
 }
 
 /// What an import would create or update, without writing anything.
 pub fn preview(db: &Db, t: &Template) -> Result<Preview, String> {
     validate(t)?;
     let (new, updated, skipped) = split(&db.conn, t)?;
-    let warnings = step_cap_warnings(&db.conn, &new, &updated)?;
-    Ok(count(&new, &updated, skipped, warnings))
+    let (task_count, warnings) = preview_task_side(&db.conn, &new, &updated)?;
+    Ok(count(&new, &updated, skipped, task_count, warnings))
 }
 
 /// Inserts new goals and updates existing ones (matched by title) in one transaction.
@@ -490,6 +560,7 @@ pub fn import(db: &mut Db, t: &Template) -> Result<Preview, String> {
     validate(t)?;
     crate::db::backup_before_import(&db.conn)?;
     let (new, updated, skipped) = split(&db.conn, t)?;
+    let (task_count, _) = preview_task_side(&db.conn, &new, &updated)?;
     let mut warnings = Vec::new();
     let tx = db.conn.transaction().map_err(db_err)?;
     for g in &new {
@@ -499,7 +570,7 @@ pub fn import(db: &mut Db, t: &Template) -> Result<Preview, String> {
         update_goal(&tx, *gid, g, &mut warnings)?;
     }
     tx.commit().map_err(db_err)?;
-    Ok(count(&new, &updated, skipped, warnings))
+    Ok(count(&new, &updated, skipped, task_count, warnings))
 }
 
 /// Current plan structure in template v2 form (open tasks that belong to a goal only).
@@ -670,6 +741,49 @@ mod tests {
     }
 
     #[test]
+    fn reimport_blank_strings_do_not_wipe_text_fields() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut t = parse(SMALL).unwrap();
+        t.goals[0].why = Some("Keep me".into());
+        t.goals[0].problem = Some("Problem text".into());
+        t.goals[0].root_cause = Some("Root".into());
+        t.goals[0].design = Some("Design".into());
+        t.goals[0].tasks[0].notes = Some("lace tips".into());
+        import(&mut db, &t).unwrap();
+
+        let mut blank = parse(SMALL).unwrap();
+        blank.goals[0].why = Some("".into());
+        blank.goals[0].problem = Some("  ".into());
+        blank.goals[0].root_cause = Some("\t".into());
+        blank.goals[0].design = Some("".into());
+        blank.goals[0].tasks[0].notes = Some("   ".into());
+        import(&mut db, &blank).unwrap();
+
+        let g = &db.list_goals().unwrap()[0];
+        assert_eq!(g.why.as_deref(), Some("Keep me"));
+        assert_eq!(g.problem.as_deref(), Some("Problem text"));
+        assert_eq!(g.root_cause.as_deref(), Some("Root"));
+        assert_eq!(g.design.as_deref(), Some("Design"));
+        assert_eq!(db.list_tasks(false).unwrap()[0].notes, "lace tips");
+    }
+
+    #[test]
+    fn reimport_empty_metric_unit_preserves_existing() {
+        let mut db = Db::open_in_memory().unwrap();
+        import(&mut db, &parse(SMALL).unwrap()).unwrap();
+        let gid = db.list_goals().unwrap()[0].id;
+        assert_eq!(db.list_metrics(gid).unwrap()[0].unit, "km");
+
+        let mut edited = parse(SMALL).unwrap();
+        edited.goals[0].metrics[0].unit = String::new();
+        edited.goals[0].metrics[0].target = 12.0;
+        import(&mut db, &edited).unwrap();
+        let m = &db.list_metrics(gid).unwrap()[0];
+        assert_eq!(m.unit, "km");
+        assert_eq!(m.target, 12.0);
+    }
+
+    #[test]
     fn reimport_skips_ambiguous_task_title() {
         let mut db = Db::open_in_memory().unwrap();
         import(&mut db, &parse(SMALL).unwrap()).unwrap();
@@ -685,16 +799,68 @@ mod tests {
         let mut edited = parse(SMALL).unwrap();
         edited.goals[0].tasks[0].priority = Some("low".into());
         edited.goals[0].tasks[0].due_date = Some("2026-12-25".into());
+        let prev = preview(&db, &edited).unwrap();
+        assert!(
+            prev.warnings.iter().any(|w| w.contains("skipped update") && w.contains("Buy shoes")),
+            "preview must surface ambiguity: {:?}",
+            prev.warnings
+        );
+        assert_eq!(prev.tasks, 0, "skipped ambiguous match must not count as touching");
         let again = import(&mut db, &edited).unwrap();
         assert!(
             again.warnings.iter().any(|w| w.contains("skipped update") && w.contains("Buy shoes")),
             "{:?}",
             again.warnings
         );
+        assert_eq!(again.tasks, 0);
         for t in db.list_tasks(false).unwrap() {
             assert_ne!(t.priority, "low", "ambiguous match must not overwrite either row");
             assert_ne!(t.due_date.as_deref(), Some("2026-12-25"));
         }
+    }
+
+    #[test]
+    fn in_file_duplicate_task_titles_keep_first() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut t = parse(SMALL).unwrap();
+        t.goals[0].tasks.push(crate::models::TemplateTask {
+            title: " Buy shoes ".into(),
+            due_date: Some("2026-12-31".into()),
+            priority: Some("low".into()),
+            notes: None,
+            tags: vec![],
+            steps: vec![],
+            due_time: None,
+            remind_at: None,
+        });
+        let prev = preview(&db, &t).unwrap();
+        assert!(
+            prev.warnings.iter().any(|w| w.contains("duplicate title") && w.contains("Buy shoes")),
+            "{:?}",
+            prev.warnings
+        );
+        assert_eq!(prev.tasks, 1);
+        let p = import(&mut db, &t).unwrap();
+        assert!(p.warnings.iter().any(|w| w.contains("duplicate title")), "{:?}", p.warnings);
+        let tasks = db.list_tasks(false).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].title, "Buy shoes");
+        assert_eq!(tasks[0].priority, "high");
+        assert_eq!(tasks[0].due_date.as_deref(), Some("2026-12-10"));
+    }
+
+    #[test]
+    fn task_title_match_trims_whitespace() {
+        let mut db = Db::open_in_memory().unwrap();
+        import(&mut db, &parse(SMALL).unwrap()).unwrap();
+        let mut edited = parse(SMALL).unwrap();
+        edited.goals[0].tasks[0].title = "  Buy shoes  ".into();
+        edited.goals[0].tasks[0].priority = Some("low".into());
+        let again = import(&mut db, &edited).unwrap();
+        assert_eq!((again.goals, again.updated, again.tasks), (0, 1, 1));
+        let tasks = db.list_tasks(false).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].priority, "low");
     }
 
     #[test]
