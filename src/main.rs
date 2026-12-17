@@ -5,6 +5,7 @@ mod app;
 mod cli;
 mod db;
 mod handoff;
+mod mcp;
 mod models;
 mod mstodo;
 mod notify;
@@ -319,6 +320,17 @@ fn main() -> eframe::Result {
         }
         cli_stdout(cli::USAGE);
         return Ok(());
+    }
+    if mcp::is_mcp(&args) {
+        // MCP owns stdout for JSON-RPC; only attach console when handles are missing.
+        attach_parent_console();
+        return match mcp::serve(&args) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                cli_stderr_line(&e);
+                std::process::exit(1)
+            }
+        };
     }
     let is_cli = cli::is_agent_cli(&args)
         || args.iter().any(|a| {

@@ -10,6 +10,7 @@ pub const USAGE: &str = "\
 usage:
   vector --version | -V
   vector --help | -h
+  vector mcp
   vector --handoff [--out|-o <path.md>]
   vector --import <template.json>
   vector --import-todo <list.json>

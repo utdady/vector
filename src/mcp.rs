@@ -1,0 +1,413 @@
+//! MCP stdio server (`vector mcp`): newline-delimited JSON-RPC over stdin/stdout.
+//! Tools wrap the same write handlers as the agent CLI, plus read-only handoff.
+
+use std::io::{BufRead, Write};
+
+use chrono::Local;
+use serde_json::{json, Value};
+
+use crate::cli;
+use crate::db::Db;
+use crate::handoff;
+
+/// Spec revision we advertise. Clients may send an older/newer value; we still answer.
+const PROTOCOL_VERSION: &str = "2025-03-26";
+
+const SERVER_NAME: &str = "vector";
+
+pub fn is_mcp(args: &[String]) -> bool {
+    args.first().map(String::as_str) == Some("mcp")
+}
+
+/// Run until stdin EOF. Extra argv after `mcp` is rejected.
+pub fn serve(args: &[String]) -> Result<(), String> {
+    if args.len() != 1 {
+        return Err("usage: vector mcp".into());
+    }
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| format!("stdin read: {e}"))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        match handle_line(&line) {
+            Handle::Reply(v) => write_msg(&v)?,
+            Handle::Silent => {}
+        }
+    }
+    Ok(())
+}
+
+enum Handle {
+    Reply(Value),
+    Silent,
+}
+
+fn handle_line(line: &str) -> Handle {
+    let msg: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(e) => {
+            return Handle::Reply(rpc_error(Value::Null, -32700, format!("parse error: {e}")));
+        }
+    };
+    if !msg.is_object() {
+        return Handle::Reply(rpc_error(Value::Null, -32600, "invalid request"));
+    }
+    let id = msg.get("id").cloned();
+    let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    // JSON-RPC notification: no id → no response.
+    let is_notification = id.is_none();
+    let id = id.unwrap_or(Value::Null);
+
+    match method {
+        "initialize" => Handle::Reply(rpc_ok(id, initialize_result())),
+        "notifications/initialized" | "initialized" => Handle::Silent,
+        "ping" => {
+            if is_notification {
+                Handle::Silent
+            } else {
+                Handle::Reply(rpc_ok(id, json!({})))
+            }
+        }
+        "tools/list" => {
+            if is_notification {
+                Handle::Silent
+            } else {
+                Handle::Reply(rpc_ok(id, json!({ "tools": tool_defs() })))
+            }
+        }
+        "tools/call" => {
+            if is_notification {
+                Handle::Silent
+            } else {
+                let params = msg.get("params").cloned().unwrap_or(json!({}));
+                Handle::Reply(rpc_ok(id, call_tool(&params)))
+            }
+        }
+        "" => Handle::Reply(rpc_error(id, -32600, "missing method")),
+        other => {
+            if is_notification {
+                Handle::Silent
+            } else {
+                Handle::Reply(rpc_error(id, -32601, format!("method not found: {other}")))
+            }
+        }
+    }
+}
+
+fn initialize_result() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "capabilities": {
+            "tools": {}
+        },
+        "serverInfo": {
+            "name": SERVER_NAME,
+            "version": env!("CARGO_PKG_VERSION")
+        }
+    })
+}
+
+fn tool_defs() -> Vec<Value> {
+    vec![
+        tool(
+            "handoff",
+            "Export the current plan as Markdown (same as vector --handoff). Read-only.",
+            json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "task_done",
+            "Mark an open task done (vector task done). Id may be t:123 or 123.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Task id (t:123 or 123)" }
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "task_add",
+            "Add a goal-linked task (vector task add).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "goal": { "type": "string", "description": "Goal id (g:1 or 1)" },
+                    "due": { "type": "string", "description": "YYYY-MM-DD" },
+                    "priority": { "type": "string", "enum": ["high", "medium", "low"] }
+                },
+                "required": ["title", "goal"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "inbox_add",
+            "Add an inbox task with no goal (vector inbox add).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" }
+                },
+                "required": ["title"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "habit_log",
+            "Log a habit for a date, default today (vector habit log). Idempotent.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Habit id (h:1 or 1)" },
+                    "date": { "type": "string", "description": "YYYY-MM-DD" }
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "metric_log",
+            "Append a metric entry (vector metric log).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Metric id (m:1 or 1)" },
+                    "value": { "type": "number" },
+                    "note": { "type": "string" },
+                    "date": { "type": "string", "description": "YYYY-MM-DD" }
+                },
+                "required": ["id", "value"],
+                "additionalProperties": false
+            }),
+        ),
+    ]
+}
+
+fn tool(name: &str, description: &str, input_schema: Value) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": input_schema
+    })
+}
+
+fn call_tool(params: &Value) -> Value {
+    let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
+    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    let result = match name {
+        "handoff" => handoff_text(),
+        "task_done" => tool_task_done(&args),
+        "task_add" => tool_task_add(&args),
+        "inbox_add" => tool_inbox_add(&args),
+        "habit_log" => tool_habit_log(&args),
+        "metric_log" => tool_metric_log(&args),
+        "" => Err("missing tool name".into()),
+        other => Err(format!("unknown tool: {other}")),
+    };
+    match result {
+        Ok(text) => tool_result(text, false),
+        Err(e) => tool_result(e, true),
+    }
+}
+
+fn tool_result(text: String, is_error: bool) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": is_error
+    })
+}
+
+fn handoff_text() -> Result<String, String> {
+    let db = Db::open_default_readonly()?;
+    let today = Local::now().date_naive();
+    let opts = handoff::load_options(&db);
+    let input = handoff::assemble(&db, today)?;
+    Ok(handoff::build(&input, &opts, Local::now().fixed_offset()))
+}
+
+fn req_str(args: &Value, key: &str) -> Result<String, String> {
+    match args.get(key).and_then(|v| v.as_str()) {
+        Some(s) if !s.trim().is_empty() => Ok(s.to_string()),
+        Some(_) => Err(format!("empty {key}")),
+        None => Err(format!("missing {key}")),
+    }
+}
+
+fn opt_str(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty())
+}
+
+fn tool_task_done(args: &Value) -> Result<String, String> {
+    let id = req_str(args, "id")?;
+    cli::run(&["task".into(), "done".into(), id, "--json".into()])
+}
+
+fn tool_task_add(args: &Value) -> Result<String, String> {
+    let title = req_str(args, "title")?;
+    let goal = req_str(args, "goal")?;
+    let mut argv = vec!["task".into(), "add".into(), "--title".into(), title, "--goal".into(), goal, "--json".into()];
+    if let Some(due) = opt_str(args, "due") {
+        argv.push("--due".into());
+        argv.push(due);
+    }
+    if let Some(priority) = opt_str(args, "priority") {
+        argv.push("--priority".into());
+        argv.push(priority);
+    }
+    cli::run(&argv)
+}
+
+fn tool_inbox_add(args: &Value) -> Result<String, String> {
+    let title = req_str(args, "title")?;
+    cli::run(&["inbox".into(), "add".into(), "--title".into(), title, "--json".into()])
+}
+
+fn tool_habit_log(args: &Value) -> Result<String, String> {
+    let id = req_str(args, "id")?;
+    let mut argv = vec!["habit".into(), "log".into(), id, "--json".into()];
+    if let Some(date) = opt_str(args, "date") {
+        argv.push("--date".into());
+        argv.push(date);
+    }
+    cli::run(&argv)
+}
+
+fn tool_metric_log(args: &Value) -> Result<String, String> {
+    let id = req_str(args, "id")?;
+    let value = args
+        .get("value")
+        .and_then(|v| {
+            v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).or_else(|| v.as_i64().map(|i| i as f64))
+        })
+        .ok_or_else(|| "missing or invalid value".to_string())?;
+    if !value.is_finite() {
+        return Err("metric value must be finite".into());
+    }
+    let mut argv = vec!["metric".into(), "log".into(), id, value.to_string(), "--json".into()];
+    if let Some(note) = opt_str(args, "note") {
+        argv.push("--note".into());
+        argv.push(note);
+    }
+    if let Some(date) = opt_str(args, "date") {
+        argv.push("--date".into());
+        argv.push(date);
+    }
+    cli::run(&argv)
+}
+
+fn rpc_ok(id: Value, result: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result
+    })
+}
+
+fn rpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message.into()
+        }
+    })
+}
+
+fn write_msg(v: &Value) -> Result<(), String> {
+    // Compact JSON on one line — MCP forbids embedded newlines in messages.
+    let mut line = serde_json::to_string(v).map_err(|e| format!("encode: {e}"))?;
+    line.push('\n');
+    let mut out = std::io::stdout().lock();
+    out.write_all(line.as_bytes()).map_err(|e| format!("stdout write: {e}"))?;
+    out.flush().map_err(|e| format!("stdout flush: {e}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply_of(line: &str) -> Value {
+        match handle_line(line) {
+            Handle::Reply(v) => v,
+            Handle::Silent => panic!("expected reply"),
+        }
+    }
+
+    #[test]
+    fn initialize_lists_server_info() {
+        let v = reply_of(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+        assert_eq!(v["result"]["protocolVersion"], PROTOCOL_VERSION);
+        assert_eq!(v["result"]["serverInfo"]["name"], SERVER_NAME);
+        assert!(v["result"]["capabilities"]["tools"].is_object());
+    }
+
+    #[test]
+    fn initialized_notification_is_silent() {
+        assert!(matches!(handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), Handle::Silent));
+    }
+
+    #[test]
+    fn tools_list_includes_core_tools() {
+        let v = reply_of(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        let tools = v["result"]["tools"].as_array().expect("tools array");
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"handoff"));
+        assert!(names.contains(&"task_done"));
+        assert!(names.contains(&"task_add"));
+        assert!(names.contains(&"inbox_add"));
+        assert!(names.contains(&"habit_log"));
+        assert!(names.contains(&"metric_log"));
+    }
+
+    #[test]
+    fn unknown_tool_is_tool_error_not_rpc_error() {
+        let v = reply_of(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope","arguments":{}}}"#);
+        assert_eq!(v["result"]["isError"], true);
+        let text = v["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(text.contains("unknown tool"), "{text}");
+    }
+
+    #[test]
+    fn ping_returns_empty_object() {
+        let v = reply_of(r#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#);
+        assert_eq!(v["result"], json!({}));
+    }
+
+    #[test]
+    fn parse_error_has_null_id() {
+        let v = reply_of("not-json");
+        assert_eq!(v["id"], Value::Null);
+        assert_eq!(v["error"]["code"], -32700);
+    }
+
+    #[test]
+    fn method_not_found() {
+        let v = reply_of(r#"{"jsonrpc":"2.0","id":5,"method":"no/such"}"#);
+        assert_eq!(v["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn tool_result_escapes_newlines_in_wire_json() {
+        let v = tool_result("line1\nline2".into(), false);
+        let wire = serde_json::to_string(&rpc_ok(json!(1), v)).unwrap();
+        assert!(!wire.contains('\n'), "wire must be single-line: {wire}");
+        assert!(wire.contains(r"line1\nline2"));
+    }
+
+    #[test]
+    fn req_str_and_opt_str() {
+        let args = json!({"title": "hi", "due": "2026-01-01", "empty": ""});
+        assert_eq!(req_str(&args, "title").unwrap(), "hi");
+        assert!(req_str(&args, "missing").is_err());
+        assert_eq!(opt_str(&args, "due").as_deref(), Some("2026-01-01"));
+        assert_eq!(opt_str(&args, "empty"), None);
+    }
+}

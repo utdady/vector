@@ -1,6 +1,6 @@
 # Vector handoff: Copy plan for AI
 
-Spec for Vector 0.1.19+. Step 2 of the AI roadmap: read-only handoff export plus **safe template import** (preserve omitted/blank optionals, skip ambiguous task titles). No network, no new dependency. Schema V14, `assemble`, dialog, README, and `vector --handoff` (M1–M4) are in tree.
+Spec for Vector 0.1.20+. Step 2 of the AI roadmap: read-only handoff export plus **safe template import** (preserve omitted/blank optionals, skip ambiguous task titles). No network, no new dependency. Schema V14, `assemble`, dialog, README, and `vector --handoff` (M1–M4) are in tree.
 
 ## Goal and non-goals
 
@@ -12,7 +12,7 @@ One button turns the current plan into a single Markdown document for any LLM or
 - **Compact.** A normal week ≈ 2–4k tokens; hard caps always apply.
 - **Advice plus optional template.** The model replies in plain text and may include one Vector template JSON block for Data → Import. Instructions include a compact schema skeleton. Import preserves omitted/blank optional fields (including metric `unit`), skips ambiguous or in-file-duplicate open-task titles, and only replaces checklist steps when `steps` is non-empty; inbox-only tasks stay advice-only (no JSON path yet).
 
-**Non-goals for v1:** live sync, MCP, scheduled exports, network, auto-apply of model JSON. Fine-grained CLI writes (`vector task|inbox|habit|metric …`) exist; they are separate from the handoff Markdown path.
+**Non-goals for v1:** live sync, scheduled exports, network, auto-apply of model JSON. Fine-grained CLI writes (`vector task|inbox|habit|metric …`) and MCP stdio (`vector mcp`) exist; they are separate from the handoff Markdown path (MCP’s `handoff` tool wraps the same export).
 
 ## Entry points (UI — M2)
 
