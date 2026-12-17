@@ -43,6 +43,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.label(
                     RichText::new(
                         "Import never deletes. Matching titles/names update existing rows; new ones are added. \
+                 Omitting optional fields (why, notes, due, priority, …) leaves the current values alone. \
+                 Several open tasks with the same title under one goal are skipped (not overwritten). \
                  Rows removed from the JSON stay in the database. \
                  Renaming a goal in the JSON creates a new one (no stable ids). \
                  A timestamped backup of the database is made before each import.",

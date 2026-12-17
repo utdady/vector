@@ -81,7 +81,7 @@ Local-only Markdown export of your current plan for any LLM or agent. Vector doe
 2. Pick scope (today / this week / …), ask mode, and optional context. Scope, ask, context, and include toggles are remembered; notes and reflection default off until you turn them on.
 3. **Copy** (or Ctrl/Cmd+Enter) to the clipboard, or **Save as `.md`**, then paste into ChatGPT, Claude, Cursor, or another model. If Save adds `.md` and that file already exists, Vector asks before overwriting.
 
-The export already includes instructions for the model (ask mode, rules, “plain text only — no import JSON”). You can paste it as-is, or add a short line above it:
+The export already includes instructions for the model (ask mode, rules, optional one template JSON block for Data → Import). You can paste it as-is, or add a short line above it:
 
 ```text
 Use this Vector handoff. Keep the plan under 2 hours on weekdays.

@@ -14,9 +14,8 @@ const CHECK_INTERVAL_SECS: i64 = 24 * 60 * 60;
 const REQUEST_TIMEOUT_SECS: u64 = 10;
 const RELEASES_URL: &str = "https://api.github.com/repos/utdady/vector/releases?per_page=30";
 const USER_AGENT: &str = concat!("vector/", env!("CARGO_PKG_VERSION"));
-/// Only open release links under this prefix (trailing slash required).
-const RELEASE_URL_PREFIX: &str = "https://github.com/utdady/vector/";
-const RELEASE_PATH_MARKER: &str = "/releases/";
+/// Only open release links under this exact Releases prefix.
+const RELEASE_URL_PREFIX: &str = "https://github.com/utdady/vector/releases/";
 
 /// One stable release that is newer than the running build.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +76,8 @@ pub fn tag_is_prerelease(tag: &str) -> bool {
 /// Prefer API `html_url` only when it stays on this repo's Releases pages; otherwise the tag page.
 pub fn release_page_url(tag: &str, html_url: &str) -> String {
     let fallback = format!("https://github.com/utdady/vector/releases/tag/{tag}");
-    if html_url.starts_with(RELEASE_URL_PREFIX) && html_url.contains(RELEASE_PATH_MARKER) && !html_url.contains("..") {
+    let lower = html_url.to_ascii_lowercase();
+    if html_url.starts_with(RELEASE_URL_PREFIX) && !html_url.contains("..") && !lower.contains("%2e") {
         html_url.to_string()
     } else {
         fallback
@@ -201,6 +201,7 @@ mod tests {
         assert_eq!(release_page_url("v0.1.19", "https://github.com/utdady/vector.evil/x"), ok);
         assert_eq!(release_page_url("v0.1.19", "https://github.com/utdady/vector/tree/main"), ok);
         assert_eq!(release_page_url("v0.1.19", "https://github.com/utdady/vector/releases/../evil"), ok);
+        assert_eq!(release_page_url("v0.1.19", "https://github.com/utdady/vector/releases/%2e%2e/evil"), ok);
         assert_eq!(release_page_url("v0.1.19", ""), ok);
     }
 

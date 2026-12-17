@@ -1138,7 +1138,7 @@ mod tests {
                             .map(|i| crate::models::TemplateTask {
                                 title: format!("Bench g{g} task {i}"),
                                 due_date: Some((today + chrono::Duration::days((i % 90) as i64)).to_string()),
-                                priority: prio[i % prio.len()].into(),
+                                priority: Some(prio[i % prio.len()].into()),
                                 notes: None,
                                 tags: Vec::new(),
                                 steps: Vec::new(),

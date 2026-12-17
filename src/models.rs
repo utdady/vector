@@ -69,7 +69,9 @@ pub struct TemplateTask {
     pub title: String,
     #[serde(default)]
     pub due_date: Option<String>,
-    pub priority: String,
+    /// When omitted on re-import, the existing priority is left unchanged.
+    #[serde(default)]
+    pub priority: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

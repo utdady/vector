@@ -98,8 +98,13 @@ pub fn validate(t: &Template) -> Result<(), String> {
             if task.title.trim().is_empty() {
                 return Err(format!("Goal \"{name}\": a task has an empty title"));
             }
-            if !["high", "medium", "low"].contains(&task.priority.as_str()) {
-                return Err(format!("Goal \"{name}\": task \"{}\" priority must be high, medium or low", task.title));
+            if let Some(p) = &task.priority {
+                if !["high", "medium", "low"].contains(&p.as_str()) {
+                    return Err(format!(
+                        "Goal \"{name}\": task \"{}\" priority must be high, medium or low",
+                        task.title
+                    ));
+                }
             }
             check_date(name, "task due_date", &task.due_date)?;
         }
@@ -220,10 +225,11 @@ fn insert_template_task(
 ) -> Result<(), String> {
     let tags = if task.tags.is_empty() { String::new() } else { task.tags.join(" ") };
     let notes = task.notes.clone().unwrap_or_default();
+    let priority = task.priority.as_deref().unwrap_or("medium");
     tx.execute(
         "INSERT INTO tasks (goal_id,title,due_date,priority,tags,notes,due_time,remind_at)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-        rusqlite::params![gid, task.title, task.due_date, task.priority, tags, notes, task.due_time, task.remind_at],
+        rusqlite::params![gid, task.title, task.due_date, priority, tags, notes, task.due_time, task.remind_at],
     )
     .map_err(db_err)?;
     let task_id = tx.last_insert_rowid();
@@ -291,10 +297,20 @@ fn insert_capped_steps(tx: &Connection, task_id: i64, steps: &[TemplateStep]) ->
 
 /// Updates goal fields and upserts children by day/name/title. Does not delete extras (preserves
 /// done milestones, metric history, habit logs, and completed tasks).
+///
+/// Optional goal/task fields that are **omitted** (`None`) leave the existing DB value alone — they
+/// do not blank. Ambiguous open-task title matches are skipped with a warning (never overwrite).
 fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal, warnings: &mut Vec<String>) -> Result<(), String> {
     let area = crate::db::ensure_area(tx, &g.category).map_err(db_err)?;
+    // COALESCE so missing JSON optionals do not NULL out why / reflection / start_date.
     tx.execute(
-        "UPDATE goals SET title=?1, category=?2, why=?3, start_date=?4, plan_days=?5, problem=?6, root_cause=?7, design=?8
+        "UPDATE goals SET title=?1, category=?2,
+            why=COALESCE(?3, why),
+            start_date=COALESCE(?4, start_date),
+            plan_days=?5,
+            problem=COALESCE(?6, problem),
+            root_cause=COALESCE(?7, root_cause),
+            design=COALESCE(?8, design)
          WHERE id=?9",
         rusqlite::params![
             g.title.trim(),
@@ -342,7 +358,7 @@ fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal, warnings: &mut Vec<S
         match existing {
             Some(id) => {
                 tx.execute(
-                    "UPDATE metrics SET name=?1, unit=?2, baseline=?3, target=?4, direction=?5 WHERE id=?6",
+                    "UPDATE metrics SET name=?1, unit=?2, baseline=COALESCE(?3, baseline), target=?4, direction=?5 WHERE id=?6",
                     rusqlite::params![m.name, m.unit, m.baseline, m.target, m.direction, id],
                 )
                 .map_err(db_err)?;
@@ -383,25 +399,34 @@ fn update_goal(tx: &Connection, gid: i64, g: &TemplateGoal, warnings: &mut Vec<S
         }
     }
     for task in &g.tasks {
-        let existing: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM tasks WHERE goal_id=?1 AND lower(title)=lower(?2) AND done_at IS NULL",
-                rusqlite::params![gid, task.title],
-                |r| r.get(0),
-            )
-            .optional()
+        let mut st = tx
+            .prepare("SELECT id FROM tasks WHERE goal_id=?1 AND lower(title)=lower(?2) AND done_at IS NULL ORDER BY id")
             .map_err(db_err)?;
-        match existing {
-            Some(id) => {
-                tx.execute(
-                    "UPDATE tasks SET due_date=?1, priority=?2 WHERE id=?3",
-                    rusqlite::params![task.due_date, task.priority, id],
-                )
-                .map_err(db_err)?;
-                apply_optional_task_fields(tx, id, task, warnings)?;
+        let ids: Vec<i64> = st
+            .query_map(rusqlite::params![gid, task.title], |r| r.get(0))
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        drop(st);
+        match ids.as_slice() {
+            [] => insert_template_task(tx, gid, task, warnings)?,
+            [id] => {
+                if let Some(due) = &task.due_date {
+                    tx.execute("UPDATE tasks SET due_date=?1 WHERE id=?2", rusqlite::params![due, id])
+                        .map_err(db_err)?;
+                }
+                if let Some(pri) = &task.priority {
+                    tx.execute("UPDATE tasks SET priority=?1 WHERE id=?2", rusqlite::params![pri, id])
+                        .map_err(db_err)?;
+                }
+                apply_optional_task_fields(tx, *id, task, warnings)?;
             }
-            None => {
-                insert_template_task(tx, gid, task, warnings)?;
+            many => {
+                warnings.push(format!(
+                    "task \"{}\": skipped update ({} open tasks share that title under this goal)",
+                    task.title.trim(),
+                    many.len()
+                ));
             }
         }
     }
@@ -519,7 +544,7 @@ pub fn export(db: &Db) -> Result<Template, String> {
                     out.push(TemplateTask {
                         title: t.title.clone(),
                         due_date: t.due_date.clone(),
-                        priority: t.priority.clone(),
+                        priority: Some(t.priority.clone()),
                         notes: (!t.notes.is_empty()).then(|| t.notes.clone()),
                         tags: t.tags.split_whitespace().map(str::to_string).collect(),
                         steps,
@@ -594,7 +619,7 @@ mod tests {
         edited.goals[0].why = Some("Because hills".into());
         edited.goals[0].plan_days = 45;
         edited.goals[0].habits[0].target_per_week = 5;
-        edited.goals[0].tasks[0].priority = "low".into();
+        edited.goals[0].tasks[0].priority = Some("low".into());
         let again = import(&mut db, &edited).unwrap();
         assert_eq!((again.goals, again.updated), (0, 1));
         assert!(again.skipped.is_empty());
@@ -604,6 +629,72 @@ mod tests {
         assert_eq!(g.plan_days, 45);
         assert_eq!(db.list_habits().unwrap()[0].target_per_week, 5);
         assert_eq!(db.list_tasks(false).unwrap()[0].priority, "low");
+    }
+
+    #[test]
+    fn reimport_omitted_optionals_do_not_blank_existing() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut t = parse(SMALL).unwrap();
+        t.goals[0].why = Some("Keep me".into());
+        t.goals[0].problem = Some("Problem text".into());
+        t.goals[0].root_cause = Some("Root".into());
+        t.goals[0].design = Some("Design".into());
+        t.goals[0].start_date = Some("2026-01-01".into());
+        t.goals[0].tasks[0].due_date = Some("2026-12-10".into());
+        t.goals[0].tasks[0].priority = Some("high".into());
+        t.goals[0].tasks[0].notes = Some("lace tips".into());
+        import(&mut db, &t).unwrap();
+
+        // Re-import with optionals omitted (None) — must not wipe the DB values.
+        let mut thin = parse(SMALL).unwrap();
+        thin.goals[0].why = None;
+        thin.goals[0].problem = None;
+        thin.goals[0].root_cause = None;
+        thin.goals[0].design = None;
+        thin.goals[0].start_date = None;
+        thin.goals[0].tasks[0].due_date = None;
+        thin.goals[0].tasks[0].priority = None;
+        thin.goals[0].tasks[0].notes = None;
+        import(&mut db, &thin).unwrap();
+
+        let g = &db.list_goals().unwrap()[0];
+        assert_eq!(g.why.as_deref(), Some("Keep me"));
+        assert_eq!(g.problem.as_deref(), Some("Problem text"));
+        assert_eq!(g.root_cause.as_deref(), Some("Root"));
+        assert_eq!(g.design.as_deref(), Some("Design"));
+        assert_eq!(g.start_date.as_deref(), Some("2026-01-01"));
+        let task = &db.list_tasks(false).unwrap()[0];
+        assert_eq!(task.due_date.as_deref(), Some("2026-12-10"));
+        assert_eq!(task.priority, "high");
+        assert_eq!(task.notes, "lace tips");
+    }
+
+    #[test]
+    fn reimport_skips_ambiguous_task_title() {
+        let mut db = Db::open_in_memory().unwrap();
+        import(&mut db, &parse(SMALL).unwrap()).unwrap();
+        let gid = db.list_goals().unwrap()[0].id;
+        db.conn
+            .execute(
+                "INSERT INTO tasks (goal_id,title,due_date,priority,tags,notes) VALUES (?1,'Buy shoes',NULL,'medium','','')",
+                [gid],
+            )
+            .unwrap();
+        assert_eq!(db.list_tasks(false).unwrap().len(), 2);
+
+        let mut edited = parse(SMALL).unwrap();
+        edited.goals[0].tasks[0].priority = Some("low".into());
+        edited.goals[0].tasks[0].due_date = Some("2026-12-25".into());
+        let again = import(&mut db, &edited).unwrap();
+        assert!(
+            again.warnings.iter().any(|w| w.contains("skipped update") && w.contains("Buy shoes")),
+            "{:?}",
+            again.warnings
+        );
+        for t in db.list_tasks(false).unwrap() {
+            assert_ne!(t.priority, "low", "ambiguous match must not overwrite either row");
+            assert_ne!(t.due_date.as_deref(), Some("2026-12-25"));
+        }
     }
 
     #[test]
@@ -676,7 +767,7 @@ mod tests {
         assert!(with(|t| t.goals[0].milestones[0].day = -1).is_err());
         assert!(with(|t| t.goals[0].metrics[0].direction = "sideways".into()).is_err());
         assert!(with(|t| t.goals[0].habits[0].target_per_week = 8).is_err());
-        assert!(with(|t| t.goals[0].tasks[0].priority = "urgent".into()).is_err());
+        assert!(with(|t| t.goals[0].tasks[0].priority = Some("urgent".into())).is_err());
         assert!(with(|t| t.goals[0].tasks[0].due_date = Some("soon".into())).is_err());
         assert!(with(|_| {}).is_ok());
     }
