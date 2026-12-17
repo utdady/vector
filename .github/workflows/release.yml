@@ -112,11 +112,19 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: sha256sum * > SHA256SUMS
-      - env:
+      - name: Publish GitHub release
+        env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" dist/*
-          --repo "$GITHUB_REPOSITORY"
-          --title "Vector $GITHUB_REF_NAME"
-          --generate-notes
-          --prerelease
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          # Same rule as the in-app update check: a hyphen in the tag (e.g. v0.2.0-rc.1)
+          # marks a pre-release; plain vX.Y.Z is a normal release (GitHub "Latest").
+          EXTRA=()
+          if [[ "$TAG" == *-* ]]; then
+            EXTRA+=(--prerelease)
+          fi
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Vector $TAG" \
+            --generate-notes \
+            "${EXTRA[@]}"
