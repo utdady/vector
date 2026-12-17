@@ -1115,7 +1115,7 @@ fn log_metric(app: &mut App, ctx: &egui::Context, mut st: LogMetricState) -> Opt
         ui.set_min_width(468.0);
         modal_label(ui, "LOG METRIC");
         if options.is_empty() {
-            ui.label(RichText::new("No metrics yet. Import your plan on the Data screen.").color(theme::TEXT_2));
+            ui.label(RichText::new("No metrics yet. Import your plan on Data (press 5).").color(theme::TEXT_2));
             return;
         }
         st.metric_idx = st.metric_idx.min(options.len() - 1);

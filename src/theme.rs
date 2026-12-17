@@ -150,6 +150,7 @@ pub fn check_box(ui: &mut Ui, checked: &mut bool) -> egui::Response {
 pub const CTRL_K: &str = if cfg!(target_os = "macos") { "Cmd K" } else { "Ctrl K" };
 pub const CTRL_L: &str = if cfg!(target_os = "macos") { "Cmd L" } else { "Ctrl L" };
 pub const CTRL_G: &str = if cfg!(target_os = "macos") { "Cmd G" } else { "Ctrl G" };
+pub const CTRL_COMMA: &str = if cfg!(target_os = "macos") { "Cmd ," } else { "Ctrl ," };
 
 /// Keycap hint pill, e.g. keycap(ui, "Ctrl K").
 /// Keyboard hint chip. Single-letter keys are at least square; longer labels (`Enter`, `J K`) grow wider.

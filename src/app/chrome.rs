@@ -255,7 +255,10 @@ impl App {
                 Screen::Goals => {
                     &[("J K", "Move"), ("Enter", "Open"), ("N", "New goal"), ("L", "Log metric"), ("H", "Handoff")]
                 }
-                Screen::Data => &[("1-5", "Switch screen"), (theme::CTRL_K, "Search")],
+                Screen::Data => &[("1-6", "Switch screen"), (theme::CTRL_K, "Search")],
+                Screen::Settings => {
+                    &[("1-6", "Switch screen"), (theme::CTRL_COMMA, "Settings"), (theme::CTRL_K, "Search")]
+                }
                 Screen::Inbox => &[
                     ("N", "New"),
                     ("Space", "Toggle"),
@@ -378,9 +381,13 @@ impl App {
                     }
                 }
 
-                // Data sits at the bottom, away from the daily-use items.
+                // Data and Settings sit at the bottom, away from the daily-use items.
+                // bottom_up: first child is the visual bottom (Settings under Data).
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.add_space(4.0);
+                    if nav_item(ui, Screen::Settings.label(), None, None, self.screen == Screen::Settings).clicked() {
+                        nav = Some(Nav::Screen(Screen::Settings));
+                    }
                     if nav_item(ui, Screen::Data.label(), None, None, self.screen == Screen::Data).clicked() {
                         nav = Some(Nav::Screen(Screen::Data));
                     }

@@ -6,5 +6,6 @@ pub mod goals;
 pub mod handoff;
 pub mod inbox;
 pub mod overlay;
+pub mod settings;
 pub mod tasklist;
 pub mod today;

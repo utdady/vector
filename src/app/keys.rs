@@ -72,6 +72,7 @@ impl App {
                     (Key::Num3, Screen::Today),
                     (Key::Num4, Screen::Goals),
                     (Key::Num5, Screen::Data),
+                    (Key::Num6, Screen::Settings),
                 ] {
                     if i.key_pressed(key) {
                         actions.push(Action::Goto(screen));
@@ -86,6 +87,10 @@ impl App {
         // Consumed, so a focused text field doesn't also handle it (Ctrl+K deletes to end of line).
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
             actions.push(Action::Search);
+        }
+        // Ctrl/Cmd+, opens Settings (works while typing, like search).
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            actions.push(Action::Goto(Screen::Settings));
         }
         for a in actions {
             match a {

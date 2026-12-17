@@ -31,6 +31,7 @@ pub enum Screen {
     Today,
     Goals,
     Data,
+    Settings,
 }
 
 impl Screen {
@@ -41,6 +42,7 @@ impl Screen {
             Screen::Today => "Today",
             Screen::Goals => "Goals",
             Screen::Data => "Data",
+            Screen::Settings => "Settings",
         }
     }
 }
@@ -337,6 +339,7 @@ pub struct App {
     /// Metric whose chart is shown on the Goals screen (by id; first metric when unset).
     pub metric_sel: Option<i64>,
     pub data: ui::data::DataState,
+    pub settings: ui::settings::SettingsState,
     pub overlay: Overlay,
     /// In-app notification queue (highest-ranked pending item).
     pub notice: Option<Notification>,
@@ -391,6 +394,7 @@ fn screen_from_env() -> Screen {
         "inbox" | "2" => Screen::Inbox,
         "goals" | "4" => Screen::Goals,
         "data" | "5" => Screen::Data,
+        "settings" | "6" => Screen::Settings,
         _ => Screen::Today,
     }
 }
@@ -409,6 +413,7 @@ impl App {
             area_filter: None,
             metric_sel: None,
             data: ui::data::DataState::default(),
+            settings: ui::settings::SettingsState::default(),
             overlay: Overlay::None,
             notice: None,
             notice_unread: 0,
@@ -713,7 +718,7 @@ impl App {
             // Today's keyboard list is its tasks followed by visible upcoming rows (grouped).
             Screen::Today => self.cache.today_tasks().len() + self.upcoming_visible().len(),
             Screen::Goals => self.cache.goal_indices(self.area_filter.as_deref()).len(),
-            Screen::Data => 0,
+            Screen::Data | Screen::Settings => 0,
         }
     }
 
@@ -939,6 +944,7 @@ impl eframe::App for App {
                     Screen::Today => ui::today::show(self, ui),
                     Screen::Goals => ui::goals::show(self, ui),
                     Screen::Data => ui::data::show(self, ui),
+                    Screen::Settings => ui::settings::show(self, ui),
                 }
             }
         });

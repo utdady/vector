@@ -1,0 +1,302 @@
+//! Settings hub: preferences, help, and about.
+
+use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, ScrollArea, Ui};
+
+use crate::app::App;
+use crate::notify::Kind as NotifKind;
+use crate::theme;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Preferences,
+    Help,
+    About,
+}
+
+#[derive(Default)]
+pub struct SettingsState {
+    pub tab: SettingsTab,
+}
+
+enum Act {
+    SaveNotify,
+    ToggleUpdateCheck(bool),
+    CheckUpdate,
+}
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
+    let mut act = None;
+    ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        Frame::new().inner_margin(Margin::symmetric(56, 32)).show(ui, |ui| {
+            ui.set_max_width(640.0);
+            ui.heading("Settings");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                for (label, tab) in [
+                    ("Preferences", SettingsTab::Preferences),
+                    ("Help", SettingsTab::Help),
+                    ("About", SettingsTab::About),
+                ] {
+                    if ui.selectable_label(app.settings.tab == tab, label).clicked() {
+                        app.settings.tab = tab;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+
+            match app.settings.tab {
+                SettingsTab::Preferences => show_preferences(app, ui, &mut act),
+                SettingsTab::Help => show_help(ui),
+                SettingsTab::About => show_about(app, ui),
+            }
+        });
+    });
+
+    match act {
+        Some(Act::SaveNotify) => {
+            let s = app.notify_settings.clone();
+            app.run(|db| db.save_notification_settings(&s));
+            app.schedule_wake_async();
+        }
+        Some(Act::ToggleUpdateCheck(on)) => app.set_update_check_enabled(on),
+        Some(Act::CheckUpdate) => app.request_update_check(&ctx),
+        None => {}
+    }
+}
+
+fn show_preferences(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
+    ui.label(RichText::new("Notification preferences for in-app banners and Windows toasts.").color(theme::TEXT_2));
+
+    card(ui, "NOTIFICATIONS", |ui| {
+        ui.label(
+            RichText::new(
+                "In-app banners on open and after changes. On Windows, Task Scheduler wakes \
+                 `vector --notify` while the app is closed; toasts use Vector’s AUMID with \
+                 Done / Snooze via `vector://` (body click opens the app). Quiet hours and a \
+                 daily cap keep noise down. Dev: `vector --notify-test` shows one throwaway toast.",
+            )
+            .size(12.0)
+            .color(theme::MUTED),
+        );
+        ui.add_space(8.0);
+        let s = &mut app.notify_settings;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Daily cap").size(12.0).color(theme::TEXT_2));
+            if ui.add(egui::DragValue::new(&mut s.daily_cap).range(0..=20)).changed() {
+                *act = Some(Act::SaveNotify);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Quiet").size(12.0).color(theme::TEXT_2));
+            let mut qs = s.quiet_start.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+            let mut qe = s.quiet_end.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+            let a = ui.add(egui::TextEdit::singleline(&mut qs).desired_width(48.0).hint_text("22:00"));
+            ui.label("–");
+            let b = ui.add(egui::TextEdit::singleline(&mut qe).desired_width(48.0).hint_text("07:00"));
+            if a.lost_focus() || b.lost_focus() {
+                s.quiet_start = parse_hm_opt(&qs);
+                s.quiet_end = parse_hm_opt(&qe);
+                *act = Some(Act::SaveNotify);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Timer length").size(12.0).color(theme::TEXT_2));
+            if ui.add(egui::DragValue::new(&mut s.default_timer_mins).range(1..=240).suffix(" min")).changed() {
+                *act = Some(Act::SaveNotify);
+            }
+        });
+        if ui.checkbox(&mut s.sound_enabled, "Play sound when timer target ends").changed() {
+            *act = Some(Act::SaveNotify);
+        }
+        ui.add_space(4.0);
+        for kind in NotifKind::all() {
+            let mut on = s.enabled(*kind);
+            let label = match kind {
+                NotifKind::DueTask => "Due today",
+                NotifKind::OverdueTask => "Overdue",
+                NotifKind::HabitAtRisk => "Habit at risk",
+                NotifKind::MorningBriefing => "Morning briefing",
+                NotifKind::EveningReview => "Evening review",
+                NotifKind::TimerRunning => "Long-running timer",
+                NotifKind::Reminder => "Timed reminders",
+            };
+            if ui.checkbox(&mut on, label).changed() {
+                s.set_enabled(*kind, on);
+                *act = Some(Act::SaveNotify);
+            }
+        }
+    });
+
+    ui.add_space(16.0);
+    card(ui, "UPDATES", |ui| {
+        ui.label(
+            RichText::new(
+                "Optional check against GitHub Releases. Off by default — Vector stays offline \
+                 until you turn this on. Checks run in the background and never download or \
+                 install anything.",
+            )
+            .size(12.0)
+            .color(theme::MUTED),
+        );
+        ui.add_space(8.0);
+        let mut on = app.update_check_enabled;
+        if ui.checkbox(&mut on, "Check for updates (at most once a day when the app opens)").changed() {
+            *act = Some(Act::ToggleUpdateCheck(on));
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let checking = matches!(app.update_check, crate::update::CheckState::Checking);
+            if ui.add_enabled(!checking, egui::Button::new("Check now")).clicked() {
+                *act = Some(Act::CheckUpdate);
+            }
+            if let Some(when) = crate::update::format_last_check_local(&app.db) {
+                ui.label(RichText::new(format!("Last checked {when}")).size(12.0).color(theme::MUTED));
+            }
+        });
+        ui.add_space(6.0);
+        match &app.update_check {
+            crate::update::CheckState::Idle => {}
+            crate::update::CheckState::Checking => {
+                ui.label(RichText::new("Checking…").size(12.0).color(theme::TEXT_2));
+            }
+            crate::update::CheckState::UpToDate => {
+                ui.label(
+                    RichText::new(format!("You are on the latest release ({}).", env!("CARGO_PKG_VERSION")))
+                        .size(12.0)
+                        .color(theme::TEAL),
+                );
+            }
+            crate::update::CheckState::Available(a) => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("{} available", a.version)).size(12.0).color(theme::TEAL));
+                    ui.hyperlink_to(RichText::new("Open release page").size(12.0), &a.html_url);
+                });
+            }
+            crate::update::CheckState::Error(e) => {
+                ui.label(RichText::new(e).size(12.0).color(theme::DANGER));
+            }
+        }
+    });
+}
+
+fn show_help(ui: &mut Ui) {
+    ui.label(RichText::new("Shortcuts, quick-add syntax, and how the screens fit together.").color(theme::TEXT_2));
+
+    card(ui, "SHORTCUTS", |ui| {
+        let search = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
+        let settings = if cfg!(target_os = "macos") { "⌘," } else { "Ctrl+," };
+        for (keys, desc) in [
+            ("1–6", "Switch screen (Dashboard, Inbox, Today, Goals, Data, Settings)"),
+            (settings, "Open Settings"),
+            ("J / K or ↑ / ↓", "Move selection"),
+            ("Space", "Toggle selected task or habit"),
+            ("Enter", "Edit selected task / open goal framework"),
+            ("N", "New task (or new goal on Goals)"),
+            ("S", "Schedule selected task"),
+            ("T", "Start or stop timer"),
+            ("F", "Focus mode (compact My Day)"),
+            ("H", "Copy plan for AI (Today / Goals; not in focus mode)"),
+            ("L", "Log a metric"),
+            (search, "Search"),
+            ("Esc", "Close overlay (keeps timer running from Stop Timer)"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(keys).monospace().size(12.0).color(theme::TEAL));
+                ui.label(RichText::new(desc).size(12.0).color(theme::TEXT_2));
+            });
+        }
+    });
+
+    card(ui, "QUICK ADD EXAMPLES", |ui| {
+        for (ex, desc) in [
+            ("Ship docs @tomorrow !high #Product", "Title, due date, priority, goal tag"),
+            ("Gym @fri", "Schedule for next Friday"),
+            ("Review PR @2026-12-15", "Exact date"),
+            ("Repeat → Daily / Weekly / …", "Creates a recurring series from the editor"),
+        ] {
+            ui.label(RichText::new(ex).monospace().size(12.0).color(theme::TEXT));
+            ui.label(RichText::new(desc).size(12.0).color(theme::MUTED));
+            ui.add_space(4.0);
+        }
+    });
+
+    card(ui, "GUIDES", |ui| {
+        ui.label(
+            RichText::new(
+                "Inbox: To triage (no goal, no date) plus Due today / overdue. Upcoming stays on Today.\n\n\
+                 Recurring: edit a generated task as This instance (detach), This and following \
+                 (split series), or Whole series. Data → Recurring manages pause, lead days, and end date.\n\n\
+                 Completing a timed task opens Save/Discard so focus time isn't lost.",
+            )
+            .size(12.0)
+            .color(theme::TEXT_2),
+        );
+    });
+}
+
+fn show_about(app: &App, ui: &mut Ui) {
+    ui.label(RichText::new("Version, license, and where your data lives.").color(theme::TEXT_2));
+
+    card(ui, "VERSION", |ui| {
+        ui.label(RichText::new(format!("Vector {}", env!("CARGO_PKG_VERSION"))).size(15.0).color(theme::TEXT));
+        let blurb = if app.update_check_enabled {
+            "A small native app for goals, tasks and daily effort. Local SQLite; optional GitHub update checks when enabled in Settings → Preferences."
+        } else {
+            "A small native app for goals, tasks and daily effort. Local SQLite, no network."
+        };
+        ui.label(RichText::new(blurb).size(12.0).color(theme::TEXT_2));
+        if let crate::update::CheckState::Available(a) = &app.update_check {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("{} available", a.version)).size(12.0).color(theme::TEAL));
+                ui.hyperlink_to(RichText::new("Open release page").size(12.0), &a.html_url);
+            });
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new(env!("CARGO_PKG_REPOSITORY")).monospace().size(12.0).color(theme::TEAL));
+    });
+
+    card(ui, "LICENSE", |ui| {
+        ui.label(
+            RichText::new(
+                "MIT License. UI embeds Inter and JetBrains Mono under the SIL Open Font License 1.1 \
+                 (see assets/fonts/).",
+            )
+            .size(12.0)
+            .color(theme::TEXT_2),
+        );
+    });
+
+    card(ui, "DATA FOLDER", |ui| {
+        let path = crate::db::Db::default_path().map_or_else(|e| e, |p| p.display().to_string());
+        ui.label(RichText::new(path).monospace().size(12.0).color(theme::TEXT_2));
+        ui.label(
+            RichText::new("vector.db holds everything. Window layout is saved separately under data/app.ron.")
+                .size(12.0)
+                .color(theme::MUTED),
+        );
+    });
+}
+
+fn parse_hm_opt(s: &str) -> Option<chrono::NaiveTime> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    chrono::NaiveTime::parse_from_str(s, "%H:%M").ok().or_else(|| chrono::NaiveTime::parse_from_str(s, "%H:%M:%S").ok())
+}
+
+fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+    ui.add_space(20.0);
+    ui.label(RichText::new(title).size(11.0).color(theme::MUTED));
+    ui.add_space(6.0);
+    Frame::new().fill(theme::ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(
+        ui,
+        |ui| {
+            ui.set_min_width(ui.available_width());
+            body(ui);
+        },
+    );
+}

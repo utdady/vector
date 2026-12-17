@@ -33,8 +33,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 if cache.goals.is_empty() && cache.habits.is_empty() {
                     ui.add_space(24.0);
                     ui.label(
-                        RichText::new("Nothing here yet. Import your plan on the Data screen (press 5).")
-                            .color(theme::TEXT_2),
+                        RichText::new("Nothing here yet. Import your plan on Data (press 5).").color(theme::TEXT_2),
                     );
                     ui.add_space(SCROLL_END_PAD);
                     return;
