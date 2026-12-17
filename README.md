@@ -66,12 +66,26 @@ Window size, position and the pin setting are saved by the app's UI framework in
 | `vector --handoff` | Print the current plan handoff Markdown to stdout (saved dialog options). Read-only: fails if the DB is missing or needs a migrate (open the app once first). `--out path.md` / `-o` writes a file instead and **overwrites without prompting**. |
 | `vector --version` / `-V` | Print `vector X.Y.Z` and exit (no GUI). |
 | `vector --help` / `-h` | Print CLI usage and exit (no GUI). |
-| `vector mcp` | MCP stdio server (newline-delimited JSON-RPC). Tools: `handoff`, `task_done`, `task_add`, `inbox_add`, `habit_log`, `metric_log` — same handlers as the CLI writes / `--handoff`. Honors `VECTOR_DATA_DIR`. |
+| `vector mcp [--read-only]` | MCP stdio server (newline-delimited JSON-RPC). Tools: `handoff`, `task_done`, `task_add`, `inbox_add`, `habit_log`, `metric_log` — same handlers as the CLI writes / `--handoff`. Honors `VECTOR_DATA_DIR`. `--read-only` lists and allows only `handoff`; tools carry MCP annotations (read-only / non-destructive) so clients can auto-approve reads and confirm writes. |
 | `vector task done <id>` | Complete an open task by id (`t:123` or `123`). Successful mutations snapshot to `backups/agent-*.db` (60s coalesce, keep 20). |
 | `vector task add --title … --goal <id>` | Add a goal-linked task (`[--due]`, `[--priority]`, `[--json]`). |
 | `vector inbox add --title …` | Add an inbox task (no goal). |
 | `vector habit log <id>` | Ensure a habit is logged for today (`[--date]`, `[--json]`; idempotent). |
 | `vector metric log <id> <value>` | Append a metric entry (`[--note]`, `[--date]`, `[--json]`). |
+
+`vector task done` also stops and saves a running timer on that task (the result includes `timer_saved_minutes`).
+
+**MCP client config** (replace the path; add `"--read-only"` to `args` for a read-only server). Writes go straight to the live database and show up in the app when you refocus its window.
+
+```json
+{
+  "mcpServers": {
+    "vector": { "command": "C:\\path\\to\\vector.exe", "args": ["mcp"] }
+  }
+}
+```
+
+That block works in Cursor (`.cursor/mcp.json`) and Claude Desktop (`claude_desktop_config.json`).
 
 **Import** (Data screen) never deletes rows. Matching titles/names update existing goals and children; omitted, null, and blank/whitespace optional fields are preserved (not blanked); duplicate task titles inside one file keep the first; several open tasks with the same title under one goal are skipped. Anything removed from the JSON stays in the database. Renaming a goal in the file creates a new goal (no stable ids). Before each import of an on-disk database, Vector writes a `vector.db.bak-import-<timestamp>` backup and aborts if that fails.
 

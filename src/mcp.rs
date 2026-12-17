@@ -19,18 +19,25 @@ pub fn is_mcp(args: &[String]) -> bool {
     args.first().map(String::as_str) == Some("mcp")
 }
 
-/// Run until stdin EOF. Extra argv after `mcp` is rejected.
-pub fn serve(args: &[String]) -> Result<(), String> {
-    if args.len() != 1 {
-        return Err("usage: vector mcp".into());
+/// `vector mcp [--read-only]`: returns whether write tools are disabled.
+pub fn parse_serve_args(args: &[String]) -> Result<bool, String> {
+    match args {
+        [m] if m == "mcp" => Ok(false),
+        [m, f] if m == "mcp" && f == "--read-only" => Ok(true),
+        _ => Err("usage: vector mcp [--read-only]".into()),
     }
+}
+
+/// Run until stdin EOF. Unknown argv after `mcp` is rejected.
+pub fn serve(args: &[String]) -> Result<(), String> {
+    let read_only = parse_serve_args(args)?;
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let line = line.map_err(|e| format!("stdin read: {e}"))?;
         if line.trim().is_empty() {
             continue;
         }
-        match handle_line(&line) {
+        match handle_line(&line, read_only) {
             Handle::Reply(v) => write_msg(&v)?,
             Handle::Silent => {}
         }
@@ -43,7 +50,7 @@ enum Handle {
     Silent,
 }
 
-fn handle_line(line: &str) -> Handle {
+fn handle_line(line: &str, read_only: bool) -> Handle {
     let msg: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => {
@@ -73,7 +80,7 @@ fn handle_line(line: &str) -> Handle {
             if is_notification {
                 Handle::Silent
             } else {
-                Handle::Reply(rpc_ok(id, json!({ "tools": tool_defs() })))
+                Handle::Reply(rpc_ok(id, json!({ "tools": tool_defs(read_only) })))
             }
         }
         "tools/call" => {
@@ -81,7 +88,7 @@ fn handle_line(line: &str) -> Handle {
                 Handle::Silent
             } else {
                 let params = msg.get("params").cloned().unwrap_or(json!({}));
-                Handle::Reply(rpc_ok(id, call_tool(&params)))
+                Handle::Reply(rpc_ok(id, call_tool(&params, read_only)))
             }
         }
         "" => Handle::Reply(rpc_error(id, -32600, "missing method")),
@@ -108,8 +115,8 @@ fn initialize_result() -> Value {
     })
 }
 
-fn tool_defs() -> Vec<Value> {
-    vec![
+fn tool_defs(read_only: bool) -> Vec<Value> {
+    let mut defs = vec![
         tool(
             "handoff",
             "Export the current plan as Markdown (same as vector --handoff). Read-only.",
@@ -125,7 +132,7 @@ fn tool_defs() -> Vec<Value> {
             json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Task id (t:123 or 123)" }
+                    "id": { "type": ["string", "integer"], "description": "Task id (t:123 or 123)" }
                 },
                 "required": ["id"],
                 "additionalProperties": false
@@ -138,7 +145,7 @@ fn tool_defs() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "title": { "type": "string" },
-                    "goal": { "type": "string", "description": "Goal id (g:1 or 1)" },
+                    "goal": { "type": ["string", "integer"], "description": "Goal id (g:1 or 1)" },
                     "due": { "type": "string", "description": "YYYY-MM-DD" },
                     "priority": { "type": "string", "enum": ["high", "medium", "low"] }
                 },
@@ -164,7 +171,7 @@ fn tool_defs() -> Vec<Value> {
             json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Habit id (h:1 or 1)" },
+                    "id": { "type": ["string", "integer"], "description": "Habit id (h:1 or 1)" },
                     "date": { "type": "string", "description": "YYYY-MM-DD" }
                 },
                 "required": ["id"],
@@ -177,7 +184,7 @@ fn tool_defs() -> Vec<Value> {
             json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Metric id (m:1 or 1)" },
+                    "id": { "type": ["string", "integer"], "description": "Metric id (m:1 or 1)" },
                     "value": { "type": "number" },
                     "note": { "type": "string" },
                     "date": { "type": "string", "description": "YYYY-MM-DD" }
@@ -186,19 +193,44 @@ fn tool_defs() -> Vec<Value> {
                 "additionalProperties": false
             }),
         ),
-    ]
+    ];
+    if read_only {
+        defs.retain(|t| t["name"] == "handoff");
+    }
+    defs
+}
+
+/// MCP tool annotations: lets clients auto-approve reads and confirm writes. Nothing here deletes.
+fn tool_annotations(name: &str) -> Value {
+    // task_done is not idempotent at the tool layer (already-done is an error); habit_log is.
+    let (read_only, idempotent) = match name {
+        "handoff" => (true, true),
+        "habit_log" => (false, true),
+        _ => (false, false),
+    };
+    json!({
+        "readOnlyHint": read_only,
+        "destructiveHint": false,
+        "idempotentHint": idempotent,
+        "openWorldHint": false
+    })
 }
 
 fn tool(name: &str, description: &str, input_schema: Value) -> Value {
     json!({
         "name": name,
         "description": description,
-        "inputSchema": input_schema
+        "inputSchema": input_schema,
+        "annotations": tool_annotations(name)
     })
 }
 
-fn call_tool(params: &Value) -> Value {
+fn call_tool(params: &Value, read_only: bool) -> Value {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
+    // Enforced here too, so a client that calls a tool it was never shown cannot write.
+    if read_only && name != "handoff" {
+        return tool_result("vector mcp is running with --read-only; write tools are disabled".into(), true);
+    }
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
     let result = match name {
         "handoff" => handoff_text(),
@@ -231,10 +263,13 @@ fn handoff_text() -> Result<String, String> {
     Ok(handoff::build(&input, &opts, Local::now().fixed_offset()))
 }
 
+/// Accept string or integer JSON (models often pass bare numbers for ids).
 fn req_str(args: &Value, key: &str) -> Result<String, String> {
-    match args.get(key).and_then(|v| v.as_str()) {
-        Some(s) if !s.trim().is_empty() => Ok(s.to_string()),
-        Some(_) => Err(format!("empty {key}")),
+    match args.get(key) {
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(s.clone()),
+        Some(Value::String(_)) => Err(format!("empty {key}")),
+        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Ok(n.to_string()),
+        Some(_) => Err(format!("invalid {key}")),
         None => Err(format!("missing {key}")),
     }
 }
@@ -335,7 +370,14 @@ mod tests {
     use super::*;
 
     fn reply_of(line: &str) -> Value {
-        match handle_line(line) {
+        match handle_line(line, false) {
+            Handle::Reply(v) => v,
+            Handle::Silent => panic!("expected reply"),
+        }
+    }
+
+    fn reply_ro(line: &str) -> Value {
+        match handle_line(line, true) {
             Handle::Reply(v) => v,
             Handle::Silent => panic!("expected reply"),
         }
@@ -351,7 +393,8 @@ mod tests {
 
     #[test]
     fn initialized_notification_is_silent() {
-        assert!(matches!(handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), Handle::Silent));
+        let line = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        assert!(matches!(handle_line(line, false), Handle::Silent));
     }
 
     #[test]
@@ -373,6 +416,50 @@ mod tests {
         assert_eq!(v["result"]["isError"], true);
         let text = v["result"]["content"][0]["text"].as_str().unwrap_or("");
         assert!(text.contains("unknown tool"), "{text}");
+    }
+
+    #[test]
+    fn read_only_lists_only_handoff() {
+        let v = reply_ro(r#"{"jsonrpc":"2.0","id":9,"method":"tools/list"}"#);
+        let tools = v["result"]["tools"].as_array().expect("tools array");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "handoff");
+    }
+
+    #[test]
+    fn read_only_rejects_write_calls_even_when_unlisted() {
+        // Must return before any CLI handler runs (no database access).
+        let v = reply_ro(
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"task_done","arguments":{"id":"t:1"}}}"#,
+        );
+        assert_eq!(v["result"]["isError"], true);
+        let text = v["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(text.contains("read-only"), "{text}");
+    }
+
+    #[test]
+    fn tools_carry_annotations() {
+        let v = reply_of(r#"{"jsonrpc":"2.0","id":11,"method":"tools/list"}"#);
+        let tools = v["result"]["tools"].as_array().expect("tools array");
+        let by = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap_or_else(|| panic!("tool {n}"));
+        assert_eq!(by("handoff")["annotations"]["readOnlyHint"], true);
+        for n in ["task_done", "task_add", "inbox_add", "habit_log", "metric_log"] {
+            assert_eq!(by(n)["annotations"]["readOnlyHint"], false, "{n}");
+            assert_eq!(by(n)["annotations"]["destructiveHint"], false, "{n}");
+        }
+        assert_eq!(by("habit_log")["annotations"]["idempotentHint"], true);
+        assert_eq!(by("task_done")["annotations"]["idempotentHint"], false);
+        assert_eq!(by("metric_log")["annotations"]["idempotentHint"], false);
+    }
+
+    #[test]
+    fn serve_args_parse() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_serve_args(&s(&["mcp"])), Ok(false));
+        assert_eq!(parse_serve_args(&s(&["mcp", "--read-only"])), Ok(true));
+        assert!(parse_serve_args(&s(&["mcp", "--readonly"])).is_err());
+        assert!(parse_serve_args(&s(&["mcp", "--read-only", "x"])).is_err());
+        assert!(parse_serve_args(&s(&[])).is_err());
     }
 
     #[test]
@@ -404,8 +491,10 @@ mod tests {
 
     #[test]
     fn req_str_and_opt_str() {
-        let args = json!({"title": "hi", "due": "2026-01-01", "empty": ""});
+        let args = json!({"title": "hi", "due": "2026-01-01", "empty": "", "id": 102, "goal": 1});
         assert_eq!(req_str(&args, "title").unwrap(), "hi");
+        assert_eq!(req_str(&args, "id").unwrap(), "102");
+        assert_eq!(req_str(&args, "goal").unwrap(), "1");
         assert!(req_str(&args, "missing").is_err());
         assert_eq!(opt_str(&args, "due").as_deref(), Some("2026-01-01"));
         assert_eq!(opt_str(&args, "empty"), None);

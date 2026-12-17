@@ -10,7 +10,7 @@ pub const USAGE: &str = "\
 usage:
   vector --version | -V
   vector --help | -h
-  vector mcp
+  vector mcp [--read-only]
   vector --handoff [--out|-o <path.md>]
   vector --import <template.json>
   vector --import-todo <list.json>
@@ -250,6 +250,22 @@ fn run_metric(db: &mut Db, args: &[String], json: bool) -> Result<String, String
     }
 }
 
+/// Completing the task that owns the running timer must not leave that timer ticking. The GUI opens
+/// a save dialog; headless paths (toast Done, CLI, MCP) save the elapsed time like the Done button.
+/// Returns the minutes saved, or `None` when no timer is running on this task.
+fn save_timer_for_task(db: &Db, task_id: i64) -> Result<Option<i64>, String> {
+    let Some(t) = db.active_timer().map_err(db::format_db_error)? else {
+        return Ok(None);
+    };
+    if t.task_id != Some(task_id) {
+        return Ok(None);
+    }
+    let secs = crate::timer::elapsed_secs(t.started, Local::now().naive_local());
+    let minutes = crate::timer::default_minutes(secs);
+    db.finish_timer(t.id, minutes * 60).map_err(db::format_db_error)?;
+    Ok(Some(minutes))
+}
+
 fn task_done(db: &Db, id: i64, json: bool) -> Result<String, String> {
     let (title, done_at) =
         db.task_row(id).map_err(db::format_db_error)?.ok_or_else(|| format!("task t:{id} not found"))?;
@@ -257,15 +273,18 @@ fn task_done(db: &Db, id: i64, json: bool) -> Result<String, String> {
         return Err(format!("task t:{id} is already done"));
     }
     backup(db)?;
+    let saved = save_timer_for_task(db, id)?;
     let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
     db.set_task_done(id, Some(&now)).map_err(db::format_db_error)?;
     if json {
+        let extra = saved.map(|m| format!(",\"timer_saved_minutes\":{m}")).unwrap_or_default();
         Ok(format!(
-            "{{\"ok\":true,\"action\":\"task.done\",\"id\":{id},\"title\":{}}}\n",
+            "{{\"ok\":true,\"action\":\"task.done\",\"id\":{id},\"title\":{}{extra}}}\n",
             serde_json::to_string(&title).unwrap_or_else(|_| "\"\"".into())
         ))
     } else {
-        Ok(format!("done t:{id} {title}\n"))
+        let extra = saved.map(|m| format!("timer saved: {m} min\n")).unwrap_or_default();
+        Ok(format!("done t:{id} {title}\n{extra}"))
     }
 }
 
@@ -362,6 +381,43 @@ fn metric_log(db: &Db, id: i64, date: NaiveDate, value: f64, note: Option<&str>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn task_with_timer_started_minutes_ago(db: &Db, title: &str, minutes: i64) -> i64 {
+        db.conn.execute("INSERT INTO tasks (title, priority) VALUES (?1, 'medium')", [title]).unwrap();
+        let id = db.conn.last_insert_rowid();
+        let started_at = Local::now().naive_local() - chrono::Duration::minutes(minutes);
+        let started = started_at.format("%Y-%m-%dT%H:%M:%S").to_string();
+        db.start_timer(Some(id), title, &started, None).unwrap();
+        id
+    }
+
+    #[test]
+    fn completing_the_timed_task_saves_and_stops_the_timer() {
+        let db = Db::open_in_memory().unwrap();
+        let id = task_with_timer_started_minutes_ago(&db, "write report", 25);
+        let saved = save_timer_for_task(&db, id).unwrap();
+        assert_eq!(saved, Some(25));
+        assert!(db.active_timer().unwrap().is_none(), "timer must be stopped");
+    }
+
+    #[test]
+    fn completing_another_task_leaves_the_timer_running() {
+        let db = Db::open_in_memory().unwrap();
+        let timed = task_with_timer_started_minutes_ago(&db, "timed", 5);
+        db.conn.execute("INSERT INTO tasks (title, priority) VALUES ('other', 'medium')", []).unwrap();
+        let other = db.conn.last_insert_rowid();
+        assert_eq!(save_timer_for_task(&db, other).unwrap(), None);
+        let t = db.active_timer().unwrap().expect("timer still running");
+        assert_eq!(t.task_id, Some(timed));
+    }
+
+    #[test]
+    fn no_timer_means_nothing_to_save() {
+        let db = Db::open_in_memory().unwrap();
+        db.conn.execute("INSERT INTO tasks (title, priority) VALUES ('t', 'medium')", []).unwrap();
+        let id = db.conn.last_insert_rowid();
+        assert_eq!(save_timer_for_task(&db, id).unwrap(), None);
+    }
 
     #[test]
     fn parse_id_accepts_prefix_and_bare() {
