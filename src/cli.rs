@@ -73,13 +73,25 @@ fn flag_json(args: &[String]) -> bool {
     args.iter().any(|a| a == "--json")
 }
 
+/// True for CLI flags (`--due`, `-h`); false for bare values including negatives (`-3`).
+fn looks_like_flag(a: &str) -> bool {
+    if !a.starts_with('-') || a == "-" {
+        return false;
+    }
+    // Metric values and similar numeric literals are not flags.
+    if a.parse::<f64>().is_ok() {
+        return false;
+    }
+    true
+}
+
 /// Reject unknown `-` / `--` flags. `allowed` lists full names like `--title` (not `--json` alone —
 /// `--json` is always permitted).
 fn check_flags(args: &[String], allowed: &[&str]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if !a.starts_with('-') || a == "-" {
+        if !looks_like_flag(a) {
             i += 1;
             continue;
         }
@@ -93,7 +105,7 @@ fn check_flags(args: &[String], allowed: &[&str]) -> Result<(), String> {
         }
         if !a.contains('=') {
             // Value flags consume the next non-flag token when present.
-            if args.get(i + 1).is_some_and(|n| !n.starts_with('-')) {
+            if args.get(i + 1).is_some_and(|n| !looks_like_flag(n)) {
                 i += 2;
                 continue;
             }
@@ -112,7 +124,7 @@ fn take_opt<'a>(args: &'a [String], name: &str) -> Result<Option<&'a str>, Strin
                 return Ok(Some(v));
             }
             return match args.get(i + 1) {
-                Some(v) if !v.starts_with('-') => Ok(Some(v.as_str())),
+                Some(v) if !looks_like_flag(v) => Ok(Some(v.as_str())),
                 _ => Err(format!("missing value for {name}")),
             };
         }
@@ -222,7 +234,7 @@ fn run_metric(db: &mut Db, args: &[String], json: bool) -> Result<String, String
             }
             let id = parse_id(id_raw, IdKind::Metric)?;
             let value_raw = args.get(2).ok_or("usage: vector metric log <id> <value> …")?;
-            if value_raw.starts_with('-') && value_raw.parse::<f64>().is_err() {
+            if looks_like_flag(value_raw) {
                 return Err("usage: vector metric log <id> <value> …".into());
             }
             let value: f64 = value_raw.parse().map_err(|_| format!("invalid metric value {value_raw:?}"))?;
@@ -372,5 +384,15 @@ mod tests {
     fn check_flags_allows_known() {
         let args = ["add".into(), "--title".into(), "x".into(), "--goal".into(), "1".into(), "--json".into()];
         assert!(check_flags(&args, &["--title", "--goal", "--due", "--priority"]).is_ok());
+    }
+
+    #[test]
+    fn check_flags_allows_negative_metric_value() {
+        let args = ["log".into(), "m:1".into(), "-3".into(), "--json".into()];
+        assert!(check_flags(&args, &["--note", "--date"]).is_ok());
+        assert!(!looks_like_flag("-3"));
+        assert!(!looks_like_flag("-3.5"));
+        assert!(looks_like_flag("--note"));
+        assert!(looks_like_flag("-h"));
     }
 }

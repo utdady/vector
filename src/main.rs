@@ -300,15 +300,23 @@ fn import_file(db: &mut Db, path: &std::path::Path) -> Result<(String, Vec<Strin
 fn main() -> eframe::Result {
     install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Sole --version / -V (or --help) must exit before eframe and before DB open.
+    // --version / -V / --help must exit before eframe and before DB open (never fall through to GUI).
     // Embedded `--version` on another command is rejected by that command's flag check.
-    if args.len() == 1 && matches!(args[0].as_str(), "--version" | "-V") {
+    if args.first().is_some_and(|a| matches!(a.as_str(), "--version" | "-V")) {
         attach_parent_console();
+        if args.len() != 1 {
+            cli_stderr_line("usage: vector --version");
+            std::process::exit(1);
+        }
         cli_stdout(&format!("vector {}\n", env!("CARGO_PKG_VERSION")));
         return Ok(());
     }
-    if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h" | "help") {
+    if args.first().is_some_and(|a| matches!(a.as_str(), "--help" | "-h" | "help")) {
         attach_parent_console();
+        if args.len() != 1 {
+            cli_stderr_line("usage: vector --help");
+            std::process::exit(1);
+        }
         cli_stdout(cli::USAGE);
         return Ok(());
     }
