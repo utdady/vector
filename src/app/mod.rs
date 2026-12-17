@@ -322,6 +322,22 @@ impl GoalDraft {
             open_framework: false,
         }
     }
+
+    /// True when inline Goals-screen fields differ from the cached goal (unsaved edits).
+    pub fn differs_from(&self, g: &Goal) -> bool {
+        if self.goal_id != g.id {
+            return false;
+        }
+        let text = |s: &str| {
+            let s = s.trim();
+            (!s.is_empty()).then(|| s.to_string())
+        };
+        text(&self.problem) != g.problem
+            || text(&self.root_cause) != g.root_cause
+            || text(&self.design) != g.design
+            || self.start.trim() != g.start_date.as_deref().unwrap_or("")
+            || self.start_err.is_some()
+    }
 }
 
 pub struct App {
@@ -380,8 +396,8 @@ pub struct App {
 const EXTERNAL_DB_POLL: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Whether an external `data_version` bump should trigger [`App::reload`].
-pub(crate) fn should_reload_for_external(version_changed: bool, overlay_open: bool) -> bool {
-    version_changed && !overlay_open
+pub(crate) fn should_reload_for_external(version_changed: bool, overlay_open: bool, goal_draft_dirty: bool) -> bool {
+    version_changed && !overlay_open && !goal_draft_dirty
 }
 
 /// Storage key for `App::pinned`.
@@ -472,7 +488,13 @@ impl App {
         let Ok(v) = self.db.data_version() else { return };
         let changed = v != self.last_data_version;
         let overlay_open = !matches!(self.overlay, Overlay::None);
-        if !should_reload_for_external(changed, overlay_open) {
+        let goal_draft_dirty = self
+            .cache
+            .goals
+            .iter()
+            .find(|g| g.goal.id == self.goal_draft.goal_id)
+            .is_some_and(|g| self.goal_draft.differs_from(&g.goal));
+        if !should_reload_for_external(changed, overlay_open, goal_draft_dirty) {
             return;
         }
         self.last_data_version = v;
@@ -1056,11 +1078,34 @@ mod tests {
     }
 
     #[test]
-    fn external_reload_defers_while_overlay_open() {
-        assert!(should_reload_for_external(true, false));
-        assert!(!should_reload_for_external(true, true));
-        assert!(!should_reload_for_external(false, false));
-        assert!(!should_reload_for_external(false, true));
+    fn external_reload_defers_while_overlay_or_goal_draft_dirty() {
+        assert!(should_reload_for_external(true, false, false));
+        assert!(!should_reload_for_external(true, true, false));
+        assert!(!should_reload_for_external(true, false, true));
+        assert!(!should_reload_for_external(false, false, false));
+    }
+
+    #[test]
+    fn goal_draft_differs_from_detects_unsaved_text() {
+        let g = Goal {
+            id: 1,
+            title: "G".into(),
+            category: "A".into(),
+            why: None,
+            start_date: Some("2026-01-01".into()),
+            plan_days: 30,
+            problem: Some("p".into()),
+            root_cause: None,
+            design: None,
+            status: "active".into(),
+        };
+        let mut d = GoalDraft::from_goal(&g);
+        assert!(!d.differs_from(&g));
+        d.problem = "edited".into();
+        assert!(d.differs_from(&g));
+        d.problem = "p".into();
+        d.start = "2026-02-02".into();
+        assert!(d.differs_from(&g));
     }
 
     #[test]

@@ -412,7 +412,8 @@ pub fn backup_before_agent_write(conn: &Connection) -> Result<(), String> {
 
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
     for n in 0..100u32 {
-        let name = if n == 0 { format!("vector-{stamp}.db") } else { format!("vector-{stamp}-{n}.db") };
+        // Prefix `agent-` so coalesce/prune ignore import or other snapshots in the same folder.
+        let name = if n == 0 { format!("agent-{stamp}.db") } else { format!("agent-{stamp}-{n}.db") };
         let backup = dir.join(&name);
         if backup.exists() {
             continue;
@@ -426,6 +427,10 @@ pub fn backup_before_agent_write(conn: &Connection) -> Result<(), String> {
     Err("Could not back up database before write: too many backups in the same instant".into())
 }
 
+fn is_agent_backup_name(path: &Path) -> bool {
+    path.file_name().and_then(|s| s.to_str()).is_some_and(|n| n.starts_with("agent-") && n.ends_with(".db"))
+}
+
 fn agent_backup_recent(dir: &Path, within_secs: u64) -> bool {
     let Ok(rd) = std::fs::read_dir(dir) else { return false };
     let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
@@ -434,7 +439,7 @@ fn agent_backup_recent(dir: &Path, within_secs: u64) -> bool {
     let cutoff = now.as_secs().saturating_sub(within_secs);
     for e in rd.flatten() {
         let path = e.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("db") {
+        if !is_agent_backup_name(&path) {
             continue;
         }
         let Ok(meta) = e.metadata() else { continue };
@@ -453,7 +458,7 @@ fn prune_agent_backups(dir: &Path, keep: usize) -> Result<(), String> {
         .flatten()
         .filter_map(|e| {
             let path = e.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("db") {
+            if !is_agent_backup_name(&path) {
                 return None;
             }
             let modified = e.metadata().ok()?.modified().ok()?;
@@ -2421,19 +2426,30 @@ mod tests {
         let backups = dir.join("backups");
         let n1 = std::fs::read_dir(&backups).unwrap().filter(|e| e.is_ok()).count();
         assert_eq!(n1, 1, "burst within coalesce window must keep one snapshot");
-        // Force many backups by writing files directly then pruning.
+        // A non-agent *.db must not participate in coalesce/prune.
+        std::fs::write(backups.join("import-other.db"), b"x").unwrap();
+        backup_before_agent_write(&db.conn).unwrap(); // still coalesced on agent-* only
+        assert_eq!(
+            std::fs::read_dir(&backups)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| is_agent_backup_name(&e.path()))
+                .count(),
+            1
+        );
+        // Force many agent backups by writing files directly then pruning.
         for i in 0..25 {
-            let p = backups.join(format!("vector-old-{i:02}.db"));
+            let p = backups.join(format!("agent-old-{i:02}.db"));
             std::fs::write(&p, b"x").unwrap();
-            // Stagger mtimes slightly via rename cycle is OS-dependent; prune counts files.
         }
         prune_agent_backups(&backups, AGENT_BACKUP_KEEP).unwrap();
         let n2 = std::fs::read_dir(&backups)
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("db"))
+            .filter(|e| is_agent_backup_name(&e.path()))
             .count();
         assert!(n2 <= AGENT_BACKUP_KEEP, "got {n2}");
+        assert!(backups.join("import-other.db").exists(), "non-agent backups must not be pruned");
         drop(db);
         match prev {
             Some(v) => std::env::set_var("VECTOR_DATA_DIR", v),

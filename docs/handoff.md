@@ -12,7 +12,7 @@ One button turns the current plan into a single Markdown document for any LLM or
 - **Compact.** A normal week ≈ 2–4k tokens; hard caps always apply.
 - **Advice plus optional template.** The model replies in plain text and may include one Vector template JSON block for Data → Import. Instructions include a compact schema skeleton. Import preserves omitted/blank optional fields (including metric `unit`), skips ambiguous or in-file-duplicate open-task titles, and only replaces checklist steps when `steps` is non-empty; inbox-only tasks stay advice-only (no JSON path yet).
 
-**Non-goals for v1:** live sync, agent write access (CLI/hooks), scheduled exports, network, auto-apply of model JSON.
+**Non-goals for v1:** live sync, MCP, scheduled exports, network, auto-apply of model JSON. Fine-grained CLI writes (`vector task|inbox|habit|metric …`) exist; they are separate from the handoff Markdown path.
 
 ## Entry points (UI — M2)
 
@@ -105,7 +105,7 @@ Truncation lines: `...and N more overdue (lower priority omitted)` (overdue is s
 
 ## Round trip
 
-**Step 2 (import safety).** Template re-import treats omitted, null, and blank/whitespace optional goal/task fields as “no change” (including metric `unit`). Non-empty `steps` replace an existing checklist; omitted or empty `steps` keep it. Duplicate task titles inside one JSON file keep the first and warn; updates skip when several open tasks share a title under one goal. Preview surfaces those warnings and counts only tasks that would actually touch. The handoff invites one template JSON block (with a compact skeleton) for Data → Import. Inbox (no goal) stays advice-only. Applying the JSON is still a user action in the app (or `--import`); there is no agent write API yet.
+**Step 2 (import safety).** Template re-import treats omitted, null, and blank/whitespace optional goal/task fields as “no change” (including metric `unit`). Non-empty `steps` replace an existing checklist; omitted or empty `steps` keep it. Duplicate task titles inside one JSON file keep the first and warn; updates skip when several open tasks share a title under one goal. Preview surfaces those warnings and counts only tasks that would actually touch. The handoff invites one template JSON block (with a compact skeleton) for Data → Import. Inbox (no goal) stays advice-only in that JSON path. Applying template JSON is still a user action (`Data → Import` / `--import`). For single-item agent edits, use the CLI write commands (`task done`, `habit log`, …) with handoff ids (`t:` / `g:` / `h:` / `m:`).
 
 ## Versioning
 

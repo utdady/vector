@@ -65,7 +65,8 @@ Window size, position and the pin setting are saved by the app's UI framework in
 | `vector --import-todo <list.json>` | Same as Data → Import To Do list… (headless). |
 | `vector --handoff` | Print the current plan handoff Markdown to stdout (saved dialog options). Read-only: fails if the DB is missing or needs a migrate (open the app once first). `--out path.md` / `-o` writes a file instead and **overwrites without prompting**. |
 | `vector --version` / `-V` | Print `vector X.Y.Z` and exit (no GUI). |
-| `vector task done <id>` | Complete an open task by id (`t:123` or `123`). Mutating CLI commands take a coalesced snapshot under `backups/` (keep 20). |
+| `vector --help` / `-h` | Print CLI usage and exit (no GUI). |
+| `vector task done <id>` | Complete an open task by id (`t:123` or `123`). Successful mutations snapshot to `backups/agent-*.db` (60s coalesce, keep 20). |
 | `vector task add --title … --goal <id>` | Add a goal-linked task (`[--due]`, `[--priority]`, `[--json]`). |
 | `vector inbox add --title …` | Add an inbox task (no goal). |
 | `vector habit log <id>` | Ensure a habit is logged for today (`[--date]`, `[--json]`; idempotent). |

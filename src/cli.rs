@@ -6,6 +6,20 @@ use chrono::{Local, NaiveDate};
 use crate::db::{self, Db};
 use crate::models::NewTask;
 
+pub const USAGE: &str = "\
+usage:
+  vector --version | -V
+  vector --help | -h
+  vector --handoff [--out|-o <path.md>]
+  vector --import <template.json>
+  vector --import-todo <list.json>
+  vector task done <id> [--json]
+  vector task add --title <text> --goal <id> [--due YYYY-MM-DD] [--priority high|medium|low] [--json]
+  vector inbox add --title <text> [--json]
+  vector habit log <id> [--date YYYY-MM-DD] [--json]
+  vector metric log <id> <value> [--note <text>] [--date YYYY-MM-DD] [--json]
+";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdKind {
     Task,
@@ -59,6 +73,36 @@ fn flag_json(args: &[String]) -> bool {
     args.iter().any(|a| a == "--json")
 }
 
+/// Reject unknown `-` / `--` flags. `allowed` lists full names like `--title` (not `--json` alone —
+/// `--json` is always permitted).
+fn check_flags(args: &[String], allowed: &[&str]) -> Result<(), String> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if !a.starts_with('-') || a == "-" {
+            i += 1;
+            continue;
+        }
+        let flag = a.split_once('=').map(|(f, _)| f).unwrap_or(a);
+        if flag == "--json" {
+            i += 1;
+            continue;
+        }
+        if !allowed.contains(&flag) {
+            return Err(format!("unknown flag {flag}"));
+        }
+        if !a.contains('=') {
+            // Value flags consume the next non-flag token when present.
+            if args.get(i + 1).is_some_and(|n| !n.starts_with('-')) {
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 fn take_opt<'a>(args: &'a [String], name: &str) -> Result<Option<&'a str>, String> {
     let mut i = 0;
     while i < args.len() {
@@ -92,12 +136,13 @@ fn parse_date_opt(args: &[String]) -> Result<Option<NaiveDate>, String> {
     }
 }
 
-/// True when argv should take the headless write / version path (not the GUI).
+/// True when argv is a write subcommand (not `--version` / `--help` — those are handled in `main`).
 pub fn is_agent_cli(args: &[String]) -> bool {
-    if args.iter().any(|a| a == "--version" || a == "-V") {
-        return true;
-    }
     matches!(args.first().map(String::as_str), Some("task" | "inbox" | "habit" | "metric"))
+}
+
+fn backup(db: &Db) -> Result<(), String> {
+    db::backup_before_agent_write(&db.conn)
 }
 
 /// Run a write subcommand. On success returns human or JSON text for stdout.
@@ -109,24 +154,32 @@ pub fn run(args: &[String]) -> Result<String, String> {
         Some("inbox") => run_inbox(&mut db, &args[1..], json),
         Some("habit") => run_habit(&mut db, &args[1..], json),
         Some("metric") => run_metric(&mut db, &args[1..], json),
-        Some(other) => Err(format!("unknown command {other:?}")),
-        None => Err("usage: vector <task|inbox|habit|metric> … | --version".into()),
+        Some(other) => Err(format!("unknown command {other:?}\n{USAGE}")),
+        None => Err(USAGE.trim_end().into()),
     }
-}
-
-fn with_backup<T>(db: &Db, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    db::backup_before_agent_write(&db.conn)?;
-    f()
 }
 
 fn run_task(db: &mut Db, args: &[String], json: bool) -> Result<String, String> {
     match args.first().map(String::as_str) {
         Some("done") => {
+            check_flags(args, &[])?;
             let id_raw = args.get(1).ok_or("usage: vector task done <id> [--json]")?;
+            if id_raw.starts_with('-') {
+                return Err("usage: vector task done <id> [--json]".into());
+            }
+            // Only id + optional --json (already allowed by check_flags).
+            for a in args.iter().skip(2) {
+                if a.as_str() != "--json" {
+                    return Err(format!("unexpected argument {a:?}"));
+                }
+            }
             let id = parse_id(id_raw, IdKind::Task)?;
-            with_backup(db, || task_done(db, id, json))
+            task_done(db, id, json)
         }
-        Some("add") => with_backup(db, || task_add(db, args, json, false)),
+        Some("add") => {
+            check_flags(args, &["--title", "--goal", "--due", "--priority"])?;
+            task_add(db, args, json, false)
+        }
         Some(other) => Err(format!("usage: vector task <done|add> … (unknown {other:?})")),
         None => Err("usage: vector task <done|add> …".into()),
     }
@@ -134,7 +187,10 @@ fn run_task(db: &mut Db, args: &[String], json: bool) -> Result<String, String> 
 
 fn run_inbox(db: &mut Db, args: &[String], json: bool) -> Result<String, String> {
     match args.first().map(String::as_str) {
-        Some("add") => with_backup(db, || task_add(db, args, json, true)),
+        Some("add") => {
+            check_flags(args, &["--title"])?;
+            task_add(db, args, json, true)
+        }
         _ => Err("usage: vector inbox add --title <text> [--json]".into()),
     }
 }
@@ -142,10 +198,14 @@ fn run_inbox(db: &mut Db, args: &[String], json: bool) -> Result<String, String>
 fn run_habit(db: &mut Db, args: &[String], json: bool) -> Result<String, String> {
     match args.first().map(String::as_str) {
         Some("log") => {
+            check_flags(args, &["--date"])?;
             let id_raw = args.get(1).ok_or("usage: vector habit log <id> [--date YYYY-MM-DD] [--json]")?;
+            if id_raw.starts_with('-') {
+                return Err("usage: vector habit log <id> [--date YYYY-MM-DD] [--json]".into());
+            }
             let id = parse_id(id_raw, IdKind::Habit)?;
             let date = parse_date_opt(args)?.unwrap_or_else(|| Local::now().date_naive());
-            with_backup(db, || habit_log(db, id, date, json))
+            habit_log(db, id, date, json)
         }
         _ => Err("usage: vector habit log <id> [--date YYYY-MM-DD] [--json]".into()),
     }
@@ -154,17 +214,24 @@ fn run_habit(db: &mut Db, args: &[String], json: bool) -> Result<String, String>
 fn run_metric(db: &mut Db, args: &[String], json: bool) -> Result<String, String> {
     match args.first().map(String::as_str) {
         Some("log") => {
+            check_flags(args, &["--note", "--date"])?;
             let id_raw =
                 args.get(1).ok_or("usage: vector metric log <id> <value> [--note …] [--date YYYY-MM-DD] [--json]")?;
+            if id_raw.starts_with('-') {
+                return Err("usage: vector metric log <id> <value> …".into());
+            }
             let id = parse_id(id_raw, IdKind::Metric)?;
             let value_raw = args.get(2).ok_or("usage: vector metric log <id> <value> …")?;
+            if value_raw.starts_with('-') && value_raw.parse::<f64>().is_err() {
+                return Err("usage: vector metric log <id> <value> …".into());
+            }
             let value: f64 = value_raw.parse().map_err(|_| format!("invalid metric value {value_raw:?}"))?;
             if !value.is_finite() {
                 return Err("metric value must be finite".into());
             }
             let note = take_opt(args, "--note")?;
             let date = parse_date_opt(args)?.unwrap_or_else(|| Local::now().date_naive());
-            with_backup(db, || metric_log(db, id, date, value, note, json))
+            metric_log(db, id, date, value, note, json)
         }
         _ => Err("usage: vector metric log <id> <value> [--note …] [--date YYYY-MM-DD] [--json]".into()),
     }
@@ -176,6 +243,7 @@ fn task_done(db: &Db, id: i64, json: bool) -> Result<String, String> {
     if done_at.is_some() {
         return Err(format!("task t:{id} is already done"));
     }
+    backup(db)?;
     let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
     db.set_task_done(id, Some(&now)).map_err(db::format_db_error)?;
     if json {
@@ -211,6 +279,7 @@ fn task_add(db: &Db, args: &[String], json: bool, inbox: bool) -> Result<String,
     if !["high", "medium", "low"].contains(&priority) {
         return Err("priority must be high, medium or low".into());
     }
+    backup(db)?;
     let id = db
         .add_task(&NewTask {
             goal_id,
@@ -226,7 +295,9 @@ fn task_add(db: &Db, args: &[String], json: bool, inbox: bool) -> Result<String,
             "{{\"ok\":true,\"action\":\"{action}\",\"id\":{id},\"title\":{},\"goal_id\":{},\"due_date\":{},\"priority\":{}}}\n",
             serde_json::to_string(&title).unwrap_or_else(|_| "\"\"".into()),
             goal_id.map(|g| g.to_string()).unwrap_or_else(|| "null".into()),
-            due.as_ref().map(|d| serde_json::to_string(d).unwrap_or_else(|_| "null".into())).unwrap_or_else(|| "null".into()),
+            due.as_ref()
+                .map(|d| serde_json::to_string(d).unwrap_or_else(|_| "null".into()))
+                .unwrap_or_else(|| "null".into()),
             serde_json::to_string(priority).unwrap_or_else(|_| "\"medium\"".into()),
         ))
     } else {
@@ -238,16 +309,23 @@ fn habit_log(db: &Db, id: i64, date: NaiveDate, json: bool) -> Result<String, St
     if !db.habit_exists(id).map_err(db::format_db_error)? {
         return Err(format!("habit h:{id} not found"));
     }
+    // Idempotent already-logged: no mutation → no backup.
+    if db.habit_logged(id, date).map_err(db::format_db_error)? {
+        return if json {
+            Ok(format!("{{\"ok\":true,\"action\":\"habit.log\",\"id\":{id},\"date\":\"{date}\",\"inserted\":false}}\n"))
+        } else {
+            Ok(format!("already logged h:{id} on {date}\n"))
+        };
+    }
+    backup(db)?;
     let inserted = db.ensure_habit_logged(id, date).map_err(db::format_db_error)?;
     if json {
         Ok(format!(
             "{{\"ok\":true,\"action\":\"habit.log\",\"id\":{id},\"date\":\"{date}\",\"inserted\":{}}}\n",
             if inserted { "true" } else { "false" }
         ))
-    } else if inserted {
-        Ok(format!("logged h:{id} on {date}\n"))
     } else {
-        Ok(format!("already logged h:{id} on {date}\n"))
+        Ok(format!("logged h:{id} on {date}\n"))
     }
 }
 
@@ -255,6 +333,7 @@ fn metric_log(db: &Db, id: i64, date: NaiveDate, value: f64, note: Option<&str>,
     if !db.metric_exists(id).map_err(db::format_db_error)? {
         return Err(format!("metric m:{id} not found"));
     }
+    backup(db)?;
     db.add_entry(id, date, value, note).map_err(db::format_db_error)?;
     if json {
         let note_json =
@@ -280,5 +359,18 @@ mod tests {
         assert!(parse_id("t:12", IdKind::Goal).is_err());
         assert!(parse_id("0", IdKind::Task).is_err());
         assert!(parse_id("abc", IdKind::Task).is_err());
+    }
+
+    #[test]
+    fn check_flags_rejects_unknown() {
+        let args = ["add".into(), "--title".into(), "x".into(), "--deu".into(), "2026-12-20".into()];
+        let err = check_flags(&args, &["--title", "--goal", "--due", "--priority"]).unwrap_err();
+        assert!(err.contains("--deu"), "{err}");
+    }
+
+    #[test]
+    fn check_flags_allows_known() {
+        let args = ["add".into(), "--title".into(), "x".into(), "--goal".into(), "1".into(), "--json".into()];
+        assert!(check_flags(&args, &["--title", "--goal", "--due", "--priority"]).is_ok());
     }
 }

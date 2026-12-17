@@ -300,10 +300,16 @@ fn import_file(db: &mut Db, path: &std::path::Path) -> Result<(String, Vec<Strin
 fn main() -> eframe::Result {
     install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // --version / -V must exit before eframe (and before DB open).
-    if args.iter().any(|a| a == "--version" || a == "-V") {
+    // Sole --version / -V (or --help) must exit before eframe and before DB open.
+    // Embedded `--version` on another command is rejected by that command's flag check.
+    if args.len() == 1 && matches!(args[0].as_str(), "--version" | "-V") {
         attach_parent_console();
         cli_stdout(&format!("vector {}\n", env!("CARGO_PKG_VERSION")));
+        return Ok(());
+    }
+    if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h" | "help") {
+        attach_parent_console();
+        cli_stdout(cli::USAGE);
         return Ok(());
     }
     let is_cli = cli::is_agent_cli(&args)
