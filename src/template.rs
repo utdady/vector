@@ -43,7 +43,7 @@ pub fn parse(json: &str) -> Result<Template, String> {
 }
 
 fn check_date(goal: &str, field: &str, value: &Option<String>) -> Result<(), String> {
-    match value {
+    match nonempty_opt(value) {
         Some(s) if s.parse::<NaiveDate>().is_err() => {
             Err(format!("Goal \"{goal}\": {field} \"{s}\" is not a YYYY-MM-DD date"))
         }
@@ -98,8 +98,8 @@ pub fn validate(t: &Template) -> Result<(), String> {
             if task.title.trim().is_empty() {
                 return Err(format!("Goal \"{name}\": a task has an empty title"));
             }
-            if let Some(p) = &task.priority {
-                if !["high", "medium", "low"].contains(&p.as_str()) {
+            if let Some(p) = nonempty_opt(&task.priority) {
+                if !["high", "medium", "low"].contains(&p) {
                     return Err(format!(
                         "Goal \"{name}\": task \"{}\" priority must be high, medium or low",
                         task.title
@@ -186,10 +186,7 @@ fn unique_tasks<'a>(tasks: &'a [TemplateTask], warnings: &mut Vec<String>) -> Ve
     for task in tasks {
         let key = task_title_key(&task.title);
         if !seen.insert(key) {
-            warnings.push(format!(
-                "task \"{}\": duplicate title in file (kept first)",
-                task.title.trim()
-            ));
+            warnings.push(format!("task \"{}\": duplicate title in file (kept first)", task.title.trim()));
             continue;
         }
         out.push(task);
@@ -935,6 +932,10 @@ mod tests {
         assert!(with(|t| t.goals[0].habits[0].target_per_week = 8).is_err());
         assert!(with(|t| t.goals[0].tasks[0].priority = Some("urgent".into())).is_err());
         assert!(with(|t| t.goals[0].tasks[0].due_date = Some("soon".into())).is_err());
+        // Blank optionals are treated as omitted (same as None) — do not fail validation.
+        assert!(with(|t| t.goals[0].start_date = Some("".into())).is_ok());
+        assert!(with(|t| t.goals[0].tasks[0].due_date = Some("  ".into())).is_ok());
+        assert!(with(|t| t.goals[0].tasks[0].priority = Some("".into())).is_ok());
         assert!(with(|_| {}).is_ok());
     }
 

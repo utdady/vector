@@ -641,7 +641,9 @@ fn write_instructions(out: &mut String, opts: &Options) {
          replace existing checklist steps; omit or empty `steps` keeps them. Do not invent IDs or unknown \
          fields (rejected). Do not include inbox-only tasks (no goal) in the JSON — leave those as plain-text \
          advice. Ambiguous duplicate open-task titles under one goal are skipped on import.\n\
-         Template skeleton (required fields marked *; priority must be lowercase high|medium|low):\n\
+         Template skeleton (required fields marked *; priority must be lowercase high|medium|low). \
+         Omit optional fields you are not changing, or replace placeholders — do not leave values like \
+         YYYY-MM-DD or up|down in the JSON:\n\
          ```json\n\
          {\"version\":3,\"goals\":[{\"title\":\"*\",\"category\":\"*\",\"plan_days\":90,\"why\":\"opt\", \
          \"start_date\":\"YYYY-MM-DD\",\"problem\":\"opt\",\"root_cause\":\"opt\",\"design\":\"opt\", \
@@ -1674,6 +1676,7 @@ mod tests {
         assert!(text.contains("Template skeleton"), "{text}");
         assert!(text.contains("\"version\":3"), "{text}");
         assert!(text.contains("Non-empty `steps`"), "{text}");
+        assert!(text.contains("replace placeholders"), "{text}");
     }
 
     #[test]
