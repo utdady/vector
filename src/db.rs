@@ -332,6 +332,14 @@ pub struct Db {
     pub conn: Connection,
 }
 
+impl Db {
+    /// SQLite `PRAGMA data_version` — increments when *another* connection writes.
+    /// This connection's own writes do not change the value (good for GUI self-reloads).
+    pub fn data_version(&self) -> rusqlite::Result<i64> {
+        self.conn.query_row("PRAGMA data_version", [], |r| r.get(0))
+    }
+}
+
 /// Copies an on-disk database to `<file>.bak-v<version>` before a schema upgrade touches it.
 /// An existing backup for that version is kept, and in-memory databases are skipped.
 fn backup_before_migrating(conn: &Connection, version: i64) -> rusqlite::Result<()> {
@@ -383,6 +391,84 @@ pub fn backup_before_import(conn: &Connection) -> Result<(), String> {
             .map_err(|e| format!("Could not back up database before import: {e}"));
     }
     Err("Could not back up database before import: too many backups in the same instant".into())
+}
+
+/// Max rolling agent-write snapshots under `{data_dir}/backups/`.
+pub const AGENT_BACKUP_KEEP: usize = 20;
+/// Skip a new snapshot if one was written within this window (burst-friendly).
+pub const AGENT_BACKUP_COALESCE_SECS: u64 = 60;
+
+/// Snapshot before a CLI/MCP mutation into `{data_dir}/backups/`, coalescing bursts and pruning.
+/// In-memory databases are skipped.
+pub fn backup_before_agent_write(conn: &Connection) -> Result<(), String> {
+    let Some(db_path) = conn.path().filter(|p| !p.is_empty()) else { return Ok(()) };
+    let _ = db_path; // path existence implies on-disk; destination is under data_dir
+    let dir = data_dir()?.join("backups");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create backups folder: {e}"))?;
+
+    if agent_backup_recent(&dir, AGENT_BACKUP_COALESCE_SECS) {
+        return Ok(());
+    }
+
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+    for n in 0..100u32 {
+        let name = if n == 0 { format!("vector-{stamp}.db") } else { format!("vector-{stamp}-{n}.db") };
+        let backup = dir.join(&name);
+        if backup.exists() {
+            continue;
+        }
+        let dest = backup.to_string_lossy();
+        conn.execute("VACUUM INTO ?1", [dest.as_ref()])
+            .map_err(|e| format!("Could not back up database before write: {e}"))?;
+        prune_agent_backups(&dir, AGENT_BACKUP_KEEP)?;
+        return Ok(());
+    }
+    Err("Could not back up database before write: too many backups in the same instant".into())
+}
+
+fn agent_backup_recent(dir: &Path, within_secs: u64) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+        return false;
+    };
+    let cutoff = now.as_secs().saturating_sub(within_secs);
+    for e in rd.flatten() {
+        let path = e.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("db") {
+            continue;
+        }
+        let Ok(meta) = e.metadata() else { continue };
+        let Ok(modified) = meta.modified() else { continue };
+        let Ok(m) = modified.duration_since(std::time::UNIX_EPOCH) else { continue };
+        if m.as_secs() >= cutoff {
+            return true;
+        }
+    }
+    false
+}
+
+fn prune_agent_backups(dir: &Path, keep: usize) -> Result<(), String> {
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("db") {
+                return None;
+            }
+            let modified = e.metadata().ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    if files.len() <= keep {
+        return Ok(());
+    }
+    files.sort_by_key(|a| a.0); // oldest first
+    let drop_n = files.len() - keep;
+    for (_, path) in files.into_iter().take(drop_n) {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(())
 }
 
 /// Makes sure an area exists and returns its stored spelling (names compare case-insensitively).
@@ -843,6 +929,38 @@ impl Db {
             self.conn.execute("INSERT INTO habit_logs (habit_id,date) VALUES (?1,?2)", params![habit_id, d])?;
             Ok(true)
         }
+    }
+
+    /// Ensures a habit is logged for `date` (idempotent). Returns `true` if a new row was inserted.
+    pub fn ensure_habit_logged(&self, habit_id: i64, date: NaiveDate) -> rusqlite::Result<bool> {
+        if self.habit_logged(habit_id, date)? {
+            return Ok(false);
+        }
+        self.conn
+            .execute("INSERT INTO habit_logs (habit_id,date) VALUES (?1,?2)", params![habit_id, date.to_string()])?;
+        Ok(true)
+    }
+
+    /// `true` if a goal with this id exists.
+    pub fn goal_exists(&self, id: i64) -> rusqlite::Result<bool> {
+        self.conn.query_row("SELECT 1 FROM goals WHERE id=?1", [id], |_| Ok(())).optional().map(|o| o.is_some())
+    }
+
+    /// `true` if a habit with this id exists.
+    pub fn habit_exists(&self, id: i64) -> rusqlite::Result<bool> {
+        self.conn.query_row("SELECT 1 FROM habits WHERE id=?1", [id], |_| Ok(())).optional().map(|o| o.is_some())
+    }
+
+    /// `true` if a metric with this id exists.
+    pub fn metric_exists(&self, id: i64) -> rusqlite::Result<bool> {
+        self.conn.query_row("SELECT 1 FROM metrics WHERE id=?1", [id], |_| Ok(())).optional().map(|o| o.is_some())
+    }
+
+    /// Title and done_at for a task, if present.
+    pub fn task_row(&self, id: i64) -> rusqlite::Result<Option<(String, Option<String>)>> {
+        self.conn
+            .query_row("SELECT title, done_at FROM tasks WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
     }
 
     /// Check-ins in the Monday-to-today window of `today`'s week.
@@ -2274,6 +2392,54 @@ mod tests {
         drop(db);
         cleanup();
         assert!(count >= 4, "expected ≥4 backups, got {count}");
+    }
+
+    #[test]
+    fn ensure_habit_logged_is_idempotent() {
+        let db = Db::open_in_memory().unwrap();
+        let g = db.add_goal("G", "A", 30).unwrap();
+        db.conn.execute("INSERT INTO habits (goal_id,name,target_per_week) VALUES (?1,'Run',3)", [g]).unwrap();
+        let h = db.conn.last_insert_rowid();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        assert!(db.ensure_habit_logged(h, day).unwrap());
+        assert!(db.habit_logged(h, day).unwrap());
+        assert!(!db.ensure_habit_logged(h, day).unwrap());
+        assert!(db.habit_logged(h, day).unwrap());
+    }
+
+    #[test]
+    fn agent_backup_coalesces_and_prunes() {
+        let dir = std::env::temp_dir().join(format!("vector_agent_bak_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let prev = std::env::var_os("VECTOR_DATA_DIR");
+        std::env::set_var("VECTOR_DATA_DIR", &dir);
+        let db_path = dir.join("vector.db");
+        let db = Db::open(&db_path).unwrap();
+        backup_before_agent_write(&db.conn).unwrap();
+        backup_before_agent_write(&db.conn).unwrap(); // coalesced
+        let backups = dir.join("backups");
+        let n1 = std::fs::read_dir(&backups).unwrap().filter(|e| e.is_ok()).count();
+        assert_eq!(n1, 1, "burst within coalesce window must keep one snapshot");
+        // Force many backups by writing files directly then pruning.
+        for i in 0..25 {
+            let p = backups.join(format!("vector-old-{i:02}.db"));
+            std::fs::write(&p, b"x").unwrap();
+            // Stagger mtimes slightly via rename cycle is OS-dependent; prune counts files.
+        }
+        prune_agent_backups(&backups, AGENT_BACKUP_KEEP).unwrap();
+        let n2 = std::fs::read_dir(&backups)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("db"))
+            .count();
+        assert!(n2 <= AGENT_BACKUP_KEEP, "got {n2}");
+        drop(db);
+        match prev {
+            Some(v) => std::env::set_var("VECTOR_DATA_DIR", v),
+            None => std::env::remove_var("VECTOR_DATA_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

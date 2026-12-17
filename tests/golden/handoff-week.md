@@ -37,19 +37,19 @@ Why: Have something real to show.
 Day 40 of 90.
 Milestones: 1 of 2 done; next 'Beta to 5 users' at day 60 (2027-01-04).
 Metrics:
-- Features done: baseline 0, now 5, target 20, progress 25%, last entry 2026-12-13
+- [m:1] Features done: baseline 0, now 5, target 20, progress 25%, last entry 2026-12-13
   - 2026-12-13: 5
 Habits:
-- Evening review: 0 of 6 this week, week streak 0
+- [h:1] Evening review: 0 of 6 this week, week streak 0
 
 ### Run 10 km continuously (Fitness) [g:2]
 Day 29 of 120.
 Milestones: 0 of 1 done; next '5 km without stopping' at day 45 (2026-12-31).
 Metrics:
-- Longest run (km): baseline 3, now 6.5, target 10, progress 50%, last entry 2026-12-04
+- [m:2] Longest run (km): baseline 3, now 6.5, target 10, progress 50%, last entry 2026-12-04
   - 2026-12-04: 6.5
 Habits:
-- Run session: 1 of 4 this week, week streak 3
+- [h:2] Run session: 1 of 4 this week, week streak 3
 
 ## Tasks
 ### Overdue (2)
@@ -73,4 +73,4 @@ Habits:
 - [x] [t:38] Pick a launch date | done 2026-12-14 | medium | goal: Ship v1 of side project
 
 ## Legend
-Dates are local, weekdays in brackets. Priority is high, medium or low. IDs like t:12 are internal; never invent them.
+Dates are local, weekdays in brackets. Priority is high, medium or low. IDs like t:12, g:1, h:3, m:4 are internal; never invent them.

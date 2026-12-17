@@ -51,4 +51,4 @@ Day 40 of 90.
 (none)
 
 ## Legend
-Dates are local, weekdays in brackets. Priority is high, medium or low. IDs like t:12 are internal; never invent them.
+Dates are local, weekdays in brackets. Priority is high, medium or low. IDs like t:12, g:1, h:3, m:4 are internal; never invent them.

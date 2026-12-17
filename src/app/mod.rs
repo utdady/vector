@@ -370,6 +370,18 @@ pub struct App {
     update_rx: Option<UpdateCheckRx>,
     /// Quiet launch check attempted once this session.
     update_quiet_tried: bool,
+    /// Last seen `PRAGMA data_version` (bumps when another connection writes).
+    last_data_version: i64,
+    /// Throttle for external DB change polls while focused.
+    last_external_poll: std::time::Instant,
+}
+
+/// How often to re-read `PRAGMA data_version` while the window is focused.
+const EXTERNAL_DB_POLL: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Whether an external `data_version` bump should trigger [`App::reload`].
+pub(crate) fn should_reload_for_external(version_changed: bool, overlay_open: bool) -> bool {
+    version_changed && !overlay_open
 }
 
 /// Storage key for `App::pinned`.
@@ -431,10 +443,40 @@ impl App {
             update_check: CheckState::Idle,
             update_rx: None,
             update_quiet_tried: false,
+            last_data_version: 0,
+            last_external_poll: std::time::Instant::now(),
         };
+        app.last_data_version = app.db.data_version().unwrap_or(0);
         app.reload();
         app.update_check_enabled = update::load_enabled(&app.db);
         app
+    }
+
+    /// Poll for DB writes from CLI/MCP/other processes. Skips reload while an overlay is open
+    /// so mid-edit drafts are not wiped; the bump is picked up on the next poll after close.
+    pub(crate) fn poll_external_db_changes(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let focus_regained = focused && !self.was_focused;
+        if focused {
+            // Wake often enough to notice external writers without spinning every frame.
+            ctx.request_repaint_after(EXTERNAL_DB_POLL);
+        }
+        if !focused {
+            return;
+        }
+        let due = focus_regained || self.last_external_poll.elapsed() >= EXTERNAL_DB_POLL;
+        if !due {
+            return;
+        }
+        self.last_external_poll = std::time::Instant::now();
+        let Ok(v) = self.db.data_version() else { return };
+        let changed = v != self.last_data_version;
+        let overlay_open = !matches!(self.overlay, Overlay::None);
+        if !should_reload_for_external(changed, overlay_open) {
+            return;
+        }
+        self.last_data_version = v;
+        self.reload();
     }
 
     /// Persist the opt-in toggle and clear a stale error when turning off.
@@ -928,6 +970,10 @@ impl eframe::App for App {
             self.timer_chime_played = false;
         }
         self.request_reminder_repaint(ctx);
+        // Before sync_window_level updates was_focused — detect focus regain for an immediate poll.
+        if !self.blocked {
+            self.poll_external_db_changes(ctx);
+        }
         self.sync_window_level(ctx);
         if !self.blocked {
             self.handle_keys(ctx);
@@ -1007,6 +1053,41 @@ mod tests {
             ext_source: None,
             ext_id: None,
         }
+    }
+
+    #[test]
+    fn external_reload_defers_while_overlay_open() {
+        assert!(should_reload_for_external(true, false));
+        assert!(!should_reload_for_external(true, true));
+        assert!(!should_reload_for_external(false, false));
+        assert!(!should_reload_for_external(false, true));
+    }
+
+    #[test]
+    fn data_version_bumps_for_other_connection_only() {
+        let path = std::env::temp_dir().join(format!("vector_data_ver_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let gui = Db::open(&path).unwrap();
+        let v0 = gui.data_version().unwrap();
+        gui.add_task(&crate::models::NewTask { title: "self".into(), priority: "medium".into(), ..Default::default() })
+            .unwrap();
+        assert_eq!(gui.data_version().unwrap(), v0, "own writes must not bump data_version");
+        {
+            let other = Db::open_cli(&path).unwrap();
+            other
+                .add_task(&crate::models::NewTask {
+                    title: "other".into(),
+                    priority: "medium".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let v1 = gui.data_version().unwrap();
+        assert_ne!(v1, v0, "another connection's write must bump data_version");
+        drop(gui);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     }
 
     #[test]

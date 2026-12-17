@@ -83,7 +83,7 @@ The builder omits goals whose status is not `active` (e.g. done, paused, archive
 - Dates: `YYYY-MM-DD (Tue)`. Times: local `HH:MM`. One TZ offset in front matter only.
 - Priority: `high` / `medium` / `low`. Tags: `#tag`.
 - Task line: `- [ ] [t:123] Title | due … | high | #tag | goal: … | steps 2/5 | …`
-- IDs (`t:`, `g:`, `r:`) are real; models must not invent them.
+- IDs (`t:`, `g:`, `h:`, `m:`, `r:`) are real; models must not invent them. CLI write commands accept prefixed or bare numeric ids.
 - Metric progress: `(current - baseline) / (target - baseline)` clamped 0..=1 (`db::metric_fraction`).
 
 ## Sanitizing

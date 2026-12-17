@@ -513,7 +513,7 @@ pub fn build(input: &HandoffInput, opts: &Options, now: DateTime<FixedOffset>) -
     out.push_str(
         "\n## Legend\n\
          Dates are local, weekdays in brackets. Priority is high, medium or low. \
-         IDs like t:12 are internal; never invent them.\n",
+         IDs like t:12, g:1, h:3, m:4 are internal; never invent them.\n",
     );
 
     if over_size_warn(&out) {
@@ -888,7 +888,8 @@ fn write_goals(out: &mut String, input: &HandoffInput, opts: &Options, today: Na
                 let now_v = m.latest_value.map(|v| format!("{v}")).unwrap_or_else(|| "n/a".into());
                 let last = m.latest_date.map(|d| d.to_string()).unwrap_or_else(|| "never".into());
                 out.push_str(&format!(
-                    "- {}{}: baseline {base}, now {now_v}, target {}, progress {progress}, last entry {last}\n",
+                    "- [m:{}] {}{}: baseline {base}, now {now_v}, target {}, progress {progress}, last entry {last}\n",
+                    m.id,
                     sanitize(&m.name, TITLE_MAX),
                     unit,
                     m.target
@@ -903,7 +904,8 @@ fn write_goals(out: &mut String, input: &HandoffInput, opts: &Options, today: Na
             out.push_str("Habits:\n");
             for h in habits {
                 out.push_str(&format!(
-                    "- {}: {} of {} this week, week streak {}\n",
+                    "- [h:{}] {}: {} of {} this week, week streak {}\n",
+                    h.id,
                     sanitize(&h.name, TITLE_MAX),
                     h.week_count,
                     h.target_per_week,
@@ -1183,7 +1185,12 @@ pub fn sanitize(s: &str, max: usize) -> String {
     } else if t.starts_with('#') {
         t = format!("＃{}", t.trim_start_matches('#'));
     }
-    if t.starts_with("[t:") || t.starts_with("[g:") || t.starts_with("[r:") {
+    if t.starts_with("[t:")
+        || t.starts_with("[g:")
+        || t.starts_with("[r:")
+        || t.starts_with("[h:")
+        || t.starts_with("[m:")
+    {
         t = format!("‹{t}");
     }
     t

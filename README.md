@@ -64,6 +64,12 @@ Window size, position and the pin setting are saved by the app's UI framework in
 | `vector --import <file.json>` | Headless import into the active data dir, then exit. Same merge rules as Data → Import. |
 | `vector --import-todo <list.json>` | Same as Data → Import To Do list… (headless). |
 | `vector --handoff` | Print the current plan handoff Markdown to stdout (saved dialog options). Read-only: fails if the DB is missing or needs a migrate (open the app once first). `--out path.md` / `-o` writes a file instead and **overwrites without prompting**. |
+| `vector --version` / `-V` | Print `vector X.Y.Z` and exit (no GUI). |
+| `vector task done <id>` | Complete an open task by id (`t:123` or `123`). Mutating CLI commands take a coalesced snapshot under `backups/` (keep 20). |
+| `vector task add --title … --goal <id>` | Add a goal-linked task (`[--due]`, `[--priority]`, `[--json]`). |
+| `vector inbox add --title …` | Add an inbox task (no goal). |
+| `vector habit log <id>` | Ensure a habit is logged for today (`[--date]`, `[--json]`; idempotent). |
+| `vector metric log <id> <value>` | Append a metric entry (`[--note]`, `[--date]`, `[--json]`). |
 
 **Import** (Data screen) never deletes rows. Matching titles/names update existing goals and children; omitted, null, and blank/whitespace optional fields are preserved (not blanked); duplicate task titles inside one file keep the first; several open tasks with the same title under one goal are skipped. Anything removed from the JSON stays in the database. Renaming a goal in the file creates a new goal (no stable ids). Before each import of an on-disk database, Vector writes a `vector.db.bak-import-<timestamp>` backup and aborts if that fails.
 

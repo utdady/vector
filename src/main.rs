@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod cli;
 mod db;
 mod handoff;
 mod models;
@@ -299,12 +300,33 @@ fn import_file(db: &mut Db, path: &std::path::Path) -> Result<(String, Vec<Strin
 fn main() -> eframe::Result {
     install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let is_cli = args.iter().any(|a| {
-        matches!(a.as_str(), "--import" | "--import-todo" | "--handoff" | "--notify" | "--notify-test")
-            || a.starts_with("vector://")
-    });
+    // --version / -V must exit before eframe (and before DB open).
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        attach_parent_console();
+        cli_stdout(&format!("vector {}\n", env!("CARGO_PKG_VERSION")));
+        return Ok(());
+    }
+    let is_cli = cli::is_agent_cli(&args)
+        || args.iter().any(|a| {
+            matches!(a.as_str(), "--import" | "--import-todo" | "--handoff" | "--notify" | "--notify-test")
+                || a.starts_with("vector://")
+        });
     if is_cli {
         attach_parent_console();
+    }
+    if cli::is_agent_cli(&args) {
+        return match cli::run(&args) {
+            Ok(msg) => {
+                if !msg.is_empty() {
+                    cli_stdout(&msg);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                cli_stderr_line(&e);
+                std::process::exit(1)
+            }
+        };
     }
     if let Some(i) = args.iter().position(|a| a == "--import") {
         let result = match args.get(i + 1) {
