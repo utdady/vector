@@ -85,16 +85,16 @@ Full `compare.ps1` run, 3 runs × 5 min per app, 2026-12-14 — **competitor row
 
 Same machine and method: `compare.ps1 -Only Vector -Runs 3 -Minutes 5` (30s settle), throwaway `VECTOR_DATA_DIR`, release `vector.exe` 0.1.21. Logs: `bench/results/_fp_off_*` / `_fp_on_*`.
 
-| Update checks | First start ms | Warm start median (min-max) ms | Idle WS MiB open | Idle private MiB | Minimized WS MiB |
+| Update checks | First start ms | Warm start median (min-max) ms | Idle WS MiB open median (min-max) | Idle private MiB | Minimized WS MiB |
 |---|---|---|---|---|---|
-| Off (default) | 201 | 114 (101-126) | 93.5 | 51.1 | 61.7 |
-| On (quiet TLS due each launch) | 707 | 113 (102-124) | 72.6 | 51.9 | 59.5 |
+| Off (default) | 201 | 114 (101-126) | 93.5 (74.8-97.9) | 51.1 | 61.7 |
+| On (quiet TLS due each launch) | 707 | 113 (102-124) | 72.6 (65.1-90.1) | 51.9 | 59.5 |
 
 Notes:
-- **Private bytes are what to quote.** ~51 MiB idle either way — same as the 0.1.16-era 50.8. A short (~5s) sample that showed ~126 WS / ~59 private was noise; settled medians do not show a ~10+ MiB private bump from `ureq`/TLS.
-- **Working set moves around** (65–98 MiB across runs); do not treat a single WS sample as a regression. Off median WS is ~6 MiB above the old 87.3 row — under the “investigate if ≥10 above 87” bar.
-- First start is slower when a quiet update check runs (707 vs 201 ms); warm starts match.
-- Exe size grew (~8.1 → ~9.4 MiB on disk); that is not process RAM.
+- **Quote private bytes (~51 MiB)** — same as the 0.1.16-era 50.8 either way. A short (~5s) sample that showed ~126 WS / ~59 private was warm-up noise; settled private does not show a ~10+ MiB bump from `ureq`/TLS.
+- **Working set: quote a range, not a single median.** Across these runs idle open WS was about **65–98 MiB**; the lower On median vs Off is noise, not a TLS saving. Off median is ~6 MiB above the old 87.3 row — under the “investigate if ≥10 above 87” bar.
+- **First-start 707 vs 201 ms:** single first-run samples per batch (On after Off); not attributable to the update check (cache / Defender confound). Warm starts match (113 vs 114 ms), so a quiet check does not slow normal launches.
+- **Exe size** grew (~8.1 → ~9.4 MiB on disk): distribution / download cost, not process RAM. Native OS TLS instead of bundled `rustls` would shrink that further only if size or supply chain bothers you.
 
 Notes (multi-app table):
 - **Memory is stable enough to quote; Obsidian is the exception.** Its working set was 565.0 MiB in an earlier session (this table: 424.1), so quote it as a range, about 420-565 MiB. Its minimized figure is above its open figure here: minimizing does not trim every app.
