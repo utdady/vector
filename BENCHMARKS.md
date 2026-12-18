@@ -29,7 +29,7 @@ Scripts live in [`bench/`](bench/). Result CSVs go under `bench/results/` (gitig
 
 | CPU | RAM | OS | Power plan | Date | Vector |
 |---|---|---|---|---|---|
-| 12th Gen Intel Core i7-1255U | 15.7 GB | Windows 11 Home | Balanced | 2026-12-15 | 0.1.17 (tag `v0.1.17`) |
+| 12th Gen Intel Core i7-1255U | 15.7 GB | Windows 11 Home | Balanced | 2026-12-18 | 0.1.21 (tag `v0.1.21`; multi-app table below still from 0.1.16-era builds) |
 
 ## Scenarios and commands
 
@@ -71,23 +71,38 @@ cargo test --release perf_ -- --ignored --nocapture
 
 All tables below are **Windows 11 only** on the machine above. CI compiles on macOS/Linux; those platforms have no soak or compare numbers here yet.
 
-Full `compare.ps1` run, 3 runs × 5 min per app, 2026-12-14. Vector, Todoist, Obsidian and Microsoft To Do come from the full run (summary rows kept in `bench/results/_compare_full.log`; the per-run CSV from that run was overwritten by the Notion-only re-run). Notion comes from the clean Notion-only re-run, because its full-run row was interrupted. Minimized columns use `SC_MINIMIZE` + `IsIconic` and were verified in every run except Microsoft To Do (run 2), which suspends when minimized anyway.
+Full `compare.ps1` run, 3 runs × 5 min per app, 2026-12-14 — **competitor rows and the original Vector row measured on ~0.1.16 / 0.1.17 builds** (before handoff, MCP, mutex, timer-on-done, and `ureq`). Vector, Todoist, Obsidian and Microsoft To Do come from the full run (summary rows kept in `bench/results/_compare_full.log`; the per-run CSV from that run was overwritten by the Notion-only re-run). Notion comes from the clean Notion-only re-run, because its full-run row was interrupted. Minimized columns use `SC_MINIMIZE` + `IsIconic` and were verified in every run except Microsoft To Do (run 2), which suspends when minimized anyway.
 
 | App | First start ms | Warm start median (min-max) ms | Idle CPU % open / min | Idle WS MiB | Idle private MiB | Minimized WS MiB |
 |---|---|---|---|---|---|---|
-| Vector | 153 | 118 (110-125) | below resolution / below resolution | 87.3 | 50.8 | 64.4 |
+| Vector (0.1.16-era) | 153 | 118 (110-125) | below resolution / below resolution | 87.3 | 50.8 | 64.4 |
 | Microsoft To Do | 1702 | 1546 (1295-1797) | 0.028 / 0 | 203.9 | 108.4 | n/a (suspends) |
 | Obsidian | 1653 | 736 (663-808) | below resolution / 0.056 | 424.1 | 351.2 | 458.9 |
 | Todoist (MSIX) | 5592 | 4113 (3866-4360) | 1.77 / 1.77 | 962.1 | 598.0 | 917.6 |
 | Notion | 2447 | 1580 (1380-1780) | 0.14 / 0 | 1131.9 | 727.8 | 1123.1 |
 
+#### Vector 0.1.21 footprint re-check (2026-12-18)
+
+Same machine and method: `compare.ps1 -Only Vector -Runs 3 -Minutes 5` (30s settle), throwaway `VECTOR_DATA_DIR`, release `vector.exe` 0.1.21. Logs: `bench/results/_fp_off_*` / `_fp_on_*`.
+
+| Update checks | First start ms | Warm start median (min-max) ms | Idle WS MiB open | Idle private MiB | Minimized WS MiB |
+|---|---|---|---|---|---|
+| Off (default) | 201 | 114 (101-126) | 93.5 | 51.1 | 61.7 |
+| On (quiet TLS due each launch) | 707 | 113 (102-124) | 72.6 | 51.9 | 59.5 |
+
 Notes:
+- **Private bytes are what to quote.** ~51 MiB idle either way — same as the 0.1.16-era 50.8. A short (~5s) sample that showed ~126 WS / ~59 private was noise; settled medians do not show a ~10+ MiB private bump from `ureq`/TLS.
+- **Working set moves around** (65–98 MiB across runs); do not treat a single WS sample as a regression. Off median WS is ~6 MiB above the old 87.3 row — under the “investigate if ≥10 above 87” bar.
+- First start is slower when a quiet update check runs (707 vs 201 ms); warm starts match.
+- Exe size grew (~8.1 → ~9.4 MiB on disk); that is not process RAM.
+
+Notes (multi-app table):
 - **Memory is stable enough to quote; Obsidian is the exception.** Its working set was 565.0 MiB in an earlier session (this table: 424.1), so quote it as a range, about 420-565 MiB. Its minimized figure is above its open figure here: minimizing does not trim every app.
 - **Start times vary a lot between sessions, so there is no first-start claim.** Earlier batch: Vector first 993 / warm 102 ms, Obsidian first 613 / warm 511 ms. This batch: Vector first 153 / warm 118 ms, Obsidian first 1653 / warm 736 ms. Vector's *warm* start was lower than every competitor's in both batches. Store/AppsFolder starts (To Do, Todoist) include activation overhead. "Start" here is window-handle time, not first paint.
 - Process counts this batch (from full-run log / Notion re-run): Vector 1, To Do 1, Obsidian 4, Todoist 6, Notion 13.
 - Do **not** claim a 20-40 MiB RAM target.
 
-On this machine, in both batches, Vector's idle working set and private bytes were lower than every app tested: about 2× To Do, 5–7× Obsidian, 11× Todoist and 13–14× Notion (working set and private bytes). That claim is single-machine and method-bound: the competitors are cloud-synced apps with broader features, and datasets were not matched.
+On this machine, in both batches, Vector's idle working set and private bytes were lower than every app tested: about 2× To Do, 5–7× Obsidian, 11× Todoist and 13–14× Notion (working set and private bytes). That claim is single-machine and method-bound: the competitors are cloud-synced apps with broader features, and datasets were not matched. Re-check private on 0.1.21 still supports the ranking vs those competitor rows.
 
 ### Data scale (Vector)
 
