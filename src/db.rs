@@ -325,8 +325,18 @@ CREATE TABLE app_settings (
 );
 ";
 
+/// Audit marker: who created the row (`user` GUI/import, `agent` CLI/MCP). Distinct from `ext_source`.
+const SCHEMA_V15: &str = "
+ALTER TABLE tasks ADD COLUMN source TEXT NOT NULL DEFAULT 'user'
+    CHECK (source IN ('user','agent'));
+ALTER TABLE habit_logs ADD COLUMN source TEXT NOT NULL DEFAULT 'user'
+    CHECK (source IN ('user','agent'));
+ALTER TABLE metric_entries ADD COLUMN source TEXT NOT NULL DEFAULT 'user'
+    CHECK (source IN ('user','agent'));
+";
+
 /// The newest schema version this build can open.
-const LATEST_VERSION: i64 = 14;
+const LATEST_VERSION: i64 = 15;
 
 pub struct Db {
     pub conn: Connection,
@@ -531,7 +541,7 @@ const TASK_SELECT: &str = "SELECT id,goal_id,milestone_id,title,due_date,priorit
                     notes,due_time,remind_at,remind_offset_min,
                     (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id),
                     (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id AND s.done_at IS NOT NULL),
-                    ext_source,ext_id FROM tasks";
+                    ext_source,ext_id,source FROM tasks";
 
 /// Open tasks plus those completed in [?1, ?2). Shared by `list_cache_tasks` and the query-plan test.
 const CACHE_TASKS_SQL: &str = "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
@@ -539,7 +549,7 @@ const CACHE_TASKS_SQL: &str = "SELECT id,goal_id,milestone_id,title,due_date,pri
                     notes,due_time,remind_at,remind_offset_min,
                     (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id),
                     (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id AND s.done_at IS NOT NULL),
-                    ext_source,ext_id FROM tasks
+                    ext_source,ext_id,source FROM tasks
              WHERE done_at IS NULL OR (done_at >= ?1 AND done_at < ?2)
              ORDER BY done_at IS NOT NULL, due_date IS NULL, due_date,
              due_time IS NULL, due_time,
@@ -695,6 +705,9 @@ impl Db {
         }
         if version < 14 {
             conn.execute_batch(&format!("BEGIN; {SCHEMA_V14} PRAGMA user_version=14; COMMIT;"))?;
+        }
+        if version < 15 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V15} PRAGMA user_version=15; COMMIT;"))?;
         }
         Ok(Db { conn })
     }
@@ -876,19 +889,34 @@ impl Db {
 
     pub fn list_entries(&self, metric_id: i64) -> rusqlite::Result<Vec<MetricEntry>> {
         let mut st = self.conn.prepare(
-            "SELECT id,metric_id,date,value,note FROM metric_entries
+            "SELECT id,metric_id,date,value,note,source FROM metric_entries
              WHERE metric_id=?1 ORDER BY date, id",
         )?;
         let rows = st.query_map([metric_id], |r| {
-            Ok(MetricEntry { id: r.get(0)?, metric_id: r.get(1)?, date: r.get(2)?, value: r.get(3)?, note: r.get(4)? })
+            let source: String = r.get(5)?;
+            Ok(MetricEntry {
+                id: r.get(0)?,
+                metric_id: r.get(1)?,
+                date: r.get(2)?,
+                value: r.get(3)?,
+                note: r.get(4)?,
+                source: WriteSource::parse(&source),
+            })
         })?;
         rows.collect()
     }
 
-    pub fn add_entry(&self, metric_id: i64, date: NaiveDate, value: f64, note: Option<&str>) -> rusqlite::Result<()> {
+    pub fn add_entry(
+        &self,
+        metric_id: i64,
+        date: NaiveDate,
+        value: f64,
+        note: Option<&str>,
+        source: WriteSource,
+    ) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO metric_entries (metric_id,date,value,note) VALUES (?1,?2,?3,?4)",
-            params![metric_id, date.to_string(), value, note],
+            "INSERT INTO metric_entries (metric_id,date,value,note,source) VALUES (?1,?2,?3,?4,?5)",
+            params![metric_id, date.to_string(), value, note, source.as_str()],
         )?;
         Ok(())
     }
@@ -931,18 +959,23 @@ impl Db {
             self.conn.execute("DELETE FROM habit_logs WHERE habit_id=?1 AND date=?2", params![habit_id, d])?;
             Ok(false)
         } else {
-            self.conn.execute("INSERT INTO habit_logs (habit_id,date) VALUES (?1,?2)", params![habit_id, d])?;
+            self.conn.execute(
+                "INSERT INTO habit_logs (habit_id,date,source) VALUES (?1,?2,?3)",
+                params![habit_id, d, WriteSource::User.as_str()],
+            )?;
             Ok(true)
         }
     }
 
     /// Ensures a habit is logged for `date` (idempotent). Returns `true` if a new row was inserted.
-    pub fn ensure_habit_logged(&self, habit_id: i64, date: NaiveDate) -> rusqlite::Result<bool> {
+    pub fn ensure_habit_logged(&self, habit_id: i64, date: NaiveDate, source: WriteSource) -> rusqlite::Result<bool> {
         if self.habit_logged(habit_id, date)? {
             return Ok(false);
         }
-        self.conn
-            .execute("INSERT INTO habit_logs (habit_id,date) VALUES (?1,?2)", params![habit_id, date.to_string()])?;
+        self.conn.execute(
+            "INSERT INTO habit_logs (habit_id,date,source) VALUES (?1,?2,?3)",
+            params![habit_id, date.to_string(), source.as_str()],
+        )?;
         Ok(true)
     }
 
@@ -1014,6 +1047,7 @@ impl Db {
             step_done: r.get(17)?,
             ext_source: r.get(18)?,
             ext_id: r.get(19)?,
+            source: WriteSource::parse(&r.get::<_, String>(20)?),
         })
     }
 
@@ -1064,8 +1098,8 @@ impl Db {
     pub fn add_task(&self, t: &NewTask) -> rusqlite::Result<i64> {
         let priority = if t.priority.is_empty() { "medium" } else { t.priority.as_str() };
         self.conn.execute(
-            "INSERT INTO tasks (goal_id,milestone_id,title,due_date,priority,tags,notes,due_time,remind_at,remind_offset_min)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            "INSERT INTO tasks (goal_id,milestone_id,title,due_date,priority,tags,notes,due_time,remind_at,remind_offset_min,source)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
                 t.goal_id,
                 t.milestone_id,
@@ -1076,7 +1110,8 @@ impl Db {
                 t.notes,
                 t.due_time,
                 t.remind_at,
-                t.remind_offset_min
+                t.remind_offset_min,
+                t.source.as_str(),
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -2171,20 +2206,57 @@ mod tests {
     fn migrates_v13_to_v14_app_settings() {
         let path = std::env::temp_dir().join(format!("vector_v13_to_v14_{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        // Build a current DB, then rewind to v13 without app_settings and reopen.
+        // Build a current DB, then rewind to v13 without app_settings / v15 columns and reopen.
         {
             let db = Db::open(&path).unwrap();
-            db.conn.execute_batch("DROP TABLE app_settings; PRAGMA user_version=13;").unwrap();
+            db.conn
+                .execute_batch(
+                    "DROP TABLE app_settings;
+                     ALTER TABLE tasks DROP COLUMN source;
+                     ALTER TABLE habit_logs DROP COLUMN source;
+                     ALTER TABLE metric_entries DROP COLUMN source;
+                     PRAGMA user_version=13;",
+                )
+                .unwrap();
             drop(db);
         }
         let db = Db::open(&path).unwrap();
         let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 14);
+        assert_eq!(v, LATEST_VERSION);
         let n: i64 = db
             .conn
             .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='app_settings'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn migrates_v14_to_v15_write_source() {
+        let path = std::env::temp_dir().join(format!("vector_v14_to_v15_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let db = Db::open(&path).unwrap();
+            db.conn
+                .execute_batch(
+                    "ALTER TABLE tasks DROP COLUMN source;
+                     ALTER TABLE habit_logs DROP COLUMN source;
+                     ALTER TABLE metric_entries DROP COLUMN source;
+                     PRAGMA user_version=14;",
+                )
+                .unwrap();
+            drop(db);
+        }
+        let db = Db::open(&path).unwrap();
+        let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 15);
+        let id =
+            db.add_task(&NewTask { title: "agent".into(), source: WriteSource::Agent, ..Default::default() }).unwrap();
+        let t = db.list_tasks(true).unwrap().into_iter().find(|t| t.id == id).unwrap();
+        assert!(t.via_agent());
         drop(db);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));
@@ -2406,9 +2478,9 @@ mod tests {
         db.conn.execute("INSERT INTO habits (goal_id,name,target_per_week) VALUES (?1,'Run',3)", [g]).unwrap();
         let h = db.conn.last_insert_rowid();
         let day = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
-        assert!(db.ensure_habit_logged(h, day).unwrap());
+        assert!(db.ensure_habit_logged(h, day, WriteSource::User).unwrap());
         assert!(db.habit_logged(h, day).unwrap());
-        assert!(!db.ensure_habit_logged(h, day).unwrap());
+        assert!(!db.ensure_habit_logged(h, day, WriteSource::User).unwrap());
         assert!(db.habit_logged(h, day).unwrap());
     }
 
@@ -2534,8 +2606,8 @@ mod tests {
             .unwrap();
         let m = db.conn.last_insert_rowid();
         assert_eq!(db.goal_progress(g).unwrap(), Some(0.0)); // metric takes over; no entries yet
-        db.add_entry(m, date("2026-12-01"), 2.0, None).unwrap();
-        db.add_entry(m, date("2026-12-02"), 4.0, None).unwrap();
+        db.add_entry(m, date("2026-12-01"), 2.0, None, WriteSource::User).unwrap();
+        db.add_entry(m, date("2026-12-02"), 4.0, None, WriteSource::User).unwrap();
         assert_eq!(db.latest_value(m).unwrap(), Some(4.0));
         assert_eq!(db.goal_progress(g).unwrap(), Some(0.4));
     }

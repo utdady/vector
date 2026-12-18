@@ -229,6 +229,7 @@ pub struct TaskIn {
     pub step_total: i64,
     pub remind_at: Option<String>,
     pub recurrence_id: Option<i64>,
+    pub via_agent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -454,6 +455,7 @@ pub fn assemble(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
             continue; // drop ancient completions
         }
         let due_date = t.due_date.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+        let via_agent = t.via_agent();
         out.tasks.push(TaskIn {
             id: t.id,
             goal_id: t.goal_id,
@@ -469,6 +471,7 @@ pub fn assemble(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
             step_total: t.step_total,
             remind_at: t.remind_at,
             recurrence_id: t.recurrence_id,
+            via_agent,
         });
     }
     for r in db.list_recurrences().map_err(|e| e.to_string())? {
@@ -1066,6 +1069,9 @@ fn write_task_inline(out: &mut String, t: &TaskIn, opts: &Options, goal_title: &
     if let Some(until) = t.snooze_until.as_deref().filter(|s| !s.is_empty()) {
         out.push_str(&format!(" | snoozed until {}", sanitize(until, 32)));
     }
+    if t.via_agent {
+        out.push_str(" | via agent");
+    }
 }
 
 impl TaskIn {
@@ -1304,6 +1310,7 @@ mod tests {
                     step_total: 0,
                     remind_at: None,
                     recurrence_id: None,
+                    via_agent: false,
                 },
                 TaskIn {
                     id: 44,
@@ -1320,6 +1327,7 @@ mod tests {
                     step_total: 0,
                     remind_at: None,
                     recurrence_id: None,
+                    via_agent: false,
                 },
                 TaskIn {
                     id: 52,
@@ -1336,6 +1344,7 @@ mod tests {
                     step_total: 3,
                     remind_at: None,
                     recurrence_id: None,
+                    via_agent: false,
                 },
                 TaskIn {
                     id: 53,
@@ -1352,6 +1361,7 @@ mod tests {
                     step_total: 0,
                     remind_at: None,
                     recurrence_id: None,
+                    via_agent: false,
                 },
                 TaskIn {
                     id: 57,
@@ -1368,6 +1378,7 @@ mod tests {
                     step_total: 0,
                     remind_at: None,
                     recurrence_id: None,
+                    via_agent: false,
                 },
                 TaskIn {
                     id: 60,
@@ -1384,6 +1395,7 @@ mod tests {
                     step_total: 0,
                     remind_at: None,
                     recurrence_id: None,
+                    via_agent: false,
                 },
                 TaskIn {
                     id: 70,
@@ -1400,6 +1412,7 @@ mod tests {
                     step_total: 0,
                     remind_at: None,
                     recurrence_id: None,
+                    via_agent: false,
                 },
                 TaskIn {
                     id: 75,
@@ -1416,6 +1429,7 @@ mod tests {
                     step_total: 0,
                     remind_at: None,
                     recurrence_id: None,
+                    via_agent: false,
                 },
                 TaskIn {
                     id: 38,
@@ -1432,6 +1446,7 @@ mod tests {
                     step_total: 0,
                     remind_at: None,
                     recurrence_id: None,
+                    via_agent: false,
                 },
             ],
             recurrences: vec![RecurrenceIn {
@@ -1536,6 +1551,7 @@ mod tests {
                 step_total: 0,
                 remind_at: None,
                 recurrence_id: None,
+                via_agent: false,
             });
         }
         let text = build(&input, &week_opts(), fixed_now());
@@ -1595,6 +1611,7 @@ mod tests {
             step_total: 0,
             remind_at: None,
             recurrence_id: None,
+            via_agent: false,
         });
         input.habits.push(HabitIn {
             id: 98,
@@ -1667,6 +1684,7 @@ mod tests {
                 step_total: 0,
                 remind_at: None,
                 recurrence_id: None,
+                via_agent: false,
             });
         }
         let text = build(&input, &week_opts(), fixed_now());
@@ -1721,6 +1739,7 @@ mod tests {
             step_total: 0,
             remind_at: None,
             recurrence_id: None,
+            via_agent: false,
         });
         let text = build(&input, &week_opts(), fixed_now());
         assert!(text.contains("1 task skipped (goal not found)"), "{text}");
@@ -1831,6 +1850,7 @@ mod tests {
             step_total: 0,
             remind_at: None,
             recurrence_id: None,
+            via_agent: false,
         });
         let mut opts = week_opts();
         opts.include_completed = false;

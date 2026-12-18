@@ -1167,7 +1167,7 @@ fn log_metric(app: &mut App, ctx: &egui::Context, mut st: LogMetricState) -> Opt
 
     if let Some((id, v, note)) = save {
         let today = app.cache.today;
-        app.run(|db| db.add_entry(id, today, v, note.as_deref()));
+        app.run(|db| db.add_entry(id, today, v, note.as_deref(), crate::models::WriteSource::User));
         return None;
     }
     Some(st)
@@ -1216,6 +1216,7 @@ fn new_task_from_quickadd(parsed: &quickadd::Parsed, goal: Option<i64>, st: &Qui
         due_time,
         remind_at,
         remind_offset_min,
+        source: crate::models::WriteSource::User,
     }
 }
 
@@ -1329,6 +1330,7 @@ mod tests {
             step_done: 0,
             ext_source: None,
             ext_id: None,
+            source: crate::models::WriteSource::User,
         }
     }
 

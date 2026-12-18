@@ -112,6 +112,9 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
             if timing {
                 theme::pill(ui, "timing", theme::TEAL);
             }
+            if t.via_agent() {
+                theme::pill(ui, "via agent", theme::TEXT_2);
+            }
             if t.has_notes() {
                 theme::pill(ui, "note", theme::TEXT_2);
             }

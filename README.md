@@ -73,7 +73,7 @@ Window size, position and the pin setting are saved by the app's UI framework in
 | `vector habit log <id>` | Ensure a habit is logged for today (`[--date]`, `[--json]`; idempotent). |
 | `vector metric log <id> <value>` | Append a metric entry (`[--note]`, `[--date]`, `[--json]`). |
 
-`vector task done` also stops and saves a running timer on that task (the result includes `timer_saved_minutes`).
+`vector task done` also stops and saves a running timer on that task (the result includes `timer_saved_minutes`). Agent creates (`task add`, `inbox add`, `habit log`, `metric log`) store a `source=agent` marker (schema V15); the UI and handoff show **via agent** on those tasks.
 
 **MCP client config** (replace the path; add `"--read-only"` to `args` for a read-only server). Writes go straight to the live database and show up in the app when you refocus its window.
 

@@ -1074,6 +1074,7 @@ mod tests {
             step_done: 0,
             ext_source: None,
             ext_id: None,
+            source: crate::models::WriteSource::User,
         }
     }
 

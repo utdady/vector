@@ -128,6 +128,35 @@ pub struct Metric {
     pub direction: String,
 }
 
+/// Who created a task / habit log / metric entry. Agent CLI and MCP set [`WriteSource::Agent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WriteSource {
+    #[default]
+    User,
+    Agent,
+}
+
+impl WriteSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WriteSource::User => "user",
+            WriteSource::Agent => "agent",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        if raw.eq_ignore_ascii_case("agent") {
+            WriteSource::Agent
+        } else {
+            WriteSource::User
+        }
+    }
+
+    pub fn is_agent(self) -> bool {
+        matches!(self, WriteSource::Agent)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetricEntry {
     pub id: i64,
@@ -135,6 +164,7 @@ pub struct MetricEntry {
     pub date: String,
     pub value: f64,
     pub note: Option<String>,
+    pub source: WriteSource,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -169,11 +199,17 @@ pub struct Task {
     pub step_done: i64,
     pub ext_source: Option<String>,
     pub ext_id: Option<String>,
+    /// `user` (GUI / import) or `agent` (CLI / MCP).
+    pub source: WriteSource,
 }
 
 impl Task {
     pub fn has_notes(&self) -> bool {
         !self.notes.trim().is_empty()
+    }
+
+    pub fn via_agent(&self) -> bool {
+        self.source.is_agent()
     }
 }
 
@@ -189,6 +225,7 @@ pub struct NewTask {
     pub due_time: Option<String>,
     pub remind_at: Option<String>,
     pub remind_offset_min: Option<i64>,
+    pub source: WriteSource,
 }
 
 #[derive(Debug, Clone, PartialEq)]

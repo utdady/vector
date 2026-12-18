@@ -4,7 +4,7 @@
 use chrono::{Local, NaiveDate};
 
 use crate::db::{self, Db};
-use crate::models::NewTask;
+use crate::models::{NewTask, WriteSource};
 
 pub const USAGE: &str = "\
 usage:
@@ -318,6 +318,7 @@ fn task_add(db: &Db, args: &[String], json: bool, inbox: bool) -> Result<String,
             title: title.clone(),
             due_date: due.clone(),
             priority: priority.into(),
+            source: WriteSource::Agent,
             ..Default::default()
         })
         .map_err(db::format_db_error)?;
@@ -350,7 +351,7 @@ fn habit_log(db: &Db, id: i64, date: NaiveDate, json: bool) -> Result<String, St
         };
     }
     backup(db)?;
-    let inserted = db.ensure_habit_logged(id, date).map_err(db::format_db_error)?;
+    let inserted = db.ensure_habit_logged(id, date, WriteSource::Agent).map_err(db::format_db_error)?;
     if json {
         Ok(format!(
             "{{\"ok\":true,\"action\":\"habit.log\",\"id\":{id},\"date\":\"{date}\",\"inserted\":{}}}\n",
@@ -366,7 +367,7 @@ fn metric_log(db: &Db, id: i64, date: NaiveDate, value: f64, note: Option<&str>,
         return Err(format!("metric m:{id} not found"));
     }
     backup(db)?;
-    db.add_entry(id, date, value, note).map_err(db::format_db_error)?;
+    db.add_entry(id, date, value, note, WriteSource::Agent).map_err(db::format_db_error)?;
     if json {
         let note_json =
             note.map(|n| serde_json::to_string(n).unwrap_or_else(|_| "null".into())).unwrap_or_else(|| "null".into());

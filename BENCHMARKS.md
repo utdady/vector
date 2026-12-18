@@ -92,7 +92,7 @@ Same machine and method: `compare.ps1 -Only Vector -Runs 3 -Minutes 5` (30s sett
 
 Notes:
 - **Quote private bytes (~51 MiB)** — same as the 0.1.16-era 50.8 either way. A short (~5s) sample that showed ~126 WS / ~59 private was warm-up noise; settled private does not show a ~10+ MiB bump from `ureq`/TLS.
-- **Working set: quote a range, not a single median.** Across these runs idle open WS was about **65–98 MiB**; the lower On median vs Off is noise, not a TLS saving. Off median is ~6 MiB above the old 87.3 row — under the “investigate if ≥10 above 87” bar.
+- **Working set: quote a range, not a single median.** Across these runs idle open WS was about **65–98 MiB**. The Off/On medians barely overlap (74.8–97.9 vs 65.1–90.1); do **not** claim that update checks lower memory — only that **private bytes are unchanged**. Off median is ~6 MiB above the old 87.3 row — under the “investigate if ≥10 above 87” bar.
 - **First-start 707 vs 201 ms:** single first-run samples per batch (On after Off); not attributable to the update check (cache / Defender confound). Warm starts match (113 vs 114 ms), so a quiet check does not slow normal launches.
 - **Exe size** grew (~8.1 → ~9.4 MiB on disk): distribution / download cost, not process RAM. Native OS TLS instead of bundled `rustls` would shrink that further only if size or supply chain bothers you.
 
