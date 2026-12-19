@@ -455,7 +455,14 @@ fn main() -> eframe::Result {
             let (db, warning) = open_db();
             let mut app = app::App::new(db, warning);
             app.pinned = cc.storage.is_some_and(|s| s.get_string(app::PINNED_KEY).as_deref() == Some("true"));
-            // Focus mode is restored after the window exists so AlwaysOnTop and size apply.
+            if let Some(s) = cc.storage {
+                let parse = |k: &str| s.get_string(k).and_then(|v| v.parse::<f32>().ok());
+                if let (Some(w), Some(h)) = (parse(app::FULL_W_KEY), parse(app::FULL_H_KEY)) {
+                    app.restore_full_geom(egui::vec2(w, h), parse(app::FULL_X_KEY).zip(parse(app::FULL_Y_KEY)));
+                }
+            }
+            // Size / AlwaysOnTop / right-edge snap apply on the first frames (viewport cmds
+            // from this callback are often dropped; eframe may also restore a compact rect).
             let want_focus = cc.storage.is_some_and(|s| s.get_string(app::FOCUS_KEY).as_deref() == Some("true"));
             if want_focus {
                 app.set_focus_mode(&cc.egui_ctx, true);

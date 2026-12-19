@@ -89,15 +89,17 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
         let id = ui.id().with(("task", t.id));
         let hov_id = id.with("hover");
         // Hover state from the previous frame decides whether row actions are shown.
+        // Compact My Day is ~380px: Timer/Schedule/Details/Delete overflow onto the checkbox
+        // (To Do compact is checkbox + title only). Keyboard Space / T / S / Enter still work.
         let hovered_before = ui.data(|d| d.get_temp::<bool>(hov_id)).unwrap_or(false);
-        let show_actions = !opts.overlay_open && (hovered_before || is_sel);
+        let show_actions = !opts.focus_mode && !opts.overlay_open && (hovered_before || is_sel);
         let was_done = t.done_at.is_some();
         let mut done = was_done;
         let timing = cache.timer.as_ref().is_some_and(|a| a.task_id == Some(t.id));
         let area =
             t.goal_id.and_then(|gid| cache.goals.iter().find(|g| g.goal.id == gid)).map(|g| g.goal.category.as_str());
-        // Full view always reserves the slot; My Day only while actions are visible.
-        let reserve_actions = show_actions || !opts.focus_mode;
+        // Full view always reserves the slot so due labels don't jump; My Day never shows the strip.
+        let reserve_actions = !opts.focus_mode;
 
         let resp = theme::task_row(ui, id, &t.title, &mut done, is_sel, |ui| {
             // Right to left: area at the edge, then priority / due, then the actions slot.

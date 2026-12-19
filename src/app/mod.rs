@@ -377,6 +377,10 @@ pub struct App {
     pub focus_mode: bool,
     /// Inner size before entering focus mode, restored on exit.
     full_inner: Option<egui::Vec2>,
+    /// Outer position before entering focus mode, restored on exit (compact snaps to the right).
+    full_outer: Option<egui::Pos2>,
+    /// eframe persistence can restore a compact rect after quit; first frames clamp / re-snap.
+    geom_ready: bool,
     was_focused: bool,
     /// Once we have logged a close request to `sessions.log`, stay quiet.
     close_logged: bool,
@@ -405,11 +409,22 @@ pub const PINNED_KEY: &str = "pinned";
 
 /// Storage key for `App::focus_mode`.
 pub const FOCUS_KEY: &str = "focus_mode";
+/// Last full-view inner size — eframe's window rect is the compact size if we quit from My Day.
+pub const FULL_W_KEY: &str = "full_w";
+pub const FULL_H_KEY: &str = "full_h";
+pub const FULL_X_KEY: &str = "full_x";
+pub const FULL_Y_KEY: &str = "full_y";
 
 /// Default minimum for the full app. Focus mode temporarily lowers this so 380px can stick.
 pub const FULL_MIN: [f32; 2] = [900.0, 560.0];
 const FOCUS_MIN: [f32; 2] = [320.0, 400.0];
 const FOCUS_SIZE: [f32; 2] = [380.0, 560.0];
+const COMPACT_MARGIN: f32 = 16.0;
+
+/// Top-right of the monitor (Microsoft To Do compact sits on the right, not the left).
+pub fn compact_right_pos(monitor: egui::Vec2, size: egui::Vec2, margin: f32) -> egui::Pos2 {
+    egui::pos2((monitor.x - size.x - margin).max(margin), margin)
+}
 
 /// Windows draws its own caption buttons and resize edges on a borderless window. macOS and
 /// Linux keep the native frame (winit can't start an edge-resize drag everywhere), so the
@@ -453,6 +468,8 @@ impl App {
             pinned: false,
             focus_mode: false,
             full_inner: None,
+            full_outer: None,
+            geom_ready: false,
             was_focused: true,
             close_logged: false,
             update_check_enabled: false,
@@ -582,25 +599,35 @@ impl App {
         }
     }
 
+    /// Load the last full-view size/position from eframe storage (used if persistence restored a compact rect).
+    pub fn restore_full_geom(&mut self, size: egui::Vec2, pos: Option<(f32, f32)>) {
+        self.full_inner = Some(size);
+        self.full_outer = pos.map(|(x, y)| egui::pos2(x, y));
+    }
+
     /// Compact My Day: narrow always-on-top window with today's list. Pin and focus are exclusive.
     pub fn set_focus_mode(&mut self, ctx: &egui::Context, on: bool) {
         if on == self.focus_mode {
             return;
         }
         if on {
-            let size = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
-            self.full_inner = size;
+            let (size, outer) = ctx.input(|i| {
+                let v = i.viewport();
+                (v.inner_rect.map(|r| r.size()), v.outer_rect.map(|r| r.min))
+            });
+            // Startup may restore a compact rect (or no rect yet). Keep the saved full geom then.
+            if let Some(sz) = size {
+                if sz.x + 0.5 >= FULL_MIN[0] && sz.y + 0.5 >= FULL_MIN[1] {
+                    self.full_inner = Some(sz);
+                    self.full_outer = outer;
+                }
+            }
             if self.pinned {
                 self.pinned = false;
             }
             self.focus_mode = true;
             self.goto(Screen::Today);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
-            // Min must drop before InnerSize, or the 900px full-app floor blocks compact width.
-            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(FOCUS_MIN[0], FOCUS_MIN[1])));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(FOCUS_SIZE[0], FOCUS_SIZE[1])));
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title("My Day".into()));
+            self.apply_compact_viewport(ctx);
         } else {
             self.focus_mode = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
@@ -608,7 +635,55 @@ impl App {
             let size = self.full_inner.take().unwrap_or(egui::vec2(1180.0, 700.0));
             let size = egui::vec2(size.x.max(FULL_MIN[0]), size.y.max(FULL_MIN[1]));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            if let Some(pos) = self.full_outer.take() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Title("Vector".into()));
+        }
+    }
+
+    fn apply_compact_viewport(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+        // Min must drop before InnerSize, or the 900px full-app floor blocks compact width.
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(FOCUS_MIN[0], FOCUS_MIN[1])));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(FOCUS_SIZE[0], FOCUS_SIZE[1])));
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title("My Day".into()));
+        if let Some(mon) = ctx.input(|i| i.viewport().monitor_size) {
+            let pos = compact_right_pos(mon, egui::vec2(FOCUS_SIZE[0], FOCUS_SIZE[1]), COMPACT_MARGIN);
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+        }
+    }
+
+    /// Persistence may restore a My Day rect while the UI is full (or the reverse). Clamp on the
+    /// first frames once the viewport reports a size.
+    fn apply_startup_geometry(&mut self, ctx: &egui::Context) {
+        if self.geom_ready {
+            return;
+        }
+        let (size, monitor) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.inner_rect.map(|r| r.size()), v.monitor_size)
+        });
+        let Some(size) = size else {
+            return;
+        };
+        if self.focus_mode {
+            self.apply_compact_viewport(ctx);
+            if monitor.is_some() {
+                self.geom_ready = true;
+            }
+        } else {
+            if size.x + 0.5 < FULL_MIN[0] || size.y + 0.5 < FULL_MIN[1] {
+                let restore = self.full_inner.unwrap_or(egui::vec2(1180.0, 700.0));
+                let restore = egui::vec2(restore.x.max(FULL_MIN[0]), restore.y.max(FULL_MIN[1]));
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(FULL_MIN[0], FULL_MIN[1])));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(restore));
+                if let Some(pos) = self.full_outer {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                }
+            }
+            self.geom_ready = true;
         }
     }
 
@@ -996,6 +1071,19 @@ impl eframe::App for App {
         if !self.blocked {
             self.poll_external_db_changes(ctx);
         }
+        self.apply_startup_geometry(ctx);
+        if !self.focus_mode && self.geom_ready {
+            let (size, outer) = ctx.input(|i| {
+                let v = i.viewport();
+                (v.inner_rect.map(|r| r.size()), v.outer_rect.map(|r| r.min))
+            });
+            if let Some(sz) = size {
+                if sz.x + 0.5 >= FULL_MIN[0] && sz.y + 0.5 >= FULL_MIN[1] {
+                    self.full_inner = Some(sz);
+                    self.full_outer = outer;
+                }
+            }
+        }
         self.sync_window_level(ctx);
         if !self.blocked {
             self.handle_keys(ctx);
@@ -1036,6 +1124,14 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(PINNED_KEY, self.pinned.to_string());
         storage.set_string(FOCUS_KEY, self.focus_mode.to_string());
+        if let Some(sz) = self.full_inner {
+            storage.set_string(FULL_W_KEY, sz.x.to_string());
+            storage.set_string(FULL_H_KEY, sz.y.to_string());
+        }
+        if let Some(pos) = self.full_outer {
+            storage.set_string(FULL_X_KEY, pos.x.to_string());
+            storage.set_string(FULL_Y_KEY, pos.y.to_string());
+        }
         // Esc / backdrop persist via on_close; quitting with the dialog open must too.
         if let Overlay::Handoff(st) = &self.overlay {
             let _ = crate::handoff::save_options(&self.db, st.options());
@@ -1051,6 +1147,14 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_snaps_to_the_right_edge() {
+        let pos = compact_right_pos(egui::vec2(1920.0, 1080.0), egui::vec2(380.0, 560.0), 16.0);
+        assert_eq!(pos, egui::pos2(1920.0 - 380.0 - 16.0, 16.0));
+        let tiny = compact_right_pos(egui::vec2(200.0, 200.0), egui::vec2(380.0, 560.0), 16.0);
+        assert_eq!(tiny.x, 16.0);
+    }
 
     fn task(id: i64, goal: Option<i64>, due: Option<&str>, done: Option<&str>) -> Task {
         Task {
