@@ -1,7 +1,7 @@
 ---
 vector_handoff: 1
 generated: 2026-12-15T09:12:00+01:00
-generator: Vector 0.1.21
+generator: Vector 0.1.22
 scope: week
 window: 2026-12-15..2026-12-20
 today: 2026-12-15 (Tue)

@@ -73,7 +73,9 @@ Window size, position and the pin setting are saved by the app's UI framework in
 | `vector habit log <id>` | Ensure a habit is logged for today (`[--date]`, `[--json]`; idempotent). |
 | `vector metric log <id> <value>` | Append a metric entry (`[--note]`, `[--date]`, `[--json]`). |
 
-`vector task done` also stops and saves a running timer on that task (the result includes `timer_saved_minutes`). Agent creates (`task add`, `inbox add`, `habit log`, `metric log`) store a `source=agent` marker (schema V15); the UI and handoff show **via agent** on those tasks.
+`vector task done` also stops and saves a running timer on that task (the result includes `timer_saved_minutes`). Agent creates (`task add`, `inbox add`, `habit log`, `metric log`) store a `source=agent` marker (schema V15). The UI and handoff show **via agent** on those rows; the marker means **created by** an agent, and later edits do not clear it.
+
+`--handoff` and MCP `handoff` are read-only and refuse a database that still needs a migrate (`open the Vector app once to migrate`). CLI and MCP writes open the file and migrate it. A database migrated by this build will not open in older Vector releases (the schema guard refuses it).
 
 **MCP client config** (replace the path; add `"--read-only"` to `args` for a read-only server). Writes go straight to the live database and show up in the app when you refocus its window.
 
