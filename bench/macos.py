@@ -267,7 +267,11 @@ def measure_window(root: int, seconds: float, interval: float) -> WindowStats:
     max_procs = 0
     for _ in range(n):
         time.sleep(interval)
+        if read_ps(root) is None:
+            raise RuntimeError("Vector exited during sampling")
         cpu, rss, foot, procs = sample_tree(root)
+        if procs == 0:
+            raise RuntimeError("Vector exited during sampling")
         now = time.time()
         dt = now - prev_t
         if prev_cpu is not None and dt > 0:
@@ -411,6 +415,8 @@ def cmd_measure(args: argparse.Namespace) -> int:
                 print("warning: minimize failed", file=sys.stderr)
         print(f"Settling for {args.settle}s ({label})...", flush=True)
         time.sleep(args.settle)
+        if proc.poll() is not None:
+            raise RuntimeError(f"Vector exited during settle (code {proc.returncode})")
         stats = measure_window(proc.pid, args.minutes * 60, args.interval)
         row = {
             "label": label,
@@ -493,6 +499,8 @@ def cmd_timer(args: argparse.Namespace) -> int:
             print(f"== s4 run {run}/{args.runs}", flush=True)
             if run == 1:
                 time.sleep(args.settle)
+            if proc.poll() is not None:
+                raise RuntimeError(f"Vector exited during S4 (code {proc.returncode})")
             stats = measure_window(proc.pid, args.minutes * 60, args.interval)
             row = {
                 "label": f"s4-r{run}",
@@ -523,11 +531,14 @@ def cmd_timer(args: argparse.Namespace) -> int:
 
 
 def sizes_for(task_count: int) -> tuple[int, int]:
+    """Return (goals, tasks_per_goal) whose product equals task_count."""
     if task_count <= 0:
         return 0, 0
-    if task_count <= 1000:
+    if task_count <= 1000 and task_count % 10 == 0:
         return 10, task_count // 10
-    return 50, task_count // 50
+    if task_count > 1000 and task_count % 50 == 0:
+        return 50, task_count // 50
+    return 1, task_count
 
 
 def cmd_scale(args: argparse.Namespace) -> int:
@@ -550,13 +561,17 @@ def cmd_scale(args: argparse.Namespace) -> int:
         if task_count > 0:
             goals, per = sizes_for(task_count)
             template = data_dir / "seed.json"
-            write_template(template, goals, per, due_today=False)
+            wrote = write_template(template, goals, per, due_today=False)
+            if wrote != task_count:
+                raise RuntimeError(f"seed wrote {wrote} tasks, expected {task_count}")
             import_s = import_template(exe, data_dir, template)
         runs = []
         for run in range(1, args.runs + 1):
             print(f"== {task_count} tasks, run {run}/{args.runs}", flush=True)
             proc, start_ms = start_and_wait(exe, data_dir)
             time.sleep(args.settle)
+            if proc.poll() is not None:
+                raise RuntimeError(f"Vector exited during settle (code {proc.returncode})")
             stats = measure_window(proc.pid, args.minutes * 60, args.interval)
             kill_tree(children_pids(proc.pid))
             time.sleep(2)
@@ -604,7 +619,9 @@ def cmd_inbox(args: argparse.Namespace) -> int:
     data_dir.mkdir(parents=True)
     goals, per = sizes_for(args.tasks)
     template = data_dir / "inbox.json"
-    write_template(template, goals, per, due_today=True)
+    wrote = write_template(template, goals, per, due_today=True)
+    if wrote != args.tasks:
+        raise RuntimeError(f"seed wrote {wrote} tasks, expected {args.tasks}")
     print(f"Seeding {args.tasks} tasks (all due today)...", flush=True)
     import_template(exe, data_dir, template)
     today = datetime.now().date().isoformat()
@@ -619,6 +636,8 @@ def cmd_inbox(args: argparse.Namespace) -> int:
         print(f"Run {run}/{args.runs} Inbox@{args.tasks}...", flush=True)
         proc, start_ms = start_and_wait(exe, data_dir, "inbox")
         time.sleep(args.settle)
+        if proc.poll() is not None:
+            raise RuntimeError(f"Vector exited during settle (code {proc.returncode})")
         stats = measure_window(proc.pid, args.minutes * 60, 5)
         kill_tree(children_pids(proc.pid))
         time.sleep(2)
