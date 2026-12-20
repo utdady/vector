@@ -216,9 +216,19 @@ Same ballpark as default-view 10k (112.7 RSS / 41.9 footprint).
 
 ### S5 soak
 
-Smoke (`--hours 0.05 --minimize`): 4 samples, RSS 107.2 MiB, footprint 40.8 then 40.8, slope 0, no growth.
+Smoke (`--hours 0.05 --minimize`): 4 samples, RSS 107.2 MiB, footprint 40.8, slope 0, no growth.
 
-The 8-hour minimized soak was started after that smoke on the same machine. Its summary belongs in this section when the series finishes.
+A full 8-hour minimized soak did not finish on this VM. The machine rebooted during the long runs (`kern.boottime` moved; `sessions.log` has `start` only and no `crash.log`). The longest uninterrupted series is **7.09 hours**.
+
+| Hours | Interval | First RSS / footprint MiB | Last RSS / footprint MiB | Peak RSS / footprint | Footprint slope MiB/h | Grew? | Series |
+|---|---|---|---|---|---|---|---|
+| 0.05 smoke | 1 min | 107.2 / 40.8 | 107.2 / 40.8 | 107.2 / 40.8 | 0 | no | smoke |
+| 2.89 (reboot) | 1 min | 107.1 / 40.7 | 107.0 / 38.3 | 107.2 / 40.8 | 0 | no | first 8 h attempt, cut by reboot |
+| **7.09 (reboot)** | 1 min | 107.2 / 40.6 | 107.0 / 38.6 | 107.2 / 40.6 | **−0.37** | **no** | longest series; VM reboot ~7.1 h |
+| 0.18 (reboot) | 1 min | 106.8 / 40.7 | 106.8 / 40.8 | 106.8 / 40.8 | 0 | no | retry cut by reboot |
+| 0.18 (reboot) | 1 min | 107.0 / 40.7 | 107.1 / 40.7 | 107.1 / 40.7 | 0 | no | later retry cut by reboot |
+
+On the 7.09 h series, footprint slope uses samples after the first 10% warm-up. RSS stayed within 106.9–107.2 MiB. Footprint ended 2.0 MiB below the warm-up sample. That is flat-to-down, not growth. Do not quote an 8-hour Mac soak from this VM.
 
 ### S7 closed app
 
