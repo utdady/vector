@@ -2,6 +2,15 @@ const RELEASES_URL = "https://api.github.com/repos/utdady/vector/releases?per_pa
 const RELEASES_PAGE = "https://github.com/utdady/vector/releases";
 const REPO_PREFIX = "https://github.com/utdady/vector";
 
+function isRepoUrl(url) {
+  return (
+    url === REPO_PREFIX ||
+    url.startsWith(REPO_PREFIX + "/") ||
+    url.startsWith(REPO_PREFIX + "?") ||
+    url.startsWith(REPO_PREFIX + "#")
+  );
+}
+
 function formatDate(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
@@ -20,7 +29,7 @@ function appendInline(parent, text) {
     if (match.index > cursor) parent.append(text.slice(cursor, match.index));
     const token = match[0];
     const markdownLink = token.match(/^\[([^\]]+)\]\((https:\/\/[^)]+)\)$/);
-    if (markdownLink && markdownLink[2].startsWith(REPO_PREFIX)) {
+    if (markdownLink && isRepoUrl(markdownLink[2])) {
       const link = document.createElement("a");
       link.href = markdownLink[2];
       link.textContent = markdownLink[1];
@@ -35,11 +44,15 @@ function appendInline(parent, text) {
       parent.append(code);
     } else if (token.startsWith(REPO_PREFIX)) {
       const href = token.replace(/[),.;]+$/, "");
-      const link = document.createElement("a");
-      link.href = href;
-      link.textContent = href.replaceAll("/", "/\u200b");
-      parent.append(link);
-      if (href.length < token.length) parent.append(token.slice(href.length));
+      if (isRepoUrl(href)) {
+        const link = document.createElement("a");
+        link.href = href;
+        link.textContent = href.replaceAll("/", "/\u200b");
+        parent.append(link);
+        if (href.length < token.length) parent.append(token.slice(href.length));
+      } else {
+        parent.append(token);
+      }
     } else {
       parent.append(token);
     }
@@ -99,7 +112,7 @@ async function loadLatestVersion() {
     const release = await response.json();
     if (release.tag_name) target.textContent = release.tag_name;
   } catch (_error) {
-    target.textContent = "the latest GitHub release";
+    // Keep the tag already written in the HTML.
   }
 }
 
@@ -135,7 +148,7 @@ async function loadChangelog() {
         article.querySelector(".meta").textContent = `${label} · ${formatDate(release.published_at)}`;
         article.insertBefore(renderNotes(release.body), article.lastElementChild);
         const link = article.querySelector(".release-link");
-        link.href = release.html_url || RELEASES_PAGE;
+        link.href = isRepoUrl(release.html_url || "") ? release.html_url : RELEASES_PAGE;
         link.textContent = "Release page";
         return article;
       }),

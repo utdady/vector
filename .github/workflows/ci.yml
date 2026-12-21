@@ -63,3 +63,19 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
       - run: cargo check --locked
       - run: cargo check --locked --manifest-path apple/Cargo.toml
+
+  site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check the static site files
+        run: |
+          test -f site/wrangler.jsonc
+          test -f site/public/index.html
+          test -f site/public/download/index.html
+          test -f site/public/changelog/index.html
+          test -f site/public/404.html
+          test -f site/public/styles.css
+          test -f site/public/site.js
+          test -f site/public/assets/icon.png
+          node --check site/public/site.js
