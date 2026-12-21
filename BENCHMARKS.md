@@ -12,7 +12,8 @@ Scripts live in [`bench/`](bench/). Result CSVs go under `bench/results/` (gitig
 | `scale.ps1` | Windows (0 / 1k / 10k / 50k via `VECTOR_DATA_DIR` + `--import`) |
 | `inbox-at.ps1` | Windows (Inbox with N open tasks all due today; `VECTOR_SCREEN=inbox`) |
 | `soak.ps1` | Windows (S5 series CSV + growth flag over hours) |
-| `measure.py` | Linux / macOS |
+| `measure.py` | Linux / macOS (RSS and approximate CPU) |
+| `macos.py` | macOS (S1–S6b, timer, soak; RSS + phys footprint, window start, minimize) |
 | `gen_template.ps1` | Any (PowerShell); large import JSON |
 
 ## Rules
@@ -46,11 +47,27 @@ From `bench/`, after `cargo build --release`:
 | S6b | Inbox @ 10k open | `.\inbox-at.ps1 -Tasks 10000 -Minutes 3` |
 | S7 | Closed-app reminder | no `vector` process while closed; toast vs Task Scheduler history |
 
-Linux / macOS:
+Linux:
 
 ```bash
 python3 measure.py --exe ../target/release/vector --label s2 --minutes 10 --runs 3
 ```
+
+macOS (from `bench/`, after `cargo build --release`):
+
+```bash
+python3 macos.py measure --exe ../target/release/vector --label s1 --minutes 1 --runs 10 --fresh
+python3 macos.py measure --exe ../target/release/vector --label s2 --minutes 10 --runs 3 --fresh
+python3 macos.py measure --exe ../target/release/vector --label s3 --minutes 10 --runs 3 --minimize --fresh
+python3 macos.py timer --exe ../target/release/vector --minutes 10 --runs 3
+python3 macos.py scale --exe ../target/release/vector --sizes 0,1000 --runs 1 --minutes 1
+python3 macos.py scale --exe ../target/release/vector
+python3 macos.py inbox --exe ../target/release/vector --tasks 10000 --minutes 3
+python3 macos.py soak --exe ../target/release/vector --hours 0.05 --minimize
+python3 macos.py soak --exe ../target/release/vector --hours 8 --minimize
+```
+
+macOS start time is the first on-screen window. Memory is process-tree RSS plus `footprint` phys footprint (MiB). CPU is cumulative `ps` CPU time / wall / cores. Minimize clicks the window's minimize button. Every GUI run uses a throwaway `VECTOR_DATA_DIR`.
 
 Competitors (Windows):
 
@@ -147,6 +164,75 @@ Two incomplete runs on 2026-12-12 both ended with `Vector exited during wait` (n
 | Open window | survived | `_lid_lid-open_20261213-110139` |
 
 History-independence microbench: `Cache::load` light 0.26 ms vs 50k done history 0.32 ms. Toast latency still unmeasured.
+
+## Results (macOS virtual machine)
+
+These tables are **this Apple M4 Pro virtual machine only**, not a physical Mac. Competitor apps were not installed here, so there is no Mac compare table. Windows private-byte and Task Scheduler numbers do not transfer: Mac reports RSS and phys footprint, and closed-app reminders on macOS are in-app banners rather than a scheduler wake.
+
+| CPU | RAM | OS | Date | Vector |
+|---|---|---|---|---|
+| Apple M4 Pro (Virtual), 12 cores | 20.0 GB | macOS 26.6.2 | 2026-12-20 | 0.1.22 release `target/release/vector` (8.9 MiB) |
+
+Throwaway `VECTOR_DATA_DIR`. Start is first on-screen window. Idle samples are 5 s apart after a 30 s settle. Logs: `bench/results/mac-20261220/` (gitignored).
+
+### S1–S4
+
+| Scenario | First start ms | Warm start median (min-max) ms | Idle CPU % | RSS MiB | Footprint MiB |
+|---|---|---|---|---|---|
+| S1 start, 10×1 min | 323 | 182 (150-338) | 0.287 | 106.1 | 35.9 |
+| S2 idle open, 3×10 min | 328 | 174 (171-177) | 0.318 | 106.1 | 35.7 |
+| S3 idle minimized, 3×10 min | 147 | 172 (170-175) | 0 | 106.9 | 40.5 |
+| S4 timer running, 3×10 min | 143 | — | 0.754 | 109.1 | 37.1 |
+
+Notes:
+- Open-window idle CPU stayed near **0.32% of all cores** (about 4% of one core). A follow-up 10 s sample measured **0.42 CPU seconds while focused** and **0.00 while another app was frontmost**. Minimized S3 read **0**. Quote the focused open-window figure for S2; do not describe this Mac build as near-zero CPU while the window is focused and open.
+- S4 median CPU is 0.754. Runs were 0.729, 0.754, and 2.070; the third window is an outlier, and memory stayed flat.
+- S1 warm max 338 ms is run 2 only; the other warm starts were 150–191 ms.
+- Minimized footprint (~40.5 MiB) is higher than open footprint (~35.7 MiB) on this machine. RSS stayed about 106–107 MiB either way.
+- One Vector process in every run.
+
+### Data scale (Vector)
+
+`macos.py scale` median of 3×3 min, default Today view, all seeded tasks open.
+
+| Tasks | DB MiB | Import s | Start ms | GUI idle RSS MiB | Idle footprint MiB | Idle CPU % | Cache::load median ms |
+|---|---|---|---|---|---|---|---|
+| 0 | 0.4 | 0.0 | 162 | 106.0 | 36.7 | 0.283 | |
+| 1,000 | 0.5 | 0.0 | 178 | 107.2 | 36.6 | 0.304 | 1.47 |
+| 10,000 | 1.2 | 0.1 | 169 | 112.7 | 41.9 | 0.259 | 10.27 |
+| 50,000 | 4.5 | 0.3 | 333 | 134.8 | 61.4 | 0.380 | 59.73 |
+
+`Cache::load` p95: 1.79 ms at 1k, 12.27 ms at 10k, 62.54 ms at 50k. History microbench: light 0.11 ms vs 50k done history 0.10 ms. 1k start median includes one 344 ms first run.
+
+### Inbox @ 10k (open, all due today)
+
+`macos.py inbox --tasks 10000 --minutes 3` (`VECTOR_SCREEN=inbox`). One run.
+
+| Tasks | Idle RSS MiB | Idle footprint MiB | Idle CPU % | Start ms |
+|---|---|---|---|---|
+| 10,000 | 113.1 | 41.6 | 0.345 | 157 |
+
+Same ballpark as default-view 10k (112.7 RSS / 41.9 footprint).
+
+### S5 soak
+
+Smoke (`--hours 0.05 --minimize`): 4 samples, RSS 107.2 MiB, footprint 40.8, slope 0, no growth.
+
+A full 8-hour minimized soak did not finish on this VM. The machine rebooted during the long runs (`kern.boottime` moved; `sessions.log` has `start` only and no `crash.log`). The longest uninterrupted series is **7.09 hours**.
+
+| Hours | Interval | First RSS / footprint MiB | Last RSS / footprint MiB | Peak RSS / footprint | Footprint slope MiB/h | Grew? | Series |
+|---|---|---|---|---|---|---|---|
+| 0.05 smoke | 1 min | 107.2 / 40.8 | 107.2 / 40.8 | 107.2 / 40.8 | 0 | no | smoke |
+| 2.89 (reboot) | 1 min | 107.1 / 40.7 | 107.0 / 38.3 | 107.2 / 40.8 | 0 | no | first 8 h attempt, cut by reboot |
+| **7.09 (reboot)** | 1 min | 107.2 / 40.6 | 107.0 / 38.6 | 107.2 / 40.6 | **−0.37** | **no** | longest series; VM reboot ~7.1 h |
+| 0.18 (reboot) | 1 min | 106.8 / 40.7 | 106.8 / 40.8 | 106.8 / 40.8 | 0 | no | retry cut by reboot |
+| 0.18 (reboot) | 1 min | 107.0 / 40.7 | 107.1 / 40.7 | 107.1 / 40.7 | 0 | no | later retry cut by reboot |
+
+On the 7.09 h series, footprint slope uses samples after the first 10% warm-up. RSS stayed within 106.9–107.2 MiB. Footprint ended 2.0 MiB below the warm-up sample. That is flat-to-down, not growth. Do not quote an 8-hour Mac soak from this VM.
+
+### S7 closed app
+
+After the GUI benches, no `vector` process was running. This VM has no Windows toast / Task Scheduler path to time.
 
 ## Reading the numbers
 
