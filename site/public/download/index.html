@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Download Vector</title>
+    <meta
+      name="description"
+      content="Download Vector for Windows or Linux, and check the release files against SHA256SUMS."
+    />
+    <link rel="icon" href="/assets/icon.png" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <a class="brand" href="/">
+          <img src="/assets/icon.png" alt="" />
+          Vector
+        </a>
+        <nav>
+          <a href="/download/" aria-current="page">Download</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/utdady/vector">GitHub</a>
+        </nav>
+      </div>
+    </header>
+    <main class="wrap">
+      <p class="meta">Latest release <span data-latest-version>v0.1.22</span></p>
+      <h1>Download</h1>
+      <p class="lead">
+        Published builds are Windows and Linux. Each file comes from the latest
+        GitHub release, with a checksum file beside it.
+      </p>
+
+      <div class="downloads">
+        <article class="download">
+          <div>
+            <h2>Windows</h2>
+            <p class="file">vector-windows-x86_64.exe</p>
+            <p>Single file. No installer.</p>
+          </div>
+          <a class="button primary" href="https://github.com/utdady/vector/releases/latest/download/vector-windows-x86_64.exe">Download</a>
+        </article>
+        <article class="download">
+          <div>
+            <h2>Linux</h2>
+            <p class="file">vector-linux-x86_64.tar.gz</p>
+            <p>Binary, desktop file, and icon.</p>
+          </div>
+          <a class="button primary" href="https://github.com/utdady/vector/releases/latest/download/vector-linux-x86_64.tar.gz">Download</a>
+        </article>
+      </div>
+
+      <div class="note">
+        <p>
+          Check a download against
+          <a href="https://github.com/utdady/vector/releases/latest/download/SHA256SUMS">SHA256SUMS</a>
+          from the same release.
+        </p>
+        <p>
+          Linux needs OpenGL, X11 or Wayland, <span class="file">libxkbcommon-x11</span>,
+          and <span class="file">xdg-desktop-portal</span> for the import and export dialogs.
+        </p>
+        <p>
+          A macOS download is not published yet. CI still compiles that build.
+        </p>
+      </div>
+    </main>
+    <footer>
+      <div class="wrap">
+        <p><a href="/changelog/">See what changed in each version.</a></p>
+      </div>
+    </footer>
+    <script src="/site.js"></script>
+  </body>
+</html>

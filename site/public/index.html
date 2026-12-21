@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vector</title>
+    <meta
+      name="description"
+      content="Vector is a small native app for goals, tasks, and daily effort. Local SQLite, no account."
+    />
+    <link rel="icon" href="/assets/icon.png" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <a class="brand" href="/">
+          <img src="/assets/icon.png" alt="" />
+          Vector
+        </a>
+        <nav>
+          <a href="/download/">Download</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/utdady/vector">GitHub</a>
+        </nav>
+      </div>
+    </header>
+    <main class="wrap">
+      <p class="meta">Current version <span data-latest-version>v0.1.22</span></p>
+      <h1>Goals, tasks, and the day in front of you.</h1>
+      <p class="lead">
+        Vector is a small native app for goals, tasks, and daily effort. It keeps
+        everything in a local SQLite file. There is no account, and the app stays
+        off the network unless you turn on update checks.
+      </p>
+      <div class="actions">
+        <a class="button primary" href="/download/">Download</a>
+        <a class="button" href="/changelog/">Changelog</a>
+      </div>
+
+      <section class="section">
+        <h2>What it holds</h2>
+        <div class="grid">
+          <article class="card">
+            <h3>Today and Inbox</h3>
+            <p>Plan the day, triage what arrived, and keep due work in view.</p>
+          </article>
+          <article class="card">
+            <h3>Goals and habits</h3>
+            <p>Track goals, milestones, habits, and the effort logged against them.</p>
+          </article>
+          <article class="card">
+            <h3>Repeats and reminders</h3>
+            <p>Recurring tasks stay separate from habit check-ins. Reminders can wait for quiet hours.</p>
+          </article>
+          <article class="card">
+            <h3>A plan you can hand off</h3>
+            <p>Copy the current plan as Markdown for yourself or for a model. Vector does not send it anywhere.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="section" id="privacy">
+        <h2>Your data stays on the machine</h2>
+        <p>
+          Vector stores tasks, goals, and settings in one local database. Import
+          and export stay on that computer. The optional update check asks GitHub
+          for newer releases, and only after you turn it on. It is off by default.
+        </p>
+      </section>
+    </main>
+    <footer>
+      <div class="wrap">
+        <p>Vector is MIT licensed. Windows and Linux downloads are on the Download page.</p>
+      </div>
+    </footer>
+    <script src="/site.js"></script>
+  </body>
+</html>
