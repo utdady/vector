@@ -1,0 +1,16 @@
+[package]
+name = "vector-ffi"
+version = "0.1.22"
+edition = "2021"
+rust-version = "1.92"
+license = "MIT"
+description = "C bridge from the Vector core to Swift"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+chrono = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+vector-core = { path = "../vector-core" }

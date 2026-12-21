@@ -1,4 +1,7 @@
 /target
+/apple/target
+/apple/build
+xcuserdata
 
 # Personal source documents (one-time import only)
 template_docs/
