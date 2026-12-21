@@ -8,3 +8,7 @@ template_docs/
 
 # Personal data template generated from those documents
 vector_template.json
+
+# Local Cloudflare preview state
+.wrangler/
+site/.wrangler/

@@ -8,7 +8,7 @@ A small native app for goals, tasks and daily effort. Rust + egui, local SQLite,
 
 ## Download
 
-Pre-releases are on the [Releases](../../releases) page:
+The product site lives in [`site/`](site/README.md). Downloads below come from the [Releases](../../releases) page:
 
 | Platform | File | Notes |
 |---|---|---|
