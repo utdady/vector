@@ -69,7 +69,7 @@ cargo test --release perf_ -- --ignored --nocapture
 
 ## Results (Windows laptop)
 
-All tables below are **Windows 11 only** on the machine above. CI compiles on macOS/Linux; those platforms have no soak or compare numbers here yet.
+The tables in this section are **Windows 11 only** on the machine above. Ubuntu numbers from a separate Cloud VM run are in [Results (Ubuntu)](#results-ubuntu). macOS still has no soak or compare numbers here.
 
 Full `compare.ps1` run, 3 runs × 5 min per app, 2026-12-14 — **competitor rows and the original Vector row measured on ~0.1.16 / 0.1.17 builds** (before handoff, MCP, mutex, timer-on-done, and `ureq`). Vector, Todoist, Obsidian and Microsoft To Do come from the full run (summary rows kept in `bench/results/_compare_full.log`; the per-run CSV from that run was overwritten by the Notion-only re-run). Notion comes from the clean Notion-only re-run, because its full-run row was interrupted. Minimized columns use `SC_MINIMIZE` + `IsIconic` and were verified in every run except Microsoft To Do (run 2), which suspends when minimized anyway.
 
@@ -147,6 +147,62 @@ Two incomplete runs on 2026-12-12 both ended with `Vector exited during wait` (n
 | Open window | survived | `_lid_lid-open_20261213-110139` |
 
 History-independence microbench: `Cache::load` light 0.26 ms vs 50k done history 0.32 ms. Toast latency still unmeasured.
+
+## Results (Ubuntu)
+
+These tables are from one Cloud VM, not the Windows laptop above. Do not compare the MiB figures across the two machines: Windows rows are Working Set / Private bytes, and these Linux rows are RSS / private memory from `/proc`.
+
+| CPU | RAM | OS | Date | Vector |
+|---|---|---|---|---|
+| Intel Xeon, 4 cores | 15.6 GB | Ubuntu 24.04.5 LTS | 2026-12-20 / 2026-12-21 | 0.1.22, release binary 14.35 MiB |
+
+Method for this pass: throwaway `VECTOR_DATA_DIR`, 30 s settle, 5 s samples. RSS is `VmRSS` of the process tree. Private memory is `Private_Clean + Private_Dirty` from `smaps_rollup`. CPU % is process-tree CPU seconds / wall / cores. Start time is milliseconds until an X11 window titled Vector appears. Quoted idle CPU is the median of samples after the first baseline sample. A few window averages were lowered when the VM paused; those sample medians stayed stable.
+
+`measure.py` does not set `VECTOR_DATA_DIR`, wait for the X11 window, record private memory, or cover minimize, scale, Inbox, timer, or soak. This pass used a separate Linux measurement run with those checks.
+
+### Footprint
+
+| Scenario | Runs | First start ms | Warm start ms | Idle CPU % | RSS MiB | Private MiB |
+|---|---|---|---|---|---|---|
+| S1 start, window open | 10 × 1 min | 34 | median 50 (34–53) | 0.20 | 122.7 | 85.5 |
+| S2 idle, window open | 3 × 10 min | 35 | 52–89 | 0.20 | 122.6 | 85.8 |
+| S3 idle, minimized | 3 × 10 min | 52 | 54–65 | 0.00 | 122.6 | 86.8 |
+| S4 timer running, window open | 3 × 10 min | 33 | 62–69 | 1.80 | 123.3 | 88.6 |
+
+Each run was one process. Minimized runs were checked as `Iconic` with `_NET_WM_STATE_HIDDEN`. Minimized sample CPU peaked at 0.05%, the floor of this 5-second sample. S4 started a fresh timer on every run; the window showed the countdown and Stop timer. Open-window idle stayed near 0.20% of the machine.
+
+### Data scale
+
+Today view, median of 3 × 3 min. All seeded tasks were open.
+
+| Tasks | DB MiB | Import s | Start ms | GUI idle RSS MiB | Idle private MiB | Idle CPU % | Cache::load median ms |
+|---|---|---|---|---|---|---|---|
+| 0 | 0.4 | 0.0 | 50 | 122.6 | 86.8 | 0.20 | |
+| 1,000 | 0.5 | 0.0 | 84 | 124.8 | 89.0 | 0.25 | 1.60 |
+| 10,000 | 1.2 | 0.1 | 50 | 129.8 | 94.1 | 0.25 | 13.81 |
+| 50,000 | 4.6 | 0.4 | 82 | 155.6 | 119.8 | 0.35 | 79.44 |
+
+`Cache::load` p95 was 1.64 ms at 1k, 16.34 ms at 10k, and 83.91 ms at 50k. History microbench: light 0.14 ms, 50k done history 0.14 ms.
+
+### Inbox @ 10k (open, all due today)
+
+`VECTOR_SCREEN=inbox`, one run × 3 min.
+
+| Tasks | Idle RSS MiB | Idle private MiB | Idle CPU % | Start ms |
+|---|---|---|---|---|
+| 10,000 | 128.5 | 93.8 | 0.25 | 67 |
+
+One sample spiked to 4.54%, so the window average was 0.51%. The sample median stayed 0.25%.
+
+### S5 soak
+
+Minimized, 1-minute samples, 480 samples. Every sample was RSS 122.6 MiB and private 88.0 MiB. Private delta 0.0 MiB, private slope 0.0 MiB/h, growth flag clear. No `crash.log`. The VM paused early in the wall-clock window; the process stayed up and the 480 samples remained one minute apart.
+
+| Hours | Interval | First RSS / private MiB | Last RSS / private MiB | Peak RSS / private | Private slope MiB/h | Grew? |
+|---|---|---|---|---|---|---|
+| 8 | 1 min | 122.6 / 88.0 | 122.6 / 88.0 | 122.6 / 88.0 | 0 | no |
+
+Competitor compare, lid suspend, and the closed-app reminder toast were not run on this Ubuntu VM.
 
 ## Reading the numbers
 
