@@ -251,8 +251,15 @@ def sample_tree(root: int) -> tuple[float, int, int, int]:
         cpu += st[0]
         rss += st[1]
         fb = footprint_bytes(pid)
-        if fb is not None:
-            foot += fb
+        if fb is None:
+            # A live pid with no footprint would otherwise publish 0 MiB.
+            if read_ps(pid) is None:
+                live -= 1
+                cpu -= st[0]
+                rss -= st[1]
+                continue
+            raise RuntimeError(f"footprint sample failed for pid {pid}")
+        foot += fb
     return cpu, rss, foot, live
 
 
@@ -412,7 +419,8 @@ def cmd_measure(args: argparse.Namespace) -> int:
         if args.minimize:
             minimized = minimize_pid(proc.pid)
             if not minimized:
-                print("warning: minimize failed", file=sys.stderr)
+                kill_tree(children_pids(proc.pid))
+                raise RuntimeError("minimize failed")
         print(f"Settling for {args.settle}s ({label})...", flush=True)
         time.sleep(args.settle)
         if proc.poll() is not None:
@@ -687,7 +695,10 @@ def cmd_soak(args: argparse.Namespace) -> int:
     summary = out / f"soak-{args.label}-{stamp}-summary.txt"
     proc, _start_ms = start_and_wait(run_exe, data_dir)
     if args.minimize and not minimize_pid(proc.pid):
-        print("warning: minimize failed", file=sys.stderr)
+        kill_tree(children_pids(proc.pid))
+        summary.write_text("FAIL minimize failed\n", encoding="utf-8")
+        print(summary.read_text(encoding="utf-8"))
+        return 1
     time.sleep(args.settle)
     rows: list[dict] = []
     end = time.time() + args.hours * 3600
@@ -707,7 +718,17 @@ def cmd_soak(args: argparse.Namespace) -> int:
                 )
                 print(summary.read_text(encoding="utf-8"))
                 return 1
-            _cpu, rss, foot, procs = sample_tree(proc.pid)
+            try:
+                _cpu, rss, foot, procs = sample_tree(proc.pid)
+            except RuntimeError as err:
+                summary.write_text(f"FAIL {err}\n", encoding="utf-8")
+                print(summary.read_text(encoding="utf-8"))
+                kill_tree(children_pids(proc.pid))
+                return 1
+            if procs == 0:
+                summary.write_text("FAIL Vector exited during soak\n", encoding="utf-8")
+                print(summary.read_text(encoding="utf-8"))
+                return 1
             row = {
                 "t_min": round((time.time() - t0) / 60.0, 2),
                 "rss_mib": round(rss / (1024 * 1024), 1),
