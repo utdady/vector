@@ -13,6 +13,7 @@ Scripts live in [`bench/`](bench/). Result CSVs go under `bench/results/` (gitig
 | `inbox-at.ps1` | Windows (Inbox with N open tasks all due today; `VECTOR_SCREEN=inbox`) |
 | `soak.ps1` | Windows (S5 series CSV + growth flag over hours) |
 | `measure.py` | Linux / macOS (RSS and approximate CPU) |
+| `linux.py` | Linux (S1–S6b, timer, soak; RSS + private memory, X11 start, minimize) |
 | `macos.py` | macOS (S1–S6b, timer, soak; RSS + phys footprint, window start, minimize) |
 | `gen_template.ps1` | Any (PowerShell); large import JSON |
 
@@ -47,11 +48,21 @@ From `bench/`, after `cargo build --release`:
 | S6b | Inbox @ 10k open | `.\inbox-at.ps1 -Tasks 10000 -Minutes 3` |
 | S7 | Closed-app reminder | no `vector` process while closed; toast vs Task Scheduler history |
 
-Linux:
+Linux (from `bench/`, after `cargo build --release`; needs an X11 `DISPLAY`, `x11-utils`, and `xdotool`):
 
 ```bash
-python3 measure.py --exe ../target/release/vector --label s2 --minutes 10 --runs 3
+python3 linux.py measure --exe ../target/release/vector --label s1 --minutes 1 --runs 10 --fresh
+python3 linux.py measure --exe ../target/release/vector --label s2 --minutes 10 --runs 3 --fresh
+python3 linux.py measure --exe ../target/release/vector --label s3 --minutes 10 --runs 3 --minimize --fresh
+python3 linux.py timer --exe ../target/release/vector --minutes 10 --runs 3
+python3 linux.py scale --exe ../target/release/vector --sizes 0,1000 --runs 1 --minutes 1
+python3 linux.py scale --exe ../target/release/vector
+python3 linux.py inbox --exe ../target/release/vector --tasks 10000 --minutes 3
+python3 linux.py soak --exe ../target/release/vector --hours 0.05 --minimize
+python3 linux.py soak --exe ../target/release/vector --hours 8 --minimize
 ```
+
+Linux start time is milliseconds until an X11 window titled Vector appears. Memory is process-tree `VmRSS` plus `Private_Clean + Private_Dirty` from `smaps_rollup` (MiB). CPU is process-tree CPU seconds / wall / cores; the Ubuntu tables quote the median of 5 s samples after the first baseline sample. Minimize uses `xdotool windowminimize` and fails unless the window is `Iconic` with `_NET_WM_STATE_HIDDEN`. Every GUI run uses a throwaway `VECTOR_DATA_DIR`. `measure.py` remains the lighter RSS/CPU script and does not cover these Linux checks.
 
 macOS (from `bench/`, after `cargo build --release`):
 
@@ -242,9 +253,7 @@ These tables are from one Cloud VM, not the Windows laptop or the macOS VM above
 |---|---|---|---|---|
 | Intel Xeon, 4 cores | 15.6 GB | Ubuntu 24.04.5 LTS | 2026-12-20 / 2026-12-21 | 0.1.22, release binary 14.35 MiB |
 
-Method for this pass: throwaway `VECTOR_DATA_DIR`, 30 s settle, 5 s samples. RSS is `VmRSS` of the process tree. Private memory is `Private_Clean + Private_Dirty` from `smaps_rollup`. CPU % is process-tree CPU seconds / wall / cores. Start time is milliseconds until an X11 window titled Vector appears. Quoted idle CPU is the median of samples after the first baseline sample. A few window averages were lowered when the VM paused; those sample medians stayed stable.
-
-`measure.py` does not set `VECTOR_DATA_DIR`, wait for the X11 window, record private memory, or cover minimize, scale, Inbox, timer, or soak. This pass used a separate Linux measurement run with those checks.
+Method for this pass: throwaway `VECTOR_DATA_DIR`, 30 s settle, 5 s samples. RSS is `VmRSS` of the process tree. Private memory is `Private_Clean + Private_Dirty` from `smaps_rollup`. CPU % is process-tree CPU seconds / wall / cores. Start time is milliseconds until an X11 window titled Vector appears. Quoted idle CPU is the median of samples after the first baseline sample. A few window averages were lowered when the VM paused; those sample medians stayed stable. Re-run with `linux.py` using the commands above.
 
 ### Footprint
 
@@ -255,7 +264,7 @@ Method for this pass: throwaway `VECTOR_DATA_DIR`, 30 s settle, 5 s samples. RSS
 | S3 idle, minimized | 3 × 10 min | 52 | 54–65 | 0.00 | 122.6 | 86.8 |
 | S4 timer running, window open | 3 × 10 min | 33 | 62–69 | 1.80 | 123.3 | 88.6 |
 
-Each run was one process. Minimized runs were checked as `Iconic` with `_NET_WM_STATE_HIDDEN`. Minimized sample CPU peaked at 0.05%, the floor of this 5-second sample. S4 started a fresh timer on every run; the window showed the countdown and Stop timer. Open-window idle stayed near 0.20% of the machine.
+Each run was one process. Minimized runs were checked as `Iconic` with `_NET_WM_STATE_HIDDEN`. Minimized sample CPU peaked at 0.05%, the floor of this 5-second sample. S4 started a fresh timer on every run; the window showed the countdown and Stop timer. Open-window idle stayed near 0.20% of the machine. S1 first start (34 ms) was faster than the warm median (50 ms) on this VM. S2–S4 published warm min–max only; a `linux.py` rerun prints the warm median.
 
 ### Data scale
 
@@ -282,7 +291,7 @@ One sample spiked to 4.54%, so the window average was 0.51%. The sample median s
 
 ### S5 soak
 
-Minimized, 1-minute samples, 480 samples. Every sample was RSS 122.6 MiB and private 88.0 MiB. Private delta 0.0 MiB, private slope 0.0 MiB/h, growth flag clear. No `crash.log`. The VM paused early in the wall-clock window; the process stayed up and the 480 samples remained one minute apart.
+Minimized, 1-minute samples, 480 samples. Every sample was RSS 122.6 MiB and private 88.0 MiB. Private delta 0.0 MiB, private slope 0.0 MiB/h, growth flag clear. No `crash.log`. The VM paused early in the wall-clock window; the process stayed up and the 480 samples remained one minute apart. Soak private (88.0 MiB) is from a separate minimized run than S3 (86.8 MiB).
 
 | Hours | Interval | First RSS / private MiB | Last RSS / private MiB | Peak RSS / private | Private slope MiB/h | Grew? |
 |---|---|---|---|---|---|---|
