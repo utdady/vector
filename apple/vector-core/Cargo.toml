@@ -1,0 +1,13 @@
+[package]
+name = "vector-core"
+version = "0.1.22"
+edition = "2021"
+rust-version = "1.92"
+license = "MIT"
+description = "Shared Vector storage and planning core for the Apple apps"
+
+[dependencies]
+chrono = "0.4"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
