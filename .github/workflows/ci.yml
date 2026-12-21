@@ -32,6 +32,10 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            .
+            apple
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
@@ -39,6 +43,9 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
+      - run: cargo fmt --all --check --manifest-path apple/Cargo.toml
+      - run: cargo clippy --locked --manifest-path apple/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path apple/Cargo.toml
 
   # The oldest compiler the project promises to support (`rust-version` in Cargo.toml).
   msrv:
@@ -49,5 +56,10 @@ jobs:
         with:
           toolchain: "1.92"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            .
+            apple
       - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
       - run: cargo check --locked
+      - run: cargo check --locked --manifest-path apple/Cargo.toml
