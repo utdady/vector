@@ -43,6 +43,10 @@ async function handleWaitlist(request, env) {
     return json({ error: "Could not read that form." }, 400);
   }
 
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return json({ error: "Could not read that form." }, 400);
+  }
+
   if (String(body.company || "").trim()) {
     return json({ ok: true });
   }
@@ -59,10 +63,13 @@ async function handleWaitlist(request, env) {
     return json({ error: "Wait a minute and try again." }, 429);
   }
 
-  await env.WAITLIST.put(
-    `email:${email}`,
-    JSON.stringify({ email, created_at: new Date().toISOString() }),
-  );
+  const emailKey = `email:${email}`;
+  if (!(await env.WAITLIST.get(emailKey))) {
+    await env.WAITLIST.put(
+      emailKey,
+      JSON.stringify({ email, created_at: new Date().toISOString() }),
+    );
+  }
   await env.WAITLIST.put(rateKey, "1", { expirationTtl: 60 });
   return json({ ok: true });
 }
