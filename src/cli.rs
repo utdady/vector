@@ -155,6 +155,7 @@ pub fn is_agent_cli(args: &[String]) -> bool {
 }
 
 fn backup(db: &Db) -> Result<(), String> {
+    db::reserve_agent_write(db)?;
     db::backup_before_agent_write(&db.conn)
 }
 

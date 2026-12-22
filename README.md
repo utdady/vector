@@ -59,7 +59,7 @@ Window size, position and the pin setting are saved by the app's UI framework in
 
 | Variable / flag | Purpose |
 |---|---|
-| `VECTOR_DATA_DIR` | Use this folder for `vector.db` and backups instead of the OS default. Bench scripts use a throwaway path so your real data is never touched. When set, Vector also skips HKCU `vector://` / AUMID registration and Task Scheduler wakes so sandbox runs cannot retarget the real install. On Linux/macOS the single-instance lock file lives here too; on Windows the session mutex name includes a hash of this folder, so a sandbox run can start next to a normal Vector (two runs with the same folder still block each other). |
+| `VECTOR_DATA_DIR` | Use this folder for `vector.db`, backups, and window layout (`data/app.ron`) instead of the OS default. Bench scripts use a throwaway path so your real data is never touched. When set, Vector also skips HKCU `vector://` / AUMID registration and Task Scheduler wakes so sandbox runs cannot retarget the real install. On Linux/macOS the single-instance lock file lives here too; on Windows the session mutex name includes a hash of this folder, so a sandbox run can start next to a normal Vector (two runs with the same folder still block each other). |
 | `VECTOR_SCREEN` | Start on a given screen: `dashboard` / `1`, `inbox` / `2`, `today` / `3` (default), `goals` / `4`, `data` / `5`, `settings` / `6`. |
 | `vector --import <file.json>` | Headless import into the active data dir, then exit. Same merge rules as Data → Import. |
 | `vector --import-todo <list.json>` | Same as Data → Import To Do list… (headless). |
@@ -67,7 +67,7 @@ Window size, position and the pin setting are saved by the app's UI framework in
 | `vector --version` / `-V` | Print `vector X.Y.Z` and exit (no GUI). |
 | `vector --help` / `-h` | Print CLI usage and exit (no GUI). |
 | `vector mcp [--read-only]` | MCP stdio server (newline-delimited JSON-RPC). Tools: `handoff`, `task_done`, `task_add`, `inbox_add`, `habit_log`, `metric_log` — same handlers as the CLI writes / `--handoff`. Honors `VECTOR_DATA_DIR`. `--read-only` lists and allows only `handoff`; tools carry MCP annotations (read-only / non-destructive) so clients can auto-approve reads and confirm writes. |
-| `vector task done <id>` | Complete an open task by id (`t:123` or `123`). Successful mutations snapshot to `backups/agent-*.db` (60s coalesce, keep 20). |
+| `vector task done <id>` | Complete an open task by id (`t:123` or `123`). Successful mutations snapshot to `backups/agent-*.db` (60s coalesce, keep 20). CLI and MCP writes share a cap of 30 mutations per rolling 60 seconds. |
 | `vector task add --title … --goal <id>` | Add a goal-linked task (`[--due]`, `[--priority]`, `[--json]`). |
 | `vector inbox add --title …` | Add an inbox task (no goal). |
 | `vector habit log <id>` | Ensure a habit is logged for today (`[--date]`, `[--json]`; idempotent). |

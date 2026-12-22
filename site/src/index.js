@@ -74,11 +74,51 @@ async function handleWaitlist(request, env) {
   return json({ ok: true });
 }
 
+async function handleForget(request, env) {
+  if (request.method !== "POST") {
+    return json({ error: "Use POST." }, 405);
+  }
+
+  let body;
+  try {
+    body = await readBody(request);
+  } catch (_error) {
+    return json({ error: "Could not read that form." }, 400);
+  }
+
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return json({ error: "Could not read that form." }, 400);
+  }
+
+  if (String(body.company || "").trim()) {
+    return json({ ok: true });
+  }
+
+  const email = normalizeEmail(body.email);
+  if (!EMAIL_RE.test(email) || email.length > 254) {
+    return json({ error: "Enter a valid email." }, 400);
+  }
+
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  const rateKey = `rate-forget:${ip}`;
+  const recent = await env.WAITLIST.get(rateKey);
+  if (recent) {
+    return json({ error: "Wait a minute and try again." }, 429);
+  }
+
+  await env.WAITLIST.delete(`email:${email}`);
+  await env.WAITLIST.put(rateKey, "1", { expirationTtl: 60 });
+  return json({ ok: true });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/api/waitlist") {
       return handleWaitlist(request, env);
+    }
+    if (url.pathname === "/api/waitlist/forget") {
+      return handleForget(request, env);
     }
     return env.ASSETS.fetch(request);
   },

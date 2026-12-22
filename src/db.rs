@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Utc};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::models::*;
@@ -407,6 +407,44 @@ pub fn backup_before_import(conn: &Connection) -> Result<(), String> {
 pub const AGENT_BACKUP_KEEP: usize = 20;
 /// Skip a new snapshot if one was written within this window (burst-friendly).
 pub const AGENT_BACKUP_COALESCE_SECS: u64 = 60;
+
+/// Max CLI/MCP mutations allowed in [`AGENT_WRITE_WINDOW_SECS`].
+pub const AGENT_WRITE_CAP: usize = 30;
+/// Rolling window for [`AGENT_WRITE_CAP`].
+pub const AGENT_WRITE_WINDOW_SECS: i64 = 60;
+const AGENT_WRITE_TIMES_KEY: &str = "agent_write_times";
+
+/// Record one CLI/MCP mutation, or refuse it when the rolling cap is already full.
+/// GUI writes do not call this. In-memory databases still count, so tests can cover the cap.
+pub fn reserve_agent_write(db: &Db) -> Result<(), String> {
+    reserve_agent_write_at(db, Utc::now().timestamp_millis())
+}
+
+fn reserve_agent_write_at(db: &Db, now_ms: i64) -> Result<(), String> {
+    let cutoff = now_ms - AGENT_WRITE_WINDOW_SECS * 1000;
+    db.conn.execute_batch("BEGIN IMMEDIATE").map_err(format_db_error)?;
+    let result = (|| {
+        let raw = db.app_setting(AGENT_WRITE_TIMES_KEY).map_err(format_db_error)?;
+        let mut times: Vec<i64> = raw.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+        times.retain(|t| *t > cutoff);
+        if times.len() >= AGENT_WRITE_CAP {
+            return Err(format!(
+                "agent write rate limit: {AGENT_WRITE_CAP} writes per {AGENT_WRITE_WINDOW_SECS}s"
+            ));
+        }
+        times.push(now_ms);
+        let json = serde_json::to_string(&times).map_err(|e| e.to_string())?;
+        db.set_app_setting(AGENT_WRITE_TIMES_KEY, &json).map_err(format_db_error)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => db.conn.execute_batch("COMMIT").map_err(format_db_error),
+        Err(e) => {
+            let _ = db.conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
 
 /// Snapshot before a CLI/MCP mutation into `{data_dir}/backups/`, coalescing bursts and pruning.
 /// In-memory databases are skipped.
@@ -2482,6 +2520,18 @@ mod tests {
         assert!(db.habit_logged(h, day).unwrap());
         assert!(!db.ensure_habit_logged(h, day, WriteSource::User).unwrap());
         assert!(db.habit_logged(h, day).unwrap());
+    }
+
+    #[test]
+    fn agent_write_cap_blocks_the_thirty_first_write_in_a_minute() {
+        let db = Db::open_in_memory().unwrap();
+        let start = 1_000_000_i64;
+        for i in 0..AGENT_WRITE_CAP {
+            reserve_agent_write_at(&db, start + i as i64).unwrap();
+        }
+        let err = reserve_agent_write_at(&db, start + AGENT_WRITE_CAP as i64).unwrap_err();
+        assert!(err.contains("rate limit"), "{err}");
+        reserve_agent_write_at(&db, start + AGENT_WRITE_WINDOW_SECS * 1000 + 1).unwrap();
     }
 
     #[test]

@@ -298,6 +298,18 @@ fn import_file(db: &mut Db, path: &std::path::Path) -> Result<(String, Vec<Strin
     Ok((format!("imported: {} goals, {} tasks, warnings={}", p.goals, p.tasks, p.warnings.len()), p.warnings))
 }
 
+/// eframe 0.31.1 stores this as the RON file path (`create_storage_with_file`), even though the
+/// field docs say folder. Default storage ignores `VECTOR_DATA_DIR`, so a sandbox GUI would still
+/// write the real `app.ron` unless we point it at `{VECTOR_DATA_DIR}/data/app.ron`.
+fn gui_persistence_path() -> Option<std::path::PathBuf> {
+    gui_persistence_path_from(std::env::var_os("VECTOR_DATA_DIR").as_deref())
+}
+
+fn gui_persistence_path_from(data_dir: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    let dir = data_dir.filter(|v| !v.is_empty())?;
+    Some(std::path::PathBuf::from(dir).join("data").join("app.ron"))
+}
+
 fn main() -> eframe::Result {
     install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -445,6 +457,7 @@ fn main() -> eframe::Result {
             .with_inner_size([1180.0, 700.0])
             .with_min_inner_size(app::FULL_MIN)
             .with_decorations(!app::CUSTOM_CHROME), // Windows: custom 36px titlebar (see app.rs)
+        persistence_path: gui_persistence_path(),
         ..Default::default()
     };
     match eframe::run_native(
@@ -859,6 +872,16 @@ mod tests {
         assert!(err.contains("usage"), "{err}");
         let err = handoff_out_path(&["--handoff".into(), "--extra".into()]).unwrap_err();
         assert!(err.contains("unknown"), "{err}");
+    }
+
+    #[test]
+    fn sandbox_gui_persists_layout_under_vector_data_dir() {
+        assert_eq!(gui_persistence_path_from(None), None);
+        assert_eq!(gui_persistence_path_from(Some(std::ffi::OsStr::new(""))), None);
+        assert_eq!(
+            gui_persistence_path_from(Some(std::ffi::OsStr::new(r"C:\tmp\vector-bench"))),
+            Some(std::path::PathBuf::from(r"C:\tmp\vector-bench").join("data").join("app.ron"))
+        );
     }
 
     #[test]

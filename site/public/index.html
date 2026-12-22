@@ -178,10 +178,31 @@
           and export stay on that computer. The optional update check asks GitHub
           for newer releases, and only after you turn it on. It is off by default.
           A waitlist email is stored only so this site can write when Mac, phone,
-          or sync is ready. To delete an address, open an issue at
-          <a href="https://github.com/utdady/vector/issues">github.com/utdady/vector/issues</a>.
-          The list is cleared after that note goes out.
+          or sync is ready. To delete an address, submit it below. The list is
+          cleared after that note goes out.
         </p>
+        <form class="waitlist" data-waitlist-forget>
+          <label class="sr-only" for="waitlist-forget-email">Email to remove</label>
+          <input
+            id="waitlist-forget-email"
+            name="email"
+            type="email"
+            autocomplete="email"
+            required
+            maxlength="254"
+            placeholder="you@example.com"
+          />
+          <input
+            class="hp"
+            type="text"
+            name="company"
+            tabindex="-1"
+            autocomplete="off"
+            aria-hidden="true"
+          />
+          <button class="button" type="submit">Remove email</button>
+        </form>
+        <p class="status" data-waitlist-forget-status hidden></p>
       </section>
     </main>
     <footer>

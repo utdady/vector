@@ -158,17 +158,17 @@ async function loadChangelog() {
   }
 }
 
-async function submitWaitlist(form) {
-  const status = document.querySelector("[data-waitlist-status]");
+async function submitWaitlistForm(form, path, statusSelector, pending, success, fallback) {
+  const status = document.querySelector(statusSelector);
   const email = form.querySelector("[name=email]");
   const company = form.querySelector("[name=company]");
   if (!email) return;
   if (status) {
     status.hidden = false;
-    status.textContent = "Saving…";
+    status.textContent = pending;
   }
   try {
-    const response = await fetch("/api/waitlist", {
+    const response = await fetch(path, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -177,21 +177,40 @@ async function submitWaitlist(form) {
       }),
     });
     const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.error || "Could not save that email.");
+    if (!response.ok) throw new Error(result.error || fallback);
     form.reset();
-    if (status) status.textContent = "Thanks. We will write if Mac, phone, or sync ships.";
+    if (status) status.textContent = success;
   } catch (error) {
-    if (status) status.textContent = error.message || "Could not save that email.";
+    if (status) status.textContent = error.message || fallback;
   }
 }
 
-function bindWaitlist() {
-  const form = document.querySelector("[data-waitlist]");
+function bindWaitlistForm(formSelector, path, statusSelector, pending, success, fallback) {
+  const form = document.querySelector(formSelector);
   if (!form) return;
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    submitWaitlist(form);
+    submitWaitlistForm(form, path, statusSelector, pending, success, fallback);
   });
+}
+
+function bindWaitlist() {
+  bindWaitlistForm(
+    "[data-waitlist]",
+    "/api/waitlist",
+    "[data-waitlist-status]",
+    "Saving…",
+    "Thanks. We will write if Mac, phone, or sync ships.",
+    "Could not save that email.",
+  );
+  bindWaitlistForm(
+    "[data-waitlist-forget]",
+    "/api/waitlist/forget",
+    "[data-waitlist-forget-status]",
+    "Removing…",
+    "If that address was on the list, it has been removed.",
+    "Could not remove that email.",
+  );
 }
 
 loadLatestVersion();

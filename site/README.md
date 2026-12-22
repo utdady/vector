@@ -2,7 +2,7 @@
 
 Static site for Vector: what the app is, where to download it, and recent versions.
 
-Release files stay on GitHub. This folder publishes the pages. The waitlist form posts to `/api/waitlist`, which stores emails in the `WAITLIST` KV namespace.
+Release files stay on GitHub. This folder publishes the pages. The waitlist form posts to `/api/waitlist`, which stores emails in the `WAITLIST` KV namespace. Removal posts to `/api/waitlist/forget` and deletes that key.
 
 ## Preview
 
