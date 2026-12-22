@@ -18,4 +18,4 @@ Run that from `site/`. The local server uses the same HTML routing as Cloudflare
 npx wrangler deploy
 ```
 
-The first deploy publishes `vector-site` on the account’s `workers.dev` address. A custom domain can be attached later.
+The first deploy publishes `vector` on the account’s `workers.dev` address: `https://vector.utdady.workers.dev`. A custom domain can be attached later.
