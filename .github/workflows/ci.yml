@@ -78,4 +78,8 @@ jobs:
           test -f site/public/styles.css
           test -f site/public/site.js
           test -f site/public/assets/icon.png
+          test -f site/public/assets/shots/today.png
+          test -f site/public/assets/shots/handoff.png
+          test -f site/src/index.js
           node --check site/public/site.js
+          node --check site/src/index.js

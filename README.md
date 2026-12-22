@@ -8,7 +8,7 @@ A small native app for goals, tasks and daily effort. Rust + egui, local SQLite,
 
 ## Download
 
-The product site lives in [`site/`](site/README.md). Downloads below come from the [Releases](../../releases) page:
+The product site is [vector.utdady.workers.dev](https://vector.utdady.workers.dev). Its source lives in [`site/`](site/README.md). Downloads below come from the [Releases](../../releases) page:
 
 | Platform | File | Notes |
 |---|---|---|

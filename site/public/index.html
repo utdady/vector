@@ -6,7 +6,7 @@
     <title>Vector</title>
     <meta
       name="description"
-      content="Vector is a small native app for goals, tasks, and daily effort. Local SQLite, no account."
+      content="Vector is a local-first task manager with a native MCP server for Cursor and Claude Desktop. SQLite on your machine, no account."
     />
     <link rel="icon" href="/assets/icon.png" />
     <link rel="stylesheet" href="/styles.css" />
@@ -27,16 +27,83 @@
     </header>
     <main class="wrap">
       <p class="meta">Current version <span data-latest-version>v0.1.22</span></p>
-      <h1>Goals, tasks, and the day in front of you.</h1>
+      <h1>A local task list that agents can write to.</h1>
       <p class="lead">
-        Vector is a small native app for goals, tasks, and daily effort. It keeps
-        everything in a local SQLite file. There is no account, and the app stays
-        off the network unless you turn on update checks.
+        Vector keeps goals, tasks, habits, and daily effort in one SQLite file on
+        your machine. Copy the current plan as Markdown for any model, or point
+        Cursor and Claude Desktop at <span class="file">vector mcp</span>. Agent
+        writes snapshot the database first, and rows an agent creates keep a
+        <span class="file">via agent</span> mark.
       </p>
       <div class="actions">
         <a class="button primary" href="/download/">Download</a>
-        <a class="button" href="/changelog/">Changelog</a>
+        <a class="button" href="#mcp">MCP setup</a>
       </div>
+
+      <section class="section shots">
+        <figure>
+          <img
+            src="/assets/shots/today.png"
+            alt="Vector Today view with a task marked via agent"
+            width="1938"
+            height="1158"
+          />
+          <figcaption>Today. A task created by an agent keeps the via agent mark.</figcaption>
+        </figure>
+        <figure>
+          <img
+            src="/assets/shots/handoff.png"
+            alt="Copy plan for AI dialog with a Markdown preview"
+            width="1938"
+            height="1158"
+          />
+          <figcaption>Copy plan for AI. The Markdown stays on this machine until you paste or save it.</figcaption>
+        </figure>
+      </section>
+
+      <section class="section" id="mcp">
+        <h2>Point Cursor or Claude Desktop at the local database</h2>
+        <p>
+          The MCP server talks over stdio to the same SQLite file the app uses.
+          <span class="file">--read-only</span> lists and allows only the handoff
+          tool. Writes land in the live database and show up when you refocus the
+          window.
+        </p>
+        <pre class="code"><code>{
+  "mcpServers": {
+    "vector": { "command": "C:\\path\\to\\vector.exe", "args": ["mcp"] }
+  }
+}</code></pre>
+        <p>
+          Add <span class="file">"--read-only"</span> to <span class="file">args</span>
+          if the client should only read the plan. Before each CLI or MCP write,
+          Vector copies the database to <span class="file">backups/agent-*.db</span>.
+        </p>
+      </section>
+
+      <section class="section" id="speed">
+        <h2>Measured on one Windows 11 laptop</h2>
+        <p>
+          These are self-measured numbers from one machine. Start time is
+          window-handle time, not first paint. Competitor rows come from the
+          14 Dec 2026 compare run on Vector 0.1.16 / 0.1.17 builds. Store starts
+          include activation overhead.
+        </p>
+        <div class="stats">
+          <article class="stat">
+            <p class="stat-value">118 ms</p>
+            <p>Vector warm start, against 1546 ms for Microsoft To Do and 4113 ms for Todoist.</p>
+          </article>
+          <article class="stat">
+            <p class="stat-value">~51 MiB</p>
+            <p>Idle private memory with the window open. Quote private bytes, not working set.</p>
+          </article>
+        </div>
+        <p class="fine">
+          Method and caveats are in
+          <a href="https://github.com/utdady/vector/blob/main/BENCHMARKS.md">BENCHMARKS.md</a>.
+        </p>
+      </section>
 
       <section class="section">
         <h2>What it holds</h2>
@@ -60,12 +127,46 @@
         </div>
       </section>
 
+      <section class="section" id="later">
+        <h2>Mac, phone, and sync are not ready</h2>
+        <p>
+          Windows and Linux downloads are published now. A macOS build compiles
+          in CI and is not released yet. The iPhone and iPad app is in progress
+          and does not sync. Leave an email if you want a note when those are
+          ready.
+        </p>
+        <form class="waitlist" data-waitlist>
+          <label class="sr-only" for="waitlist-email">Email</label>
+          <input
+            id="waitlist-email"
+            name="email"
+            type="email"
+            autocomplete="email"
+            required
+            maxlength="254"
+            placeholder="you@example.com"
+          />
+          <input
+            class="hp"
+            type="text"
+            name="company"
+            tabindex="-1"
+            autocomplete="off"
+            aria-hidden="true"
+          />
+          <button class="button primary" type="submit">Notify me</button>
+        </form>
+        <p class="status" data-waitlist-status hidden></p>
+      </section>
+
       <section class="section" id="privacy">
         <h2>Your data stays on the machine</h2>
         <p>
           Vector stores tasks, goals, and settings in one local database. Import
           and export stay on that computer. The optional update check asks GitHub
           for newer releases, and only after you turn it on. It is off by default.
+          A waitlist email is stored only so this site can write when Mac, phone,
+          or sync is ready.
         </p>
       </section>
     </main>

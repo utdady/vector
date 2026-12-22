@@ -158,5 +158,42 @@ async function loadChangelog() {
   }
 }
 
+async function submitWaitlist(form) {
+  const status = document.querySelector("[data-waitlist-status]");
+  const email = form.querySelector("[name=email]");
+  const company = form.querySelector("[name=company]");
+  if (!email) return;
+  if (status) {
+    status.hidden = false;
+    status.textContent = "Saving…";
+  }
+  try {
+    const response = await fetch("/api/waitlist", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: email.value,
+        company: company ? company.value : "",
+      }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "Could not save that email.");
+    form.reset();
+    if (status) status.textContent = "Thanks. We will write if Mac, phone, or sync ships.";
+  } catch (error) {
+    if (status) status.textContent = error.message || "Could not save that email.";
+  }
+}
+
+function bindWaitlist() {
+  const form = document.querySelector("[data-waitlist]");
+  if (!form) return;
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    submitWaitlist(form);
+  });
+}
+
 loadLatestVersion();
 loadChangelog();
+bindWaitlist();
