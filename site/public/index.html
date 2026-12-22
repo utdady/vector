@@ -73,7 +73,9 @@
       <section class="section" id="mcp">
         <h2>Point Cursor or Claude Desktop at the local database</h2>
         <p>
-          The MCP server talks over stdio to the same SQLite file the app uses.
+          Open Vector once so it can create the database, then paste this config
+          and restart the client. The MCP server talks over stdio to the same
+          SQLite file the app uses.
           <span class="file">--read-only</span> lists and allows only the handoff
           tool. Writes land in the live database and show up when you refocus the
           window.
@@ -84,7 +86,9 @@
   }
 }</code></pre>
         <p>
-          Add <span class="file">"--read-only"</span> to <span class="file">args</span>
+          Cursor reads this from <span class="file">mcp.json</span>. Claude
+          Desktop reads it from Settings → Developer → Edit Config. Add
+          <span class="file">"--read-only"</span> to <span class="file">args</span>
           if the client should only read the plan. Before each CLI or MCP write,
           Vector copies the database to <span class="file">backups/agent-*.db</span>.
         </p>
@@ -94,14 +98,13 @@
         <h2>Measured on one Windows 11 laptop</h2>
         <p>
           These are self-measured numbers from one machine. Start time is
-          window-handle time, not first paint. Competitor rows come from the
-          14 Dec 2026 compare run on Vector 0.1.16 / 0.1.17 builds. Store starts
-          include activation overhead.
+          window-handle time, not first paint. Memory rows come from the
+          14 Dec 2026 compare run on Vector 0.1.16 / 0.1.17 builds.
         </p>
         <div class="stats">
           <article class="stat">
             <p class="stat-value">118 ms</p>
-            <p>Vector warm start, against 1546 ms for Microsoft To Do and 4113 ms for Todoist.</p>
+            <p>Vector warm start on that machine.</p>
           </article>
           <article class="stat">
             <p class="stat-value">~51 MiB</p>
@@ -175,7 +178,9 @@
           and export stay on that computer. The optional update check asks GitHub
           for newer releases, and only after you turn it on. It is off by default.
           A waitlist email is stored only so this site can write when Mac, phone,
-          or sync is ready.
+          or sync is ready. To delete an address, open an issue at
+          <a href="https://github.com/utdady/vector/issues">github.com/utdady/vector/issues</a>.
+          The list is cleared after that note goes out.
         </p>
       </section>
     </main>
