@@ -428,9 +428,7 @@ fn reserve_agent_write_at(db: &Db, now_ms: i64) -> Result<(), String> {
         let mut times: Vec<i64> = raw.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
         times.retain(|t| *t > cutoff);
         if times.len() >= AGENT_WRITE_CAP {
-            return Err(format!(
-                "agent write rate limit: {AGENT_WRITE_CAP} writes per {AGENT_WRITE_WINDOW_SECS}s"
-            ));
+            return Err(format!("agent write rate limit: {AGENT_WRITE_CAP} writes per {AGENT_WRITE_WINDOW_SECS}s"));
         }
         times.push(now_ms);
         let json = serde_json::to_string(&times).map_err(|e| e.to_string())?;
