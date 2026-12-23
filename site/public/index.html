@@ -6,25 +6,25 @@
     <title>Vector</title>
     <meta
       name="description"
-      content="Vector is a local-first task manager with a native MCP server for Cursor and Claude Desktop. SQLite on your machine, no account."
+      content="Vector keeps your plan on your machine. Goals, tasks, habits, and daily effort live in one SQLite file. Agents can move the plan through vector mcp."
     />
-    <meta property="og:title" content="A local task list that agents can write to." />
+    <meta property="og:title" content="Your plan, on your machine. Agents can move it too." />
     <meta
       property="og:description"
-      content="Vector keeps goals, tasks, and daily effort in one SQLite file. Copy a plan for any model, or point Cursor and Claude Desktop at vector mcp."
+      content="Goals, tasks, habits and daily effort live in one SQLite file. Hand the plan to any model as Markdown, or let Cursor and Claude Desktop work on it through vector mcp."
     />
     <meta property="og:image" content="https://vector.utdady.workers.dev/assets/shots/today.png" />
     <meta property="og:url" content="https://vector.utdady.workers.dev/" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="icon" href="/assets/icon.png" />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <header>
       <div class="wrap bar">
         <a class="brand" href="/">
-          <img src="/assets/icon.png" alt="" />
+          <img src="/assets/mark.svg" alt="" />
           Vector
         </a>
         <nav>
@@ -35,36 +35,55 @@
       </div>
     </header>
     <main class="wrap">
-      <p class="meta">Current version <span data-latest-version>v0.1.22</span></p>
-      <h1>A local task list that agents can write to.</h1>
-      <p class="lead">
-        Vector keeps goals, tasks, habits, and daily effort in one SQLite file on
-        your machine. Copy the current plan as Markdown for any model, or point
-        Cursor and Claude Desktop at <span class="file">vector mcp</span>. Agent
-        writes snapshot the database first, and rows an agent creates keep a
-        <span class="file">via agent</span> mark.
-      </p>
-      <div class="actions">
-        <a class="button primary" href="/download/">Download</a>
-        <a class="button" href="#mcp">MCP setup</a>
-      </div>
+      <section class="hero">
+        <div class="hero-copy">
+          <h1>Your plan, on your machine. Agents can move it too.</h1>
+          <p class="lead">
+            Goals, tasks, habits and daily effort live in one SQLite file. Hand
+            the plan to any model as Markdown, or let Cursor and Claude Desktop
+            work on it through <span class="file">vector mcp</span>.
+          </p>
+          <div class="actions">
+            <a class="button primary" href="/download/">Download</a>
+            <a class="button" href="#mcp">Set up MCP</a>
+          </div>
+          <p class="meta">
+            <span data-latest-version>v0.1.22</span>
+            · Windows and Linux · MIT licensed · no account
+          </p>
+        </div>
+        <figure class="hero-shot">
+          <img
+            src="/assets/shots/today.png"
+            alt="Vector Today view with overdue, due-today, and completed tasks"
+            width="1024"
+            height="728"
+          />
+        </figure>
+      </section>
+
+      <section class="strip">
+        <article>
+          <h2>Local by default</h2>
+          <p>One database file on your computer. Nothing is sent anywhere unless you paste or export it.</p>
+        </article>
+        <article>
+          <h2>Agent writes leave a trail</h2>
+          <p>Every CLI or MCP write backs up the database first, and rows an agent creates keep a via agent mark.</p>
+        </article>
+        <article>
+          <h2>Light and quick</h2>
+          <p>118 ms warm start and about 51 MiB idle memory, measured on one Windows 11 laptop.</p>
+        </article>
+      </section>
 
       <section class="section shots">
         <figure>
           <img
-            src="/assets/shots/today.png"
-            alt="Vector Today view with a task marked via agent"
-            width="1938"
-            height="1158"
-          />
-          <figcaption>Today. A task created by an agent keeps the via agent mark.</figcaption>
-        </figure>
-        <figure>
-          <img
             src="/assets/shots/handoff.png"
             alt="Copy plan for AI dialog with a Markdown preview"
-            width="1938"
-            height="1158"
+            width="1024"
+            height="728"
           />
           <figcaption>Copy plan for AI. The Markdown stays on this machine until you paste or save it.</figcaption>
         </figure>
