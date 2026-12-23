@@ -41,7 +41,7 @@ On Windows the result is a single file, `target\release\vector.exe` (no console 
 
 ## Licenses
 
-Vector is licensed under the [MIT License](LICENSE). The UI embeds **Inter** and **JetBrains Mono** under the SIL Open Font License 1.1; see `assets/fonts/`. Optional update checks use **ureq** (MIT/Apache-2.0) with **rustls** / **webpki-roots** (CDLA-Permissive-2.0) for TLS.
+Vector is licensed under the [MIT License](LICENSE). The UI embeds **Inter**, **Space Grotesk** and **JetBrains Mono** under the SIL Open Font License 1.1; see `assets/fonts/`. Optional update checks use **ureq** (MIT/Apache-2.0) with **rustls** / **webpki-roots** (CDLA-Permissive-2.0) for TLS.
 
 ## Data
 

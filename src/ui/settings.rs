@@ -268,7 +268,7 @@ fn show_about(app: &App, ui: &mut Ui) {
     card(ui, "LICENSE", |ui| {
         ui.label(
             RichText::new(
-                "MIT License. UI embeds Inter and JetBrains Mono under the SIL Open Font License 1.1 \
+                "MIT License. UI embeds Inter, Space Grotesk and JetBrains Mono under the SIL Open Font License 1.1 \
                  (see assets/fonts/).",
             )
             .size(12.0)

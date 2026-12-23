@@ -1,4 +1,4 @@
-//! Vector UI: theme tokens, fonts and custom widgets (matches the "Obsidian" mockup).
+//! Vector UI: theme tokens, fonts and custom widgets (matches the Plot look).
 //! Targets egui/eframe 0.31 and egui_plot 0.31. Not compiled here: if you pin a
 //! different egui version, expect small API tweaks (CornerRadius, StrokeKind, Frame::new).
 //!
@@ -19,29 +19,35 @@ use egui::{
     Sense, Shadow, Shape, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Visuals,
 };
 
-// ---------- Tokens (dark "Obsidian") ----------
-pub const SIDEBAR: Color32 = Color32::from_rgb(0x0C, 0x0D, 0x10);
-pub const LIST_BG: Color32 = Color32::from_rgb(0x0F, 0x10, 0x14);
-pub const CANVAS: Color32 = Color32::from_rgb(0x12, 0x14, 0x18);
-pub const ELEVATED: Color32 = Color32::from_rgb(0x18, 0x1A, 0x20);
-pub const KEY_BG: Color32 = Color32::from_rgb(0x1B, 0x1E, 0x24);
-pub const HAIRLINE: Color32 = Color32::from_rgb(0x22, 0x25, 0x2D);
-pub const KEY_BORDER: Color32 = Color32::from_rgb(0x2B, 0x2F, 0x38);
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x3A, 0x3F, 0x4B);
+// ---------- Tokens (Plot: graphite surfaces, lime accent) ----------
+pub const SIDEBAR: Color32 = Color32::from_rgb(0x0E, 0x11, 0x10);
+pub const LIST_BG: Color32 = Color32::from_rgb(0x12, 0x15, 0x14);
+pub const CANVAS: Color32 = Color32::from_rgb(0x14, 0x18, 0x16);
+pub const ELEVATED: Color32 = Color32::from_rgb(0x1D, 0x20, 0x1E);
+pub const KEY_BG: Color32 = Color32::from_rgb(0x1D, 0x20, 0x1E);
+pub const HAIRLINE: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x2C);
+pub const KEY_BORDER: Color32 = Color32::from_rgb(0x3D, 0x45, 0x3F);
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x3D, 0x45, 0x3F);
 pub const TEXT: Color32 = Color32::from_rgb(0xF3, 0xF4, 0xF6);
-pub const TEXT_2: Color32 = Color32::from_rgb(0xA1, 0xA6, 0xB3);
-pub const MUTED: Color32 = Color32::from_rgb(0x8A, 0x8F, 0x9C); // passes 4.5:1 on CANVAS
-pub const ACCENT: Color32 = Color32::from_rgb(0x5E, 0x6A, 0xD2); // fills, rings, checks
-pub const ACCENT_TEXT: Color32 = Color32::from_rgb(0x8B, 0x95, 0xF0); // accent as small text
-pub const DANGER: Color32 = Color32::from_rgb(0xF0, 0x7B, 0x7B); // errors, destructive hover
+pub const TEXT_2: Color32 = Color32::from_rgb(0xA7, 0xAD, 0xA8);
+pub const MUTED: Color32 = Color32::from_rgb(0x8B, 0x92, 0x8C); // passes 4.5:1 on CANVAS
+pub const ACCENT: Color32 = Color32::from_rgb(0xC8, 0xF0, 0x4B); // fills, rings, checks
+pub const ACCENT_TEXT: Color32 = Color32::from_rgb(0xC8, 0xF0, 0x4B); // accent as small text
+pub const ON_ACCENT: Color32 = Color32::from_rgb(0x0E, 0x11, 0x10); // text/check on lime fills
+pub const DANGER: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x66); // errors, overdue, destructive hover
 pub const AMBER: Color32 = Color32::from_rgb(0xE8, 0xB0, 0x4A); // priority
 pub const TEAL: Color32 = Color32::from_rgb(0x4F, 0xC3, 0xB5); // quick-add dates
 
 // ---------- Fonts ----------
-// Put Inter-*.ttf and JetBrainsMono-Regular.ttf in assets/fonts/.
-/// Proportional Medium weight (headings, buttons). Falls back to Regular if glyphs are missing.
+// Put Inter-*.ttf, SpaceGrotesk-wght.ttf and JetBrainsMono-Regular.ttf in assets/fonts/.
+/// Proportional Medium weight (buttons). Falls back to Regular if glyphs are missing.
 pub fn medium() -> FontFamily {
     FontFamily::Name("medium".into())
+}
+
+/// Space Grotesk for headings, matching the product site.
+pub fn display() -> FontFamily {
+    FontFamily::Name("display".into())
 }
 
 pub fn install_fonts(ctx: &egui::Context) {
@@ -54,11 +60,16 @@ pub fn install_fonts(ctx: &egui::Context) {
         Arc::new(FontData::from_static(include_bytes!("../assets/fonts/Inter-Medium.ttf"))),
     );
     fonts.font_data.insert(
+        "space_grotesk".into(),
+        Arc::new(FontData::from_static(include_bytes!("../assets/fonts/SpaceGrotesk-wght.ttf"))),
+    );
+    fonts.font_data.insert(
         "jbmono".into(),
         Arc::new(FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"))),
     );
     fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "inter".into());
     fonts.families.insert(medium(), vec!["inter_medium".into(), "inter".into()]);
+    fonts.families.insert(display(), vec!["space_grotesk".into(), "inter_medium".into(), "inter".into()]);
     fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "jbmono".into());
     ctx.set_fonts(fonts);
 }
@@ -74,7 +85,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     s.spacing.interact_size.y = 28.0;
 
     s.text_styles = [
-        (TextStyle::Heading, FontId::new(26.0, medium())),
+        (TextStyle::Heading, FontId::new(26.0, display())),
         (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
         (TextStyle::Button, FontId::new(13.0, medium())),
         (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
@@ -84,9 +95,10 @@ pub fn apply_theme(ctx: &egui::Context) {
 
     let mut v = Visuals::dark();
     v.panel_fill = CANVAS;
-    v.window_fill = Color32::from_rgb(0x16, 0x18, 0x1D);
+    v.window_fill = ELEVATED;
     v.extreme_bg_color = SIDEBAR; // text inputs
     v.faint_bg_color = ELEVATED;
+    v.hyperlink_color = ACCENT_TEXT;
     v.window_corner_radius = CornerRadius::same(12);
     v.window_stroke = Stroke::new(1.0_f32, KEY_BORDER);
     v.window_shadow = Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(140) };
@@ -99,19 +111,19 @@ pub fn apply_theme(ctx: &egui::Context) {
     v.widgets.inactive.weak_bg_fill = KEY_BG;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, KEY_BORDER);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_2);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(0x20, 0x24, 0x2C);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x20, 0x24, 0x2C);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(0x25, 0x2A, 0x27);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x25, 0x2A, 0x27);
     v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    v.widgets.active.bg_fill = Color32::from_rgb(0x26, 0x2B, 0x36);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(0x26, 0x2B, 0x36);
+    v.widgets.active.bg_fill = Color32::from_rgb(0x2C, 0x32, 0x2E);
+    v.widgets.active.weak_bg_fill = Color32::from_rgb(0x2C, 0x32, 0x2E);
     v.widgets.active.bg_stroke = Stroke::new(1.5_f32, ACCENT);
     v.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT);
     let r = CornerRadius::same(6);
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
         w.corner_radius = r;
     }
-    v.selection.bg_fill = Color32::from_rgba_unmultiplied(0x5E, 0x6A, 0xD2, 45);
+    v.selection.bg_fill = Color32::from_rgba_unmultiplied(0xC8, 0xF0, 0x4B, 45);
     v.selection.stroke = Stroke::new(1.5_f32, ACCENT);
 
     s.visuals = v;
@@ -139,7 +151,7 @@ pub fn check_box(ui: &mut Ui, checked: &mut bool) -> egui::Response {
         let o = rect.min;
         p.add(Shape::line(
             vec![o + vec2(4.0, 8.5), o + vec2(7.0, 11.5), o + vec2(12.0, 5.0)],
-            Stroke::new(2.0_f32, Color32::WHITE.gamma_multiply(on)),
+            Stroke::new(2.0_f32, ON_ACCENT.gamma_multiply(on)),
         ));
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *checked, ""));
@@ -217,7 +229,7 @@ pub fn pips(ui: &mut Ui, filled: usize, total: usize) {
     for i in 0..total {
         let x = rect.min.x + i as f32 * (w + gap);
         let seg = Rect::from_min_size(egui::pos2(x, rect.min.y), vec2(w, 4.0));
-        let c = if i < filled { ACCENT } else { Color32::from_rgb(0x26, 0x2A, 0x33) };
+        let c = if i < filled { ACCENT } else { HAIRLINE };
         ui.painter().rect_filled(seg, CornerRadius::same(2), c);
     }
 }
@@ -234,7 +246,7 @@ pub fn pill(ui: &mut Ui, text: &str, color: Color32) {
 /// Dot colours for the sidebar's user-defined areas, assigned by position.
 pub fn area_color(index: usize) -> Color32 {
     const PALETTE: [Color32; 6] = [
-        Color32::from_rgb(0x8B, 0x95, 0xF0),
+        Color32::from_rgb(0xC8, 0xF0, 0x4B),
         Color32::from_rgb(0x4F, 0xC3, 0xB5),
         Color32::from_rgb(0xE8, 0xB0, 0x4A),
         Color32::from_rgb(0xE0, 0x8B, 0xC0),
@@ -251,7 +263,7 @@ pub fn logo(ui: &mut Ui, size: f32) {
     let k = size / 64.0;
     let at = |x: f32, y: f32| rect.min + vec2(x, y) * k;
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same((14.0 * k).round() as u8), Color32::from_rgb(0x15, 0x17, 0x1D));
+    p.rect_filled(rect, CornerRadius::same((14.0 * k).round() as u8), ELEVATED);
     p.rect_stroke(
         rect.shrink(0.5),
         CornerRadius::same((14.0 * k).round() as u8),
@@ -267,11 +279,11 @@ pub fn logo(ui: &mut Ui, size: f32) {
         (tip.0 + (back.0 * c - back.1 * s) * 15.0, tip.1 + (back.0 * s + back.1 * c) * 15.0)
     };
     let w = (7.0 * k).max(1.5);
-    let stroke = Stroke::new(w, ACCENT_TEXT);
+    let stroke = Stroke::new(w, ACCENT);
     for path in [vec![a, b, tip], vec![barb(1.0), tip], vec![barb(-1.0), tip]] {
         let pts: Vec<_> = path.iter().map(|&(x, y)| at(x, y)).collect();
         for &pt in &pts {
-            p.circle_filled(pt, w / 2.0, ACCENT_TEXT); // round caps and joins
+            p.circle_filled(pt, w / 2.0, ACCENT); // round caps and joins
         }
         p.add(Shape::line(pts, stroke));
     }
