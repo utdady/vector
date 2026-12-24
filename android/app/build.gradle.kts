@@ -68,9 +68,26 @@ android {
         }
     }
 
+    val releaseStore = System.getenv("VECTOR_ANDROID_KEYSTORE")
+    val releaseStorePassword = System.getenv("VECTOR_ANDROID_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = System.getenv("VECTOR_ANDROID_KEY_ALIAS") ?: "vector"
+    val releaseKeyPassword = System.getenv("VECTOR_ANDROID_KEY_PASSWORD") ?: releaseStorePassword
+
+    signingConfigs {
+        if (!releaseStore.isNullOrBlank() && !releaseStorePassword.isNullOrBlank() && !releaseKeyPassword.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(releaseStore)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 

@@ -14,8 +14,9 @@ The product site is [vector.utdady.workers.dev](https://vector.utdady.workers.de
 |---|---|---|
 | Windows | `vector-windows-x86_64.exe` | Single file, no installer. |
 | Linux | `vector-linux-x86_64.tar.gz` | Binary, `vector.desktop` and icon. Needs OpenGL, X11 or Wayland, `libxkbcommon-x11` (package `libxkbcommon-x11-0` on Debian/Ubuntu), plus `xdg-desktop-portal` for the import/export file dialogs. |
+| Android | `vector-android.apk` | Signed APK on the `android-0.1.22` release. Android 8 or later. Not on the Play Store; allow the install when the phone asks. |
 
-Release downloads are Windows and Linux for now. CI still compiles on macOS; a macOS app zip is not published until that build has more real-machine testing. On macOS and Linux the window keeps its native frame, and the pin-to-background button is Windows-only. Each release also includes a `SHA256SUMS` file for checking a download.
+Desktop release downloads are Windows and Linux. The Android APK is published separately so it does not replace the latest desktop release. CI still compiles on macOS; a macOS app zip is not published until that build has more real-machine testing. On macOS and Linux the window keeps its native frame, and the pin-to-background button is Windows-only. Each release also includes a `SHA256SUMS` file for checking a download.
 
 ## Run and test
 

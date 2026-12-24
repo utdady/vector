@@ -18,3 +18,7 @@ cd android
 The Gradle build runs `build-rust.ps1` on Windows, or `build-rust.sh` elsewhere. That script compiles `vector-jni` for arm64 phones and x86_64 emulators and copies `libvector_jni.so` into the APK.
 
 The debug APK is `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+A signed release APK is published on GitHub as
+[vector-android.apk](https://github.com/utdady/vector/releases/download/android-0.1.22/vector-android.apk).
+`assembleRelease` signs only when `VECTOR_ANDROID_KEYSTORE`, `VECTOR_ANDROID_KEYSTORE_PASSWORD`, and `VECTOR_ANDROID_KEY_PASSWORD` are set. Keep the keystore outside the repo.
