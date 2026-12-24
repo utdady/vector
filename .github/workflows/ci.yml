@@ -36,6 +36,7 @@ jobs:
           workspaces: |
             .
             apple
+            android
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
@@ -46,6 +47,9 @@ jobs:
       - run: cargo fmt --all --check --manifest-path apple/Cargo.toml
       - run: cargo clippy --locked --manifest-path apple/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path apple/Cargo.toml
+      - run: cargo fmt --all --check --manifest-path android/Cargo.toml
+      - run: cargo clippy --locked --manifest-path android/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path android/Cargo.toml
 
   # The oldest compiler the project promises to support (`rust-version` in Cargo.toml).
   msrv:
@@ -60,9 +64,11 @@ jobs:
           workspaces: |
             .
             apple
+            android
       - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
       - run: cargo check --locked
       - run: cargo check --locked --manifest-path apple/Cargo.toml
+      - run: cargo check --locked --manifest-path android/Cargo.toml
 
   site:
     runs-on: ubuntu-latest

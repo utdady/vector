@@ -1,0 +1,15 @@
+[package]
+name = "vector-jni"
+version = "0.1.22"
+edition = "2021"
+rust-version = "1.92"
+license = "MIT"
+description = "JNI bridge from the Vector core to the Android app"
+
+[lib]
+name = "vector_jni"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21"
+vector-ffi = { path = "../../apple/vector-ffi" }

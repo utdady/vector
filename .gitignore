@@ -1,6 +1,7 @@
 /target
 /apple/target
 /apple/build
+/android/target
 xcuserdata
 
 # Personal source documents (one-time import only)
