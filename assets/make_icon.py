@@ -16,10 +16,9 @@ STROKE = 7.0
 BARB_LEN = 15.0
 BARB_ANGLE = 40.0  # degrees either side of the shaft
 
-TILE = (0x15, 0x17, 0x1D)
-TILE_BORDER = (0x2B, 0x2F, 0x38)
-TOP = (0x9F, 0xA8, 0xF7)
-BOTTOM = (0x5E, 0x6A, 0xD2)
+TILE = (0x1D, 0x20, 0x1E)
+TILE_BORDER = (0x2A, 0x2F, 0x2C)
+MARK = (0xC8, 0xF0, 0x4B)
 
 
 def barbs():
@@ -59,9 +58,7 @@ def render(size, ss=8):
     for b in barbs():
         stroke([b, tip])
 
-    t = Image.linear_gradient("L").resize((big, big))  # 0 at the top, 255 at the bottom
-    grad = Image.composite(Image.new("RGB", (big, big), BOTTOM), Image.new("RGB", (big, big), TOP), t)
-    img.paste(grad, (0, 0), mask)
+    img.paste(Image.new("RGB", (big, big), MARK), (0, 0), mask)
     return img.resize((size, size), Image.LANCZOS)
 
 

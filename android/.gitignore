@@ -1,0 +1,15 @@
+.gradle/
+build/
+app/build/
+local.properties
+keystore.properties
+*.jks
+*.keystore
+target/
+app/src/main/jniLibs/
+app/src/main/res/drawable/ic_launcher.png
+app/src/main/res/font/
+app/src/main/assets/
+.cxx/
+*.iml
+.idea/

@@ -41,7 +41,9 @@ impl App {
                     if CUSTOM_CHROME {
                         theme::logo(ui, 20.0);
                         let title = if self.focus_mode { "My Day" } else { "Vector" };
-                        ui.label(RichText::new(title).size(13.0).color(theme::TEXT_2));
+                        ui.label(
+                            RichText::new(title).font(egui::FontId::new(13.0, theme::display())).color(theme::TEXT_2),
+                        );
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;

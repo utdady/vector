@@ -148,7 +148,8 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
     let win_w = st.win_w.unwrap_or(layout.min_w + FRAME_PAD_X);
     let offset = modal_offset_clamped(app, screen.width(), win_w);
 
-    if let Some(inner) = modal_anchored("handoff", offset, layout.top).show(ctx, |ui| {
+    // Hold the reserved body height so the window is not clipped to egui's 420px default.
+    if let Some(inner) = modal_anchored("handoff", offset, layout.top).min_height(layout.max_body_h).show(ctx, |ui| {
         ui.set_min_width(layout.min_w);
         ui.set_max_width(layout.max_w);
         ScrollArea::vertical().max_height(layout.max_body_h).show(ui, |ui| {

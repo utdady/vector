@@ -1,6 +1,6 @@
 # Vector
 
-A small native app for goals, tasks and daily effort. Rust + egui, local SQLite, no network unless you turn on update checks (off by default). Runs on Windows, macOS and Linux. An iPhone, iPad and iPhone Duo app lives in [`apple/`](apple/README.md); it uses the same Rust core and keeps its own local database. Local-first with idle CPU near zero and lower idle memory than the Electron and Store apps tested on one Windows machine — numbers in [BENCHMARKS.md](BENCHMARKS.md) (Windows laptop, a macOS virtual-machine run, and one Ubuntu Cloud VM; re-run `bench/` scripts, including `linux.py` and `macos.py`, to refresh). No memory growth in an 8-hour minimized idle soak (private memory flat, 0 MiB/h slope) on that Windows 11 laptop and on the Ubuntu VM — idle only, those machines only. The macOS virtual-machine soak stopped before 8 hours; see BENCHMARKS.md. Comfortably sized for roughly **≤10k open tasks** on a laptop; larger sets still idle fine but reload cost grows with the open set.
+A small native app for goals, tasks and daily effort. Rust + egui, local SQLite, no network unless you turn on update checks (off by default). Runs on Windows, macOS and Linux. An iPhone, iPad and iPhone Duo app lives in [`apple/`](apple/README.md), and an Android app lives in [`android/`](android/README.md). Both use the same Rust core and keep their own local database. Local-first with idle CPU near zero and lower idle memory than the Electron and Store apps tested on one Windows machine — numbers in [BENCHMARKS.md](BENCHMARKS.md) (Windows laptop, a macOS virtual-machine run, and one Ubuntu Cloud VM; re-run `bench/` scripts, including `linux.py` and `macos.py`, to refresh). No memory growth in an 8-hour minimized idle soak (private memory flat, 0 MiB/h slope) on that Windows 11 laptop and on the Ubuntu VM — idle only, those machines only. The macOS virtual-machine soak stopped before 8 hours; see BENCHMARKS.md. Comfortably sized for roughly **≤10k open tasks** on a laptop; larger sets still idle fine but reload cost grows with the open set.
 
 **Screens (1–6):** Dashboard (effort, habits, goals summary) · Inbox (triage + due today) · Today / My Day (tasks + upcoming) · Goals · Data (import/export, recurring) · Settings (Preferences, Help, About; `Ctrl+,` / `6`). Focus mode (`F`) is tasks-only on Today.
 
@@ -14,8 +14,9 @@ The product site is [vector.utdady.workers.dev](https://vector.utdady.workers.de
 |---|---|---|
 | Windows | `vector-windows-x86_64.exe` | Single file, no installer. |
 | Linux | `vector-linux-x86_64.tar.gz` | Binary, `vector.desktop` and icon. Needs OpenGL, X11 or Wayland, `libxkbcommon-x11` (package `libxkbcommon-x11-0` on Debian/Ubuntu), plus `xdg-desktop-portal` for the import/export file dialogs. |
+| Android | `vector-android.apk` | Signed APK on the `android-0.1.22` release. Android 8 or later. Not on the Play Store; allow the install when the phone asks. |
 
-Release downloads are Windows and Linux for now. CI still compiles on macOS; a macOS app zip is not published until that build has more real-machine testing. On macOS and Linux the window keeps its native frame, and the pin-to-background button is Windows-only. Each release also includes a `SHA256SUMS` file for checking a download.
+Desktop release downloads are Windows and Linux. The Android APK is published separately so it does not replace the latest desktop release. CI still compiles on macOS; a macOS app zip is not published until that build has more real-machine testing. On macOS and Linux the window keeps its native frame, and the pin-to-background button is Windows-only. Each release also includes a `SHA256SUMS` file for checking a download.
 
 ## Run and test
 
@@ -41,7 +42,7 @@ On Windows the result is a single file, `target\release\vector.exe` (no console 
 
 ## Licenses
 
-Vector is licensed under the [MIT License](LICENSE). The UI embeds **Inter** and **JetBrains Mono** under the SIL Open Font License 1.1; see `assets/fonts/`. Optional update checks use **ureq** (MIT/Apache-2.0) with **rustls** / **webpki-roots** (CDLA-Permissive-2.0) for TLS.
+Vector is licensed under the [MIT License](LICENSE). The UI embeds **Inter**, **Space Grotesk** and **JetBrains Mono** under the SIL Open Font License 1.1; see `assets/fonts/`. Optional update checks use **ureq** (MIT/Apache-2.0) with **rustls** / **webpki-roots** (CDLA-Permissive-2.0) for TLS.
 
 ## Data
 

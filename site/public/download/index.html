@@ -6,25 +6,25 @@
     <title>Download Vector</title>
     <meta
       name="description"
-      content="Download Vector for Windows or Linux, and check the release files against SHA256SUMS."
+      content="Download Vector for Windows, Linux, or Android, and check the release files against SHA256SUMS."
     />
     <meta property="og:title" content="Download Vector" />
     <meta
       property="og:description"
-      content="Download Vector for Windows or Linux, and check the release files against SHA256SUMS."
+      content="Download Vector for Windows, Linux, or Android, and check the release files against SHA256SUMS."
     />
     <meta property="og:image" content="https://vector.utdady.workers.dev/assets/shots/today.png" />
     <meta property="og:url" content="https://vector.utdady.workers.dev/download/" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="icon" href="/assets/icon.png" />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <header>
       <div class="wrap bar">
         <a class="brand" href="/">
-          <img src="/assets/icon.png" alt="" />
+          <img src="/assets/mark.svg" alt="" />
           Vector
         </a>
         <nav>
@@ -38,8 +38,8 @@
       <p class="meta">Latest release <span data-latest-version>v0.1.22</span></p>
       <h1>Download</h1>
       <p class="lead">
-        Published builds are Windows and Linux. Each file comes from the latest
-        GitHub release, with a checksum file beside it.
+        Windows and Linux come from the latest GitHub release. Android is a
+        signed APK on its own GitHub release. Each file has a checksum beside it.
       </p>
 
       <div class="downloads">
@@ -59,13 +59,25 @@
           </div>
           <a class="button primary" href="https://github.com/utdady/vector/releases/latest/download/vector-linux-x86_64.tar.gz">Download</a>
         </article>
+        <article class="download">
+          <div>
+            <h2>Android</h2>
+            <p class="file">vector-android.apk</p>
+            <p>Signed APK for Android 8 and later. Not on the Play Store.</p>
+          </div>
+          <a class="button primary" href="https://github.com/utdady/vector/releases/download/android-0.1.22/vector-android.apk">Download</a>
+        </article>
       </div>
 
       <div class="note">
         <p>
-          Check a download against
+          Check a Windows or Linux download against
           <a href="https://github.com/utdady/vector/releases/latest/download/SHA256SUMS">SHA256SUMS</a>
-          from the same release.
+          from the same release. Check the Android APK against
+          <a href="https://github.com/utdady/vector/releases/download/android-0.1.22/SHA256SUMS">its own SHA256SUMS</a>.
+        </p>
+        <p>
+          Android asks you to allow installs from the browser or file app that opens the APK.
         </p>
         <p>
           Linux needs OpenGL, X11 or Wayland, <span class="file">libxkbcommon-x11</span>,
