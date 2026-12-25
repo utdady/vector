@@ -311,7 +311,7 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
                 out.push(Notification {
                     kind: Kind::OverdueTask,
                     subject_id: Some(t.id),
-                    title: format!("Overdue · {days}d"),
+                    title: format!("Overdue {days} days"),
                     body: t.title.clone(),
                     ref_key: None,
                     score: priority_score(&t.priority) + 20 + days.min(10),
@@ -332,7 +332,7 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
                     kind: Kind::HabitAtRisk,
                     subject_id: Some(h.id),
                     title: "Habit at risk".into(),
-                    body: format!("{} · need {need} more, {remaining_days} day(s) left", h.name),
+                    body: format!("{}, need {need} more, {remaining_days} days left", h.name),
                     ref_key: None,
                     score: 25 + need as i32,
                 });
@@ -379,7 +379,7 @@ pub fn plan(input: &PlanInput, now: NaiveDateTime, settings: &Settings) -> Vec<N
                 kind: Kind::EveningReview,
                 subject_id: None,
                 title: "Evening review".into(),
-                body: parts.join(" · "),
+                body: parts.join(", "),
                 ref_key: None,
                 score: 12,
             });
@@ -536,16 +536,16 @@ pub fn plan_reminders(
         .map(|(r, age_min)| {
             let mut body = r.title;
             if let Some(t) = r.due_time {
-                body = format!("{body} · due {t}");
+                body = format!("{body}, due {t}");
             }
             if r.step_total > 0 {
-                body = format!("{body} · {}/{} steps", r.step_done, r.step_total);
+                body = format!("{body}, {}/{} steps", r.step_done, r.step_total);
             }
             let (title, body) = if age_min >= 5 {
                 let was = NaiveDateTime::parse_from_str(&r.remind_at, "%Y-%m-%dT%H:%M:%S")
                     .map(|d| d.format("%H:%M").to_string())
                     .unwrap_or_default();
-                ("Missed reminder".into(), format!("{body} · was {was}"))
+                ("Missed reminder".into(), format!("{body}, was {was}"))
             } else {
                 ("Reminder".into(), body)
             };

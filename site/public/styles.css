@@ -164,7 +164,6 @@ p {
 }
 
 .lead {
-  max-width: 38rem;
   font-size: 18px;
 }
 
@@ -175,13 +174,7 @@ p {
   align-items: center;
 }
 
-.hero h1 {
-  max-width: 12ch;
-}
 
-.hero .lead {
-  max-width: 34rem;
-}
 
 .hero-shot {
   margin: 0;
@@ -201,10 +194,6 @@ p {
   flex-wrap: wrap;
   gap: 12px;
   margin-top: 28px;
-}
-
-.hero .meta {
-  margin: 16px 0 0;
 }
 
 .button {
@@ -453,6 +442,28 @@ p {
   font-size: 16px;
 }
 
+.skel-line {
+  height: 14px;
+  margin: 0 0 10px;
+  border-radius: 4px;
+  background: var(--elevated);
+}
+
+.skel-title {
+  width: 180px;
+  height: 22px;
+  margin: 0;
+}
+
+.skel-meta {
+  width: 140px;
+  margin: 0;
+}
+
+.skel-short {
+  width: 62%;
+}
+
 .notes code {
   font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 0.92em;
@@ -481,9 +492,6 @@ footer p {
     gap: 28px;
   }
 
-  .hero h1 {
-    max-width: none;
-  }
 }
 
 @media (max-width: 700px) {

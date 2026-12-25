@@ -492,6 +492,77 @@ pub fn assemble(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
     Ok(out)
 }
 
+/// Compact overdue + due-today Markdown for agents. No handoff preamble or notes.
+pub fn compact_tasks_today(input: &HandoffInput, today: NaiveDate) -> String {
+    let active = active_goal_ids(input);
+    let goal_title = |id: i64| -> String {
+        input
+            .goals
+            .iter()
+            .find(|g| g.id == id)
+            .map(|g| sanitize(&g.title, TITLE_MAX))
+            .unwrap_or_else(|| format!("g:{id}"))
+    };
+    let opts = Options { include_notes: false, ..Options::default() };
+    let mut overdue: Vec<&TaskIn> =
+        open_tasks(input, &active).filter(|t| t.due_date.is_some_and(|d| d < today)).collect();
+    sort_overdue(&mut overdue);
+    let mut due_today: Vec<&TaskIn> = open_tasks(input, &active).filter(|t| t.due_date == Some(today)).collect();
+    sort_today(&mut due_today);
+
+    let mut out = String::new();
+    out.push_str(&format!("# Today {} ({})\n", today, weekday_short(today)));
+    out.push_str(&format!("## Overdue ({})\n", overdue.len()));
+    if overdue.is_empty() {
+        out.push_str("(none)\n");
+    } else {
+        for t in overdue.iter().take(CAP_OVERDUE) {
+            write_task_line(&mut out, t, &opts, &goal_title, false);
+        }
+        let omitted = overdue.len().saturating_sub(CAP_OVERDUE);
+        if omitted > 0 {
+            out.push_str(&format!("...and {omitted} more overdue (lower priority omitted).\n"));
+        }
+    }
+    out.push_str(&format!("## Due today ({})\n", due_today.len()));
+    if due_today.is_empty() {
+        out.push_str("(none)\n");
+    } else {
+        for t in due_today.iter().take(CAP_TODAY) {
+            write_task_line(&mut out, t, &opts, &goal_title, false);
+        }
+        let omitted = due_today.len().saturating_sub(CAP_TODAY);
+        if omitted > 0 {
+            out.push_str(&format!("...and {omitted} more due today.\n"));
+        }
+    }
+    out
+}
+
+/// Compact habit-week Markdown for agents. Active goals only.
+pub fn compact_habits_week(input: &HandoffInput) -> String {
+    let active = active_goal_ids(input);
+    let mut habits: Vec<&HabitIn> = input.habits.iter().filter(|h| active.contains(&h.goal_id)).collect();
+    habits.sort_by_key(|h| h.id);
+    let mut out = String::from("# Habits this week\n");
+    if habits.is_empty() {
+        out.push_str("(none)\n");
+        return out;
+    }
+    for h in habits {
+        out.push_str(&format!(
+            "- [h:{}] {}: {} of {} this week | logged today: {} | streak {}\n",
+            h.id,
+            sanitize(&h.name, TITLE_MAX),
+            h.week_count,
+            h.target_per_week,
+            if h.logged_today { "yes" } else { "no" },
+            h.week_streak
+        ));
+    }
+    out
+}
+
 /// Build the handoff Markdown. `now` must be a fixed offset for portable goldens.
 pub fn build(input: &HandoffInput, opts: &Options, now: DateTime<FixedOffset>) -> String {
     let today = now.date_naive();
@@ -1976,5 +2047,94 @@ mod tests {
         opts.context = "x".repeat(800);
         let text = build(&sample_input(), &opts, fixed_now());
         assert!(text.contains(&"x".repeat(800)), "context truncated too aggressively");
+    }
+
+    fn compact_today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 15).unwrap()
+    }
+
+    #[test]
+    fn compact_tasks_today_lists_overdue_and_today_without_handoff_preamble() {
+        let mut input = sample_input();
+        input.tasks[0].notes = "secret draft notes".into();
+        let text = compact_tasks_today(&input, compact_today());
+        assert!(text.contains("[t:41]"), "{text}");
+        assert!(text.contains("[t:52]"), "{text}");
+        assert!(text.contains("[t:44]"), "{text}");
+        assert!(!text.contains("Instructions for the AI"), "{text}");
+        assert!(!text.contains("vector_handoff"), "{text}");
+        assert!(!text.contains("secret draft notes"), "{text}");
+        assert!(!text.contains("[t:70]"), "backlog must stay off the today view: {text}");
+        assert!(!text.contains("[t:75]"), "undated inbox must stay off the today view: {text}");
+    }
+
+    #[test]
+    fn compact_tasks_today_omits_inactive_goal_tasks() {
+        let mut input = sample_input();
+        input.goals.push(GoalIn {
+            id: 99,
+            title: "Finished project".into(),
+            category: "Archive".into(),
+            why: None,
+            start_date: None,
+            plan_days: 30,
+            problem: None,
+            root_cause: None,
+            design: None,
+            status: "done".into(),
+        });
+        input.tasks.push(TaskIn {
+            id: 199,
+            goal_id: Some(99),
+            title: "Archived overdue".into(),
+            due_date: Some(NaiveDate::from_ymd_opt(2026, 12, 10).unwrap()),
+            due_time: None,
+            priority: "high".into(),
+            tags: String::new(),
+            done_at: None,
+            snooze_until: None,
+            notes: String::new(),
+            step_done: 0,
+            step_total: 0,
+            remind_at: None,
+            recurrence_id: None,
+            via_agent: false,
+        });
+        let text = compact_tasks_today(&input, compact_today());
+        assert!(!text.contains("Archived overdue"), "{text}");
+        assert!(!text.contains("[t:199]"), "{text}");
+    }
+
+    #[test]
+    fn compact_habits_week_uses_short_ids_and_skips_inactive_goals() {
+        let mut input = sample_input();
+        input.goals.push(GoalIn {
+            id: 99,
+            title: "Finished project".into(),
+            category: "Archive".into(),
+            why: None,
+            start_date: None,
+            plan_days: 30,
+            problem: None,
+            root_cause: None,
+            design: None,
+            status: "paused".into(),
+        });
+        input.habits.push(HabitIn {
+            id: 9,
+            goal_id: 99,
+            name: "Archived habit".into(),
+            target_per_week: 3,
+            week_count: 0,
+            week_streak: 0,
+            logged_today: false,
+            last_logged: None,
+        });
+        let text = compact_habits_week(&input);
+        assert!(text.contains("[h:1]"), "{text}");
+        assert!(text.contains("logged today:"), "{text}");
+        assert!(!text.contains("Archived habit"), "{text}");
+        assert!(!text.contains("[h:9]"), "{text}");
+        assert!(!text.contains("Instructions for the AI"), "{text}");
     }
 }

@@ -16,6 +16,7 @@ $jni = Join-Path $root "app\src\main\jniLibs"
 Push-Location $root
 try {
     cargo ndk -t arm64-v8a -t x86_64 -o $jni build --release --locked
+    if ($LASTEXITCODE -ne 0) { throw "cargo ndk failed with exit code $LASTEXITCODE" }
 } finally {
     Pop-Location
 }

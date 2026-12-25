@@ -35,14 +35,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     }
                     if cache.goals.is_empty() && tasks.is_empty() && row_count == 0 {
                         ui.add_space(24.0);
-                        ui.label(
-                            RichText::new("Nothing here yet. Import your plan on Data (press 5).").color(theme::TEXT_2),
-                        );
+                        ui.label(RichText::new("No tasks yet. Press N to add one.").color(theme::TEXT_2));
                         ui.add_space(SCROLL_END_PAD);
                         return;
                     }
                     let opts = |sel| tasklist::RowsOpts { selected: sel, scroll, focus_mode: focus, overlay_open };
-                    section(ui, "TASKS", "");
+                    section(ui, "Tasks", "");
                     if tasks.is_empty() {
                         ui.label(RichText::new("No tasks for today.").color(theme::TEXT_2));
                     } else {
@@ -50,7 +48,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     }
                     if row_count > 0 {
                         let offset = tasks.len();
-                        section(ui, "UPCOMING", &row_count.to_string());
+                        section(ui, "Upcoming", &row_count.to_string());
                         if !one_offs.is_empty() {
                             let mut up_acts = Vec::new();
                             let sel = selected.and_then(|s| s.checked_sub(offset));
@@ -103,7 +101,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
 fn series_preview_row(ui: &mut Ui, cache: &Cache, p: &UpcomingSeriesPreview) -> bool {
     let (due_text, due_color) = tasklist::due_label(&p.next_due.to_string(), None, cache.today);
-    let line = format!("{} · {} · {}", p.title, p.freq, due_text);
     let w = ui.available_width();
     let id = egui::Id::new(("up_series", p.recurrence_id));
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 44.0), Sense::click());
@@ -116,7 +113,7 @@ fn series_preview_row(ui: &mut Ui, cache: &Cache, p: &UpcomingSeriesPreview) -> 
             .layout(Layout::left_to_right(Align::Center)),
     );
     child.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        ui.add(egui::Label::new(RichText::new(&line).color(theme::TEXT)).truncate());
+        ui.add(egui::Label::new(RichText::new(&p.title).color(theme::TEXT)).truncate());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(RichText::new(due_text).size(12.0).color(due_color));
             theme::pill(ui, &p.freq, theme::TEAL);

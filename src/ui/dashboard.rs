@@ -15,7 +15,6 @@ enum Act {
     OpenGoal(usize),
 }
 
-const STREAK_W: f32 = 36.0;
 const COL_GAP: f32 = 10.0;
 const SCROLL_END_PAD: f32 = 48.0;
 
@@ -33,7 +32,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 if cache.goals.is_empty() && cache.habits.is_empty() {
                     ui.add_space(24.0);
                     ui.label(
-                        RichText::new("Nothing here yet. Import your plan on Data (press 5).").color(theme::TEXT_2),
+                        RichText::new("No habits or goals yet. Press N to add a task, or open Goals.")
+                            .color(theme::TEXT_2),
                     );
                     ui.add_space(SCROLL_END_PAD);
                     return;
@@ -101,8 +101,7 @@ fn section(ui: &mut Ui, left: &str, right: &str) {
 }
 
 fn effort_section(ui: &mut Ui, cache: &Cache, draft: &mut Draft, acts: &mut Vec<Act>) {
-    let note = cache.weekly_effort.map_or(String::new(), |avg| format!("7-day average {avg:.0}%"));
-    section(ui, "TODAY'S EFFORT", &note);
+    section(ui, "Today's effort", "");
     ui.horizontal(|ui| {
         ui.spacing_mut().slider_width = 260.0;
         let r = ui.add(egui::Slider::new(&mut draft.effort, 0..=100).suffix("%"));
@@ -138,12 +137,12 @@ fn habits_section(ui: &mut Ui, habits: &[HabitView], selected: Option<usize>, sc
     ui.add_space(16.0);
     let (label_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
     let p = ui.painter();
-    p.text(label_rect.left_center(), Align2::LEFT_CENTER, "HABITS", FontId::proportional(11.0), theme::TEXT_2);
-    let pips_right = label_rect.right() - 12.0 - STREAK_W - COL_GAP;
+    p.text(label_rect.left_center(), Align2::LEFT_CENTER, "Habits", FontId::proportional(11.0), theme::TEXT_2);
+    let pips_right = label_rect.right() - 12.0;
     p.text(
         egui::pos2(pips_right, label_rect.center().y),
         Align2::RIGHT_CENTER,
-        "THIS WEEK",
+        "This week",
         FontId::proportional(11.0),
         theme::TEXT_2,
     );
@@ -176,11 +175,6 @@ fn habits_section(ui: &mut Ui, habits: &[HabitView], selected: Option<usize>, sc
         let target = h.habit.target_per_week;
         row.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = COL_GAP;
-            ui.allocate_ui_with_layout(vec2(STREAK_W, 20.0), Layout::right_to_left(Align::Center), |ui| {
-                let color = if h.streak > 0 { theme::ACCENT_TEXT } else { theme::MUTED };
-                let unit = if target >= 7 { "d" } else { "w" };
-                ui.label(RichText::new(format!("{}{unit}", h.streak)).monospace().size(12.0).color(color));
-            });
             theme::pips(ui, h.week_count.min(target) as usize, target as usize);
             ui.label(RichText::new(format!("{}/{}", h.week_count, target)).monospace().size(12.0).color(theme::TEXT_2));
         });
@@ -207,7 +201,7 @@ fn goals_section(
     if goals.is_empty() {
         return;
     }
-    section(ui, "GOALS", &goals.len().to_string());
+    section(ui, "Goals", &goals.len().to_string());
     ui.spacing_mut().item_spacing.y = 2.0;
     for (gi, g) in goals.iter().enumerate() {
         let idx = habit_n + gi;
@@ -237,23 +231,7 @@ fn goals_section(
             theme::MUTED,
         );
         let pct = g.progress.map_or("—".to_string(), |v| format!("{:.0}%", v * 100.0));
-        p.text(
-            inner.right_center() + vec2(0.0, -6.0),
-            Align2::RIGHT_CENTER,
-            pct,
-            FontId::monospace(12.0),
-            theme::TEXT_2,
-        );
-        if let Some(v) = g.progress {
-            let bar_w = 36.0;
-            let bar =
-                egui::Rect::from_min_size(egui::pos2(inner.right() - bar_w, inner.center().y + 10.0), vec2(bar_w, 3.0));
-            let br = CornerRadius::same(2);
-            p.rect_filled(bar, br, theme::HAIRLINE);
-            let mut fill = bar;
-            fill.set_width(bar.width() * (v as f32).clamp(0.0, 1.0));
-            p.rect_filled(fill, br, theme::ACCENT);
-        }
+        p.text(inner.right_center(), Align2::RIGHT_CENTER, pct, FontId::monospace(12.0), theme::TEXT_2);
         if is_sel && scroll {
             resp.scroll_to_me(None);
         }

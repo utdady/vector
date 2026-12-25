@@ -7,7 +7,7 @@ use eframe::egui::{
     self, vec2, Align, Align2, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, Ui,
 };
-use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints, Points};
+use egui_plot::{HLine, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points};
 
 use crate::app::{App, Cache, GoalDraft, GoalView, MetricView};
 use crate::db::metric_fraction;
@@ -47,7 +47,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 None => {
                     ui.add_space(28.0);
                     let text = if cache.goals.is_empty() {
-                        "No goals yet. Press N to add one, or import your plan on Data (press 5)."
+                        "No goals yet. Press N to add one."
                     } else {
                         "No goals in this area yet. Press N to add one."
                     };
@@ -122,7 +122,7 @@ fn list(ui: &mut Ui, cache: &Cache, filter: Option<&str>, selected: Option<usize
     if let Some(area) = filter {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
-            ui.label(RichText::new(area.to_uppercase()).size(11.0).color(theme::MUTED));
+            ui.label(RichText::new(area).size(11.0).color(theme::MUTED));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
                 if ui
@@ -167,17 +167,7 @@ fn list(ui: &mut Ui, cache: &Cache, filter: Option<&str>, selected: Option<usize
                 theme::MUTED,
             );
             let pct = g.progress.map_or("—".to_string(), |v| format!("{:.0}%", v * 100.0));
-            p.text(inner.right_top() + vec2(0.0, 28.0), Align2::RIGHT_TOP, pct, FontId::monospace(12.0), theme::TEXT_2);
-            if let Some(v) = g.progress {
-                let bar_w = 36.0;
-                let bar =
-                    egui::Rect::from_min_size(egui::pos2(inner.right() - bar_w, inner.top() + 44.0), vec2(bar_w, 3.0));
-                let r = CornerRadius::same(2);
-                p.rect_filled(bar, r, theme::HAIRLINE);
-                let mut fill = bar;
-                fill.set_width(bar.width() * (v as f32).clamp(0.0, 1.0));
-                p.rect_filled(fill, r, theme::ACCENT);
-            }
+            p.text(inner.right_center(), Align2::RIGHT_CENTER, pct, FontId::monospace(12.0), theme::TEXT_2);
             if is_sel && scroll {
                 resp.scroll_to_me(None);
             }
@@ -202,7 +192,7 @@ fn detail(ui: &mut Ui, cache: &Cache, g: &GoalView, d: &mut GoalDraft, metric_se
     ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         Frame::new().inner_margin(Margin::symmetric(40, 28)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let line = format!("{}  ·  {}", g.goal.category.to_uppercase(), plan_phase(&g.goal, cache.today));
+                let line = format!("{}, {}", g.goal.category, plan_phase(&g.goal, cache.today));
                 ui.label(RichText::new(line).monospace().size(11.5).color(theme::ACCENT_TEXT));
                 if g.goal.start_date.is_none() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -245,7 +235,7 @@ fn framework(ui: &mut Ui, cache: &Cache, g: &GoalView, d: &mut GoalDraft, acts: 
     let force_open = std::mem::take(&mut d.open_framework);
     ui.add_space(18.0);
     egui::CollapsingHeader::new(
-        RichText::new(format!("PLAN & FRAMEWORK  ·  {written}/3 written")).size(11.0).color(theme::MUTED),
+        RichText::new(format!("Plan and framework, {written} of 3 written")).size(11.0).color(theme::MUTED),
     )
     .id_salt(("framework", goal_id))
     .default_open(false)
@@ -271,10 +261,10 @@ fn framework(ui: &mut Ui, cache: &Cache, g: &GoalView, d: &mut GoalDraft, acts: 
                 d.start_err = None;
             }
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.button("Set").clicked() || enter {
+            if ui.button("Set start date").clicked() || enter {
                 acts.push(Act::SetStart(goal_id));
             }
-            if ui.button("Today").clicked() {
+            if ui.button("Start today").clicked() {
                 acts.push(Act::StartToday(goal_id));
             }
             if let Some(err) = &d.start_err {
@@ -309,7 +299,7 @@ fn milestones(ui: &mut Ui, cache: &Cache, g: &GoalView, acts: &mut Vec<Act>) {
     if g.milestones.is_empty() {
         return;
     }
-    section(ui, "MILESTONES");
+    section(ui, "Milestones");
     let next_open = g.milestones.iter().find(|m| !m.done).map(|m| m.id);
     let gap = 12.0;
     let width = (ui.available_width() - gap) / 2.0;
@@ -362,7 +352,7 @@ fn milestones(ui: &mut Ui, cache: &Cache, g: &GoalView, acts: &mut Vec<Act>) {
                 }
                 let when =
                     date.map_or("Set a start date to see dates".to_string(), |d| d.format("%a %b %-d").to_string());
-                let tip = format!("{when}  ·  click to mark {}", if m.done { "not done" } else { "done" });
+                let tip = format!("{when}. Click to mark {}.", if m.done { "not done" } else { "done" });
                 if resp.on_hover_text(tip).clicked() {
                     acts.push(Act::Milestone(m.id, !m.done));
                 }
@@ -375,7 +365,7 @@ fn metrics(ui: &mut Ui, g: &GoalView, metric_sel: Option<i64>, acts: &mut Vec<Ac
     if g.metrics.is_empty() {
         return;
     }
-    section(ui, "METRICS");
+    section(ui, "Metrics");
     let shown = g
         .metrics
         .iter()
@@ -427,7 +417,7 @@ fn metric_row(ui: &mut Ui, m: &MetricView, selected: bool) -> egui::Response {
 
 /// Compact trend with a dashed target line, for the selected metric.
 fn chart(ui: &mut Ui, m: &MetricView) {
-    section(ui, &m.metric.name.to_uppercase());
+    section(ui, &m.metric.name);
     if m.entries.is_empty() {
         ui.label(RichText::new("No entries yet. Press L to log one.").size(12.0).color(theme::MUTED));
         return;
@@ -460,15 +450,21 @@ fn chart(ui: &mut Ui, m: &MetricView) {
     let high = dated.iter().map(|d| d.1).fold(target, f64::max);
     let room = (high - low).abs().max(1.0) * 0.3;
     plot = plot.include_y(if up { target + room } else { target - room });
-    // Chip above the plot — not painted on the dashed target line.
+    // Chip above the plot so it does not sit on the target line.
     ui.horizontal(|ui| {
         theme::pill(ui, &format!("target {}", with_unit(&num(target), &m.metric.unit)), theme::ACCENT_TEXT);
     });
     ui.add_space(4.0);
     plot.show(ui, |p| {
-        p.hline(HLine::new(target).color(theme::ACCENT).style(LineStyle::dashed_dense()).width(1.0_f32));
+        p.hline(HLine::new(target).color(theme::ACCENT).style(LineStyle::Solid).width(1.0_f32));
         p.line(Line::new(PlotPoints::from(pts.clone())).color(theme::ACCENT_TEXT).width(2.0_f32));
-        p.points(Points::new(PlotPoints::from(pts)).color(theme::ACCENT_TEXT).radius(3.0_f32).filled(true));
+        p.points(
+            Points::new(PlotPoints::from(pts))
+                .color(theme::ACCENT_TEXT)
+                .radius(3.0_f32)
+                .filled(true)
+                .shape(MarkerShape::Square),
+        );
     });
     ui.horizontal(|ui| {
         ui.label(RichText::new(first.0.format("%b %-d").to_string()).monospace().size(11.0).color(theme::MUTED));
@@ -483,18 +479,13 @@ fn habits(ui: &mut Ui, cache: &Cache, g: &GoalView) {
     if habits.is_empty() {
         return;
     }
-    section(ui, "HABITS");
+    section(ui, "Habits");
     for h in habits {
         ui.horizontal(|ui| {
             ui.set_min_height(28.0);
             ui.label(RichText::new(&h.habit.name).color(theme::TEXT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let target = h.habit.target_per_week;
-                let color = if h.streak > 0 { theme::ACCENT_TEXT } else { theme::MUTED };
-                let unit = if target >= 7 { "d" } else { "w" };
-                ui.allocate_ui_with_layout(vec2(36.0, 20.0), Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{}{unit}", h.streak)).monospace().size(12.0).color(color));
-                });
                 theme::pips(ui, h.week_count.min(target) as usize, target as usize);
                 ui.label(
                     RichText::new(format!("{}/{}", h.week_count, target)).monospace().size(12.0).color(theme::TEXT_2),
@@ -509,13 +500,11 @@ fn tasks(ui: &mut Ui, cache: &Cache, g: &GoalView, acts: &mut Vec<Act>) {
     if tasks.is_empty() {
         return;
     }
-    section(ui, "TASKS");
+    section(ui, "Tasks");
     for t in tasks {
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
-            match t.priority.as_str() {
-                "high" => theme::pill(ui, "high", theme::AMBER),
-                "low" => theme::pill(ui, "low", theme::TEXT_2),
-                _ => {}
+            if t.priority == "high" {
+                theme::pill(ui, "high", theme::AMBER);
             }
             if let Some(due) = &t.due_date {
                 let (text, color) = crate::ui::tasklist::due_label(due, t.due_time.as_deref(), cache.today);
@@ -560,17 +549,16 @@ pub fn with_unit(value: &str, unit: &str) -> String {
 /// Where the goal sits in its plan window, as shown in the detail header.
 pub fn plan_phase(g: &Goal, today: NaiveDate) -> String {
     let Some(start) = g.start_date.as_deref().and_then(|s| s.parse::<NaiveDate>().ok()) else {
-        return "NOT STARTED".into();
+        return "Not started".into();
     };
     let day = (today - start).num_days();
-    let end = crate::db::add_days(start, g.plan_days)
-        .map_or("?".to_string(), |d| d.format("%b %-d").to_string().to_uppercase());
+    let end = crate::db::add_days(start, g.plan_days).map_or("?".to_string(), |d| d.format("%b %-d").to_string());
     if day < 0 {
-        format!("STARTS {}", start.format("%b %-d").to_string().to_uppercase())
+        format!("Starts {}", start.format("%b %-d"))
     } else if day <= g.plan_days {
-        format!("DAY {day} / {}  ·  D-DAY {end}", g.plan_days)
+        format!("Day {day} of {}, ends {end}", g.plan_days)
     } else {
-        format!("DAY {day} / {}  ·  ENDED {end}", g.plan_days)
+        format!("Day {day} of {}, ended {end}", g.plan_days)
     }
 }
 
@@ -596,18 +584,18 @@ mod tests {
     #[test]
     fn plan_phase_phases() {
         let today: NaiveDate = "2026-12-02".parse().unwrap();
-        assert_eq!(plan_phase(&goal(None, 90), today), "NOT STARTED");
-        assert_eq!(plan_phase(&goal(Some("2026-12-12"), 90), today), "STARTS DEC 12");
-        assert_eq!(plan_phase(&goal(Some("2026-11-20"), 90), today), "DAY 12 / 90  ·  D-DAY FEB 18");
-        assert_eq!(plan_phase(&goal(Some("2026-08-01"), 30), today), "DAY 123 / 30  ·  ENDED AUG 31");
+        assert_eq!(plan_phase(&goal(None, 90), today), "Not started");
+        assert_eq!(plan_phase(&goal(Some("2026-12-12"), 90), today), "Starts Dec 12");
+        assert_eq!(plan_phase(&goal(Some("2026-11-20"), 90), today), "Day 12 of 90, ends Feb 18");
+        assert_eq!(plan_phase(&goal(Some("2026-08-01"), 30), today), "Day 123 of 30, ended Aug 31");
     }
 
     #[test]
     fn plan_phase_survives_dates_at_the_calendar_limit() {
         let today: NaiveDate = "2026-12-02".parse().unwrap();
         let last = NaiveDate::MAX.to_string();
-        assert!(plan_phase(&goal(Some(&last), 90), today).starts_with("STARTS"));
-        assert!(plan_phase(&goal(Some("2026-11-20"), i64::MAX), today).contains("D-DAY ?"));
+        assert!(plan_phase(&goal(Some(&last), 90), today).starts_with("Starts"));
+        assert!(plan_phase(&goal(Some("2026-11-20"), i64::MAX), today).contains("ends ?"));
     }
 
     #[test]

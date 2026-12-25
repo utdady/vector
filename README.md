@@ -67,16 +67,21 @@ Window size, position and the pin setting are saved by the app's UI framework in
 | `vector --handoff` | Print the current plan handoff Markdown to stdout (saved dialog options). Read-only: fails if the DB is missing or needs a migrate (open the app once first). `--out path.md` / `-o` writes a file instead and **overwrites without prompting**. |
 | `vector --version` / `-V` | Print `vector X.Y.Z` and exit (no GUI). |
 | `vector --help` / `-h` | Print CLI usage and exit (no GUI). |
-| `vector mcp [--read-only]` | MCP stdio server (newline-delimited JSON-RPC). Tools: `handoff`, `task_done`, `task_add`, `inbox_add`, `habit_log`, `metric_log` — same handlers as the CLI writes / `--handoff`. Honors `VECTOR_DATA_DIR`. `--read-only` lists and allows only `handoff`; tools carry MCP annotations (read-only / non-destructive) so clients can auto-approve reads and confirm writes. |
+| `vector mcp [--read-only]` | MCP stdio server (newline-delimited JSON-RPC). Tools: `handoff`, `tasks_today`, `habits_week`, `task_done`, `tasks_done`, `task_add`, `inbox_add`, `habit_log`, `habits_log`, `reschedule_overdue`, `metric_log` — same handlers as the CLI / `--handoff`. Honors `VECTOR_DATA_DIR`. `--read-only` lists and allows only `handoff`, `tasks_today`, and `habits_week`; tools carry MCP annotations (read-only / non-destructive) so clients can auto-approve reads and confirm writes. |
+| `vector tasks today` | Compact Markdown of open overdue and due-today tasks (read-only; same migrate guard as `--handoff`). |
+| `vector habits week` | Compact Markdown of this week's habits on active goals (read-only). |
 | `vector task done <id>` | Complete an open task by id (`t:123` or `123`). Successful mutations snapshot to `backups/agent-*.db` (60s coalesce, keep 20). CLI and MCP writes share a cap of 30 mutations per rolling 60 seconds. |
+| `vector tasks done <id>…` | Complete several open tasks in one write (`[--json]`; max 30 ids). Validates every id first. |
+| `vector tasks reschedule-overdue --to YYYY-MM-DD` | Move overdue one-off / detached tasks to that date (today or later). Skips non-detached recurring instances and inactive-goal tasks. |
 | `vector task add --title … --goal <id>` | Add a goal-linked task (`[--due]`, `[--priority]`, `[--json]`). |
 | `vector inbox add --title …` | Add an inbox task (no goal). |
 | `vector habit log <id>` | Ensure a habit is logged for today (`[--date]`, `[--json]`; idempotent). |
+| `vector habits log <id>…` | Log several habits for a date (`[--date]`, `[--json]`; idempotent; max 30 ids). |
 | `vector metric log <id> <value>` | Append a metric entry (`[--note]`, `[--date]`, `[--json]`). |
 
 `vector task done` also stops and saves a running timer on that task (the result includes `timer_saved_minutes`). Agent creates (`task add`, `inbox add`, `habit log`, `metric log`) store a `source=agent` marker (schema V15). The UI and handoff show **via agent** on those rows; the marker means **created by** an agent, and later edits do not clear it.
 
-`--handoff` and MCP `handoff` are read-only and refuse a database that still needs a migrate (`open the Vector app once to migrate`). CLI and MCP writes open the file and migrate it. A database migrated by this build will not open in older Vector releases (the schema guard refuses it).
+`--handoff`, `tasks today`, `habits week`, and the matching MCP reads are read-only and refuse a database that still needs a migrate (`open the Vector app once to migrate`). CLI and MCP writes open the file and migrate it. A database migrated by this build will not open in older Vector releases (the schema guard refuses it).
 
 **MCP client config** (replace the path; add `"--read-only"` to `args` for a read-only server). Writes go straight to the live database and show up in the app when you refocus its window.
 

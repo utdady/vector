@@ -1,5 +1,5 @@
 //! MCP stdio server (`vector mcp`): newline-delimited JSON-RPC over stdin/stdout.
-//! Tools wrap the same write handlers as the agent CLI, plus read-only handoff.
+//! Tools wrap the same handlers as the agent CLI, plus read-only handoff.
 
 use std::io::{BufRead, Write};
 
@@ -127,6 +127,24 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
             }),
         ),
         tool(
+            "tasks_today",
+            "List overdue and due-today open tasks as compact Markdown (vector tasks today). Read-only.",
+            json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "habits_week",
+            "List this week's habits as compact Markdown (vector habits week). Read-only.",
+            json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        ),
+        tool(
             "task_done",
             "Mark an open task done (vector task done). Id may be t:123 or 123.",
             json!({
@@ -166,6 +184,22 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
             }),
         ),
         tool(
+            "tasks_done",
+            "Mark open tasks done (vector tasks done). ids may be t:123 or 123. One batch write.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "ids": {
+                        "type": "array",
+                        "items": { "type": ["string", "integer"] },
+                        "description": "Task ids (t:123 or 123)"
+                    }
+                },
+                "required": ["ids"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
             "habit_log",
             "Log a habit for a date, default today (vector habit log). Idempotent.",
             json!({
@@ -175,6 +209,35 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
                     "date": { "type": "string", "description": "YYYY-MM-DD" }
                 },
                 "required": ["id"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "habits_log",
+            "Log habits for a date, default today (vector habits log). Idempotent.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "ids": {
+                        "type": "array",
+                        "items": { "type": ["string", "integer"] },
+                        "description": "Habit ids (h:1 or 1)"
+                    },
+                    "date": { "type": "string", "description": "YYYY-MM-DD" }
+                },
+                "required": ["ids"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "reschedule_overdue",
+            "Move overdue one-off tasks to a date (vector tasks reschedule-overdue). Skips recurring instances and inactive goals.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "to_date": { "type": "string", "description": "YYYY-MM-DD, today or later" }
+                },
+                "required": ["to_date"],
                 "additionalProperties": false
             }),
         ),
@@ -195,7 +258,7 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
         ),
     ];
     if read_only {
-        defs.retain(|t| t["name"] == "handoff");
+        defs.retain(|t| matches!(t["name"].as_str(), Some("handoff" | "tasks_today" | "habits_week")));
     }
     defs
 }
@@ -204,8 +267,8 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
 fn tool_annotations(name: &str) -> Value {
     // task_done is not idempotent at the tool layer (already-done is an error); habit_log is.
     let (read_only, idempotent) = match name {
-        "handoff" => (true, true),
-        "habit_log" => (false, true),
+        "handoff" | "tasks_today" | "habits_week" => (true, true),
+        "habit_log" | "habits_log" => (false, true),
         _ => (false, false),
     };
     json!({
@@ -228,16 +291,21 @@ fn tool(name: &str, description: &str, input_schema: Value) -> Value {
 fn call_tool(params: &Value, read_only: bool) -> Value {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     // Enforced here too, so a client that calls a tool it was never shown cannot write.
-    if read_only && name != "handoff" {
+    if read_only && !matches!(name, "handoff" | "tasks_today" | "habits_week") {
         return tool_result("vector mcp is running with --read-only; write tools are disabled".into(), true);
     }
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
     let result = match name {
         "handoff" => handoff_text(),
+        "tasks_today" => cli::run(&["tasks".into(), "today".into()]),
+        "habits_week" => cli::run(&["habits".into(), "week".into()]),
         "task_done" => tool_task_done(&args),
+        "tasks_done" => tool_tasks_done(&args),
         "task_add" => tool_task_add(&args),
         "inbox_add" => tool_inbox_add(&args),
         "habit_log" => tool_habit_log(&args),
+        "habits_log" => tool_habits_log(&args),
+        "reschedule_overdue" => tool_reschedule_overdue(&args),
         "metric_log" => tool_metric_log(&args),
         "" => Err("missing tool name".into()),
         other => Err(format!("unknown tool: {other}")),
@@ -278,9 +346,52 @@ fn opt_str(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty())
 }
 
+fn req_ids(args: &Value, key: &str) -> Result<Vec<String>, String> {
+    let Some(Value::Array(items)) = args.get(key) else {
+        return Err(format!("missing {key} array"));
+    };
+    if items.is_empty() {
+        return Err(format!("empty {key}"));
+    }
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            Value::String(s) if !s.trim().is_empty() => out.push(s.clone()),
+            Value::Number(n) if n.is_i64() || n.is_u64() => out.push(n.to_string()),
+            _ => return Err(format!("invalid {key}")),
+        }
+    }
+    Ok(out)
+}
+
 fn tool_task_done(args: &Value) -> Result<String, String> {
     let id = req_str(args, "id")?;
     cli::run(&["task".into(), "done".into(), id, "--json".into()])
+}
+
+fn tool_tasks_done(args: &Value) -> Result<String, String> {
+    let ids = req_ids(args, "ids")?;
+    let mut argv = vec!["tasks".into(), "done".into()];
+    argv.extend(ids);
+    argv.push("--json".into());
+    cli::run(&argv)
+}
+
+fn tool_habits_log(args: &Value) -> Result<String, String> {
+    let ids = req_ids(args, "ids")?;
+    let mut argv = vec!["habits".into(), "log".into()];
+    argv.extend(ids);
+    argv.push("--json".into());
+    if let Some(date) = opt_str(args, "date") {
+        argv.push("--date".into());
+        argv.push(date);
+    }
+    cli::run(&argv)
+}
+
+fn tool_reschedule_overdue(args: &Value) -> Result<String, String> {
+    let to = req_str(args, "to_date")?;
+    cli::run(&["tasks".into(), "reschedule-overdue".into(), "--to".into(), to, "--json".into()])
 }
 
 fn tool_task_add(args: &Value) -> Result<String, String> {
@@ -403,10 +514,15 @@ mod tests {
         let tools = v["result"]["tools"].as_array().expect("tools array");
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert!(names.contains(&"handoff"));
+        assert!(names.contains(&"tasks_today"));
+        assert!(names.contains(&"habits_week"));
         assert!(names.contains(&"task_done"));
+        assert!(names.contains(&"tasks_done"));
         assert!(names.contains(&"task_add"));
         assert!(names.contains(&"inbox_add"));
         assert!(names.contains(&"habit_log"));
+        assert!(names.contains(&"habits_log"));
+        assert!(names.contains(&"reschedule_overdue"));
         assert!(names.contains(&"metric_log"));
     }
 
@@ -419,11 +535,11 @@ mod tests {
     }
 
     #[test]
-    fn read_only_lists_only_handoff() {
+    fn read_only_lists_only_reads() {
         let v = reply_ro(r#"{"jsonrpc":"2.0","id":9,"method":"tools/list"}"#);
         let tools = v["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0]["name"], "handoff");
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert_eq!(names, vec!["handoff", "tasks_today", "habits_week"]);
     }
 
     #[test]
@@ -431,6 +547,12 @@ mod tests {
         // Must return before any CLI handler runs (no database access).
         let v = reply_ro(
             r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"task_done","arguments":{"id":"t:1"}}}"#,
+        );
+        assert_eq!(v["result"]["isError"], true);
+        let text = v["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(text.contains("read-only"), "{text}");
+        let v = reply_ro(
+            r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"tasks_done","arguments":{"ids":["t:1"]}}}"#,
         );
         assert_eq!(v["result"]["isError"], true);
         let text = v["result"]["content"][0]["text"].as_str().unwrap_or("");
@@ -443,11 +565,23 @@ mod tests {
         let tools = v["result"]["tools"].as_array().expect("tools array");
         let by = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap_or_else(|| panic!("tool {n}"));
         assert_eq!(by("handoff")["annotations"]["readOnlyHint"], true);
-        for n in ["task_done", "task_add", "inbox_add", "habit_log", "metric_log"] {
+        assert_eq!(by("tasks_today")["annotations"]["readOnlyHint"], true);
+        assert_eq!(by("habits_week")["annotations"]["readOnlyHint"], true);
+        for n in [
+            "task_done",
+            "tasks_done",
+            "task_add",
+            "inbox_add",
+            "habit_log",
+            "habits_log",
+            "reschedule_overdue",
+            "metric_log",
+        ] {
             assert_eq!(by(n)["annotations"]["readOnlyHint"], false, "{n}");
             assert_eq!(by(n)["annotations"]["destructiveHint"], false, "{n}");
         }
         assert_eq!(by("habit_log")["annotations"]["idempotentHint"], true);
+        assert_eq!(by("habits_log")["annotations"]["idempotentHint"], true);
         assert_eq!(by("task_done")["annotations"]["idempotentHint"], false);
         assert_eq!(by("metric_log")["annotations"]["idempotentHint"], false);
     }
@@ -498,5 +632,9 @@ mod tests {
         assert!(req_str(&args, "missing").is_err());
         assert_eq!(opt_str(&args, "due").as_deref(), Some("2026-01-01"));
         assert_eq!(opt_str(&args, "empty"), None);
+        let ids = req_ids(&json!({"ids": ["t:2", 3]}), "ids").unwrap();
+        assert_eq!(ids, vec!["t:2".to_string(), "3".to_string()]);
+        assert!(req_ids(&json!({}), "ids").is_err());
+        assert!(req_ids(&json!({"ids": []}), "ids").is_err());
     }
 }
