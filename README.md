@@ -60,7 +60,7 @@ Window size, position and the pin setting are saved by the app's UI framework in
 
 | Variable / flag | Purpose |
 |---|---|
-| `VECTOR_DATA_DIR` | Use this folder for `vector.db`, backups, and window layout (`data/app.ron`) instead of the OS default. Bench scripts use a throwaway path so your real data is never touched. When set, Vector also skips HKCU `vector://` / AUMID registration and Task Scheduler wakes so sandbox runs cannot retarget the real install. On Linux/macOS the single-instance lock file lives here too; on Windows the session mutex name includes a hash of this folder, so a sandbox run can start next to a normal Vector (two runs with the same folder still block each other). |
+| `VECTOR_DATA_DIR` | Use this folder for `vector.db`, backups, `vector.events`, and window layout (`data/app.ron`) instead of the OS default. Bench scripts use a throwaway path so your real data is never touched. When set, Vector also skips HKCU `vector://` / AUMID registration and Task Scheduler wakes so sandbox runs cannot retarget the real install. On Linux/macOS the single-instance lock file lives here too; on Windows the session mutex name includes a hash of this folder, so a sandbox run can start next to a normal Vector (two runs with the same folder still block each other). |
 | `VECTOR_SCREEN` | Start on a given screen: `dashboard` / `1`, `inbox` / `2`, `today` / `3` (default), `goals` / `4`, `data` / `5`, `settings` / `6`. |
 | `vector --import <file.json>` | Headless import into the active data dir, then exit. Same merge rules as Data → Import. |
 | `vector --import-todo <list.json>` | Same as Data → Import To Do list… (headless). |
@@ -68,18 +68,18 @@ Window size, position and the pin setting are saved by the app's UI framework in
 | `vector --version` / `-V` | Print `vector X.Y.Z` and exit (no GUI). |
 | `vector --help` / `-h` | Print CLI usage and exit (no GUI). |
 | `vector mcp [--read-only]` | MCP stdio server (newline-delimited JSON-RPC). Tools: `handoff`, `tasks_today`, `habits_week`, `task_done`, `tasks_done`, `task_add`, `inbox_add`, `habit_log`, `habits_log`, `reschedule_overdue`, `metric_log` — same handlers as the CLI / `--handoff`. Honors `VECTOR_DATA_DIR`. `--read-only` lists and allows only `handoff`, `tasks_today`, and `habits_week`; tools carry MCP annotations (read-only / non-destructive) so clients can auto-approve reads and confirm writes. |
-| `vector tasks today` | Compact Markdown of open overdue and due-today tasks (read-only; same migrate guard as `--handoff`). |
-| `vector habits week` | Compact Markdown of this week's habits on active goals (read-only). |
-| `vector task done <id>` | Complete an open task by id (`t:123` or `123`). Successful mutations snapshot to `backups/agent-*.db` (60s coalesce, keep 20). CLI and MCP writes share a cap of 30 mutations per rolling 60 seconds. |
-| `vector tasks done <id>…` | Complete several open tasks in one write (`[--json]`; max 30 ids). Validates every id first. |
+| `vector tasks today` | Compact Markdown of open overdue and due-today tasks, plus tasks done yesterday and any agent status note (read-only; same migrate guard as `--handoff`). |
+| `vector habits week` | Compact Markdown of this week's habits on active goals, including yesterday's status note when present (read-only). |
+| `vector task done <id>` | Complete an open task by id (`t:123` or `123`). Optional `[--note]` stores an agent status note (schema V16). Successful mutations snapshot to `backups/agent-*.db` (60s coalesce, keep 20) and append one NDJSON line to `vector.events`. CLI and MCP writes share a cap of 30 mutations per rolling 60 seconds. |
+| `vector tasks done <id>…` | Complete several open tasks in one write (`[--note]`, `[--json]`; max 30 ids). Validates every id first. The same note is stored on every completed id. |
 | `vector tasks reschedule-overdue --to YYYY-MM-DD` | Move overdue one-off / detached tasks to that date (today or later). Skips non-detached recurring instances and inactive-goal tasks. |
 | `vector task add --title … --goal <id>` | Add a goal-linked task (`[--due]`, `[--priority]`, `[--json]`). |
 | `vector inbox add --title …` | Add an inbox task (no goal). |
-| `vector habit log <id>` | Ensure a habit is logged for today (`[--date]`, `[--json]`; idempotent). |
-| `vector habits log <id>…` | Log several habits for a date (`[--date]`, `[--json]`; idempotent; max 30 ids). |
+| `vector habit log <id>` | Ensure a habit is logged for today (`[--date]`, `[--note]`, `[--json]`; idempotent). A `--note` on an already-logged day updates that check-in's status note. |
+| `vector habits log <id>…` | Log several habits for a date (`[--date]`, `[--note]`, `[--json]`; idempotent; max 30 ids). |
 | `vector metric log <id> <value>` | Append a metric entry (`[--note]`, `[--date]`, `[--json]`). |
 
-`vector task done` also stops and saves a running timer on that task (the result includes `timer_saved_minutes`). Agent creates (`task add`, `inbox add`, `habit log`, `metric log`) store a `source=agent` marker (schema V15). The UI and handoff show **via agent** on those rows; the marker means **created by** an agent, and later edits do not clear it.
+`vector task done` also stops and saves a running timer on that task (the result includes `timer_saved_minutes`). Agent creates (`task add`, `inbox add`, `habit log`, `metric log`) store a `source=agent` marker (schema V15). The UI and handoff show **via agent** on those rows; the marker means **created by** an agent, and later edits do not clear it. Status notes live on `habit_logs.note` and `tasks.agent_note` (schema V16); they are separate from human task notes. Successful CLI/MCP writes append to `vector.events` in the data dir (last 1000 lines). Reads and no-op already-logged habit checks do not append.
 
 `--handoff`, `tasks today`, `habits week`, and the matching MCP reads are read-only and refuse a database that still needs a migrate (`open the Vector app once to migrate`). CLI and MCP writes open the file and migrate it. A database migrated by this build will not open in older Vector releases (the schema guard refuses it).
 

@@ -211,6 +211,8 @@ pub struct HabitIn {
     pub logged_today: bool,
     /// Most recent habit log date for this habit (for neglected-goal signals).
     pub last_logged: Option<NaiveDate>,
+    /// Status note from yesterday's check-in, if any.
+    pub yesterday_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -230,6 +232,8 @@ pub struct TaskIn {
     pub remind_at: Option<String>,
     pub recurrence_id: Option<i64>,
     pub via_agent: bool,
+    /// Agent check-in note stored on complete. Distinct from human `notes`.
+    pub agent_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -434,6 +438,8 @@ pub fn assemble(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
             })
             .ok()
             .and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok());
+        let yesterday = today - chrono::Duration::days(1);
+        let yesterday_note = db.habit_log_note(h.id, yesterday).map_err(|e| e.to_string())?;
         out.habits.push(HabitIn {
             id: h.id,
             goal_id: h.goal_id,
@@ -443,6 +449,7 @@ pub fn assemble(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
             week_streak,
             logged_today,
             last_logged,
+            yesterday_note,
         });
     }
     let completed_start = completed_window_start(today);
@@ -456,6 +463,7 @@ pub fn assemble(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
         }
         let due_date = t.due_date.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
         let via_agent = t.via_agent();
+        let agent_note = db.task_agent_note(t.id).map_err(|e| e.to_string())?;
         out.tasks.push(TaskIn {
             id: t.id,
             goal_id: t.goal_id,
@@ -472,6 +480,7 @@ pub fn assemble(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
             remind_at: t.remind_at,
             recurrence_id: t.recurrence_id,
             via_agent,
+            agent_note,
         });
     }
     for r in db.list_recurrences().map_err(|e| e.to_string())? {
@@ -536,6 +545,25 @@ pub fn compact_tasks_today(input: &HandoffInput, today: NaiveDate) -> String {
             out.push_str(&format!("...and {omitted} more due today.\n"));
         }
     }
+    let yesterday = today - chrono::Duration::days(1);
+    let mut done_yday: Vec<&TaskIn> =
+        input.tasks.iter().filter(|t| t.done_at == Some(yesterday) && goal_link_exports(t.goal_id, &active)).collect();
+    done_yday.sort_by_key(|t| t.id);
+    out.push_str(&format!("## Done yesterday ({})\n", done_yday.len()));
+    if done_yday.is_empty() {
+        out.push_str("(none)\n");
+    } else {
+        for t in done_yday.iter().take(CAP_COMPLETED) {
+            write_task_line(&mut out, t, &opts, &goal_title, true);
+            if let Some(n) = t.agent_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                out.push_str(&format!("  note: {}\n", sanitize(n, NOTES_MAX)));
+            }
+        }
+        let omitted = done_yday.len().saturating_sub(CAP_COMPLETED);
+        if omitted > 0 {
+            out.push_str(&format!("...and {omitted} more done yesterday.\n"));
+        }
+    }
     out
 }
 
@@ -551,7 +579,7 @@ pub fn compact_habits_week(input: &HandoffInput) -> String {
     }
     for h in habits {
         out.push_str(&format!(
-            "- [h:{}] {}: {} of {} this week | logged today: {} | streak {}\n",
+            "- [h:{}] {}: {} of {} this week | logged today: {} | streak {}",
             h.id,
             sanitize(&h.name, TITLE_MAX),
             h.week_count,
@@ -559,6 +587,10 @@ pub fn compact_habits_week(input: &HandoffInput) -> String {
             if h.logged_today { "yes" } else { "no" },
             h.week_streak
         ));
+        if let Some(n) = h.yesterday_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            out.push_str(&format!(" | yesterday: {}", sanitize(n, NOTES_MAX)));
+        }
+        out.push('\n');
     }
     out
 }
@@ -1353,6 +1385,7 @@ mod tests {
                     week_streak: 0,
                     logged_today: false,
                     last_logged: Some(NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()),
+                    yesterday_note: None,
                 },
                 HabitIn {
                     id: 2,
@@ -1363,6 +1396,7 @@ mod tests {
                     week_streak: 3,
                     logged_today: false,
                     last_logged: Some(NaiveDate::from_ymd_opt(2026, 12, 13).unwrap()),
+                    yesterday_note: None,
                 },
             ],
             tasks: vec![
@@ -1382,6 +1416,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_note: None,
                 },
                 TaskIn {
                     id: 44,
@@ -1399,6 +1434,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_note: None,
                 },
                 TaskIn {
                     id: 52,
@@ -1416,6 +1452,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_note: None,
                 },
                 TaskIn {
                     id: 53,
@@ -1433,6 +1470,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_note: None,
                 },
                 TaskIn {
                     id: 57,
@@ -1450,6 +1488,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_note: None,
                 },
                 TaskIn {
                     id: 60,
@@ -1467,6 +1506,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_note: None,
                 },
                 TaskIn {
                     id: 70,
@@ -1484,6 +1524,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_note: None,
                 },
                 TaskIn {
                     id: 75,
@@ -1501,6 +1542,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_note: None,
                 },
                 TaskIn {
                     id: 38,
@@ -1518,6 +1560,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_note: None,
                 },
             ],
             recurrences: vec![RecurrenceIn {
@@ -1623,6 +1666,7 @@ mod tests {
                 remind_at: None,
                 recurrence_id: None,
                 via_agent: false,
+                agent_note: None,
             });
         }
         let text = build(&input, &week_opts(), fixed_now());
@@ -1683,6 +1727,7 @@ mod tests {
             remind_at: None,
             recurrence_id: None,
             via_agent: false,
+            agent_note: None,
         });
         input.habits.push(HabitIn {
             id: 98,
@@ -1693,6 +1738,7 @@ mod tests {
             week_streak: 0,
             logged_today: false,
             last_logged: None,
+            yesterday_note: None,
         });
         input.metrics.push(MetricIn {
             id: 99,
@@ -1756,6 +1802,7 @@ mod tests {
                 remind_at: None,
                 recurrence_id: None,
                 via_agent: false,
+                agent_note: None,
             });
         }
         let text = build(&input, &week_opts(), fixed_now());
@@ -1811,6 +1858,7 @@ mod tests {
             remind_at: None,
             recurrence_id: None,
             via_agent: false,
+            agent_note: None,
         });
         let text = build(&input, &week_opts(), fixed_now());
         assert!(text.contains("1 task skipped (goal not found)"), "{text}");
@@ -1922,6 +1970,7 @@ mod tests {
             remind_at: None,
             recurrence_id: None,
             via_agent: false,
+            agent_note: None,
         });
         let mut opts = week_opts();
         opts.include_completed = false;
@@ -2099,6 +2148,7 @@ mod tests {
             remind_at: None,
             recurrence_id: None,
             via_agent: false,
+            agent_note: None,
         });
         let text = compact_tasks_today(&input, compact_today());
         assert!(!text.contains("Archived overdue"), "{text}");
@@ -2129,6 +2179,7 @@ mod tests {
             week_streak: 0,
             logged_today: false,
             last_logged: None,
+            yesterday_note: None,
         });
         let text = compact_habits_week(&input);
         assert!(text.contains("[h:1]"), "{text}");
@@ -2136,5 +2187,27 @@ mod tests {
         assert!(!text.contains("Archived habit"), "{text}");
         assert!(!text.contains("[h:9]"), "{text}");
         assert!(!text.contains("Instructions for the AI"), "{text}");
+    }
+
+    #[test]
+    fn compact_habits_week_includes_yesterday_note() {
+        let mut input = sample_input();
+        input.habits[0].yesterday_note = Some("travel day".into());
+        let text = compact_habits_week(&input);
+        assert!(text.contains("[h:1]"), "{text}");
+        assert!(text.contains("yesterday: travel day"), "{text}");
+        assert!(!text.contains("[h:2] yesterday"), "{text}");
+    }
+
+    #[test]
+    fn compact_tasks_today_lists_done_yesterday_with_agent_note() {
+        let mut input = sample_input();
+        input.tasks.iter_mut().find(|t| t.id == 38).unwrap().agent_note = Some("picked Friday".into());
+        input.tasks.iter_mut().find(|t| t.id == 38).unwrap().notes = "secret draft notes".into();
+        let text = compact_tasks_today(&input, compact_today());
+        assert!(text.contains("## Done yesterday"), "{text}");
+        assert!(text.contains("[t:38]"), "{text}");
+        assert!(text.contains("note: picked Friday"), "{text}");
+        assert!(!text.contains("secret draft notes"), "{text}");
     }
 }

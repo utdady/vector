@@ -335,8 +335,30 @@ ALTER TABLE metric_entries ADD COLUMN source TEXT NOT NULL DEFAULT 'user'
     CHECK (source IN ('user','agent'));
 ";
 
+/// Agent check-in status. Distinct from human `tasks.notes`.
+const SCHEMA_V16: &str = "
+ALTER TABLE habit_logs ADD COLUMN note TEXT;
+ALTER TABLE tasks ADD COLUMN agent_note TEXT;
+";
+
 /// The newest schema version this build can open.
-const LATEST_VERSION: i64 = 15;
+const LATEST_VERSION: i64 = 16;
+
+/// Max stored characters for habit-log / task-done status notes.
+pub const STATUS_NOTE_CHARS: usize = 300;
+
+/// Serializes tests that mutate `VECTOR_DATA_DIR`.
+#[cfg(test)]
+pub(crate) static DATA_DIR_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Trim and cap a status note. Empty / whitespace becomes `None`.
+pub fn cap_status_note(note: Option<&str>) -> Option<String> {
+    let t = note?.trim();
+    if t.is_empty() {
+        return None;
+    }
+    Some(t.chars().take(STATUS_NOTE_CHARS).collect())
+}
 
 pub struct Db {
     pub conn: Connection,
@@ -745,6 +767,9 @@ impl Db {
         if version < 15 {
             conn.execute_batch(&format!("BEGIN; {SCHEMA_V15} PRAGMA user_version=15; COMMIT;"))?;
         }
+        if version < 16 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V16} PRAGMA user_version=16; COMMIT;"))?;
+        }
         Ok(Db { conn })
     }
 
@@ -1004,15 +1029,60 @@ impl Db {
     }
 
     /// Ensures a habit is logged for `date` (idempotent). Returns `true` if a new row was inserted.
-    pub fn ensure_habit_logged(&self, habit_id: i64, date: NaiveDate, source: WriteSource) -> rusqlite::Result<bool> {
+    /// `note` is stored only on insert; use [`Db::set_habit_log_note`] to update an existing row.
+    pub fn ensure_habit_logged(
+        &self,
+        habit_id: i64,
+        date: NaiveDate,
+        source: WriteSource,
+        note: Option<&str>,
+    ) -> rusqlite::Result<bool> {
         if self.habit_logged(habit_id, date)? {
             return Ok(false);
         }
+        let note = cap_status_note(note);
         self.conn.execute(
-            "INSERT INTO habit_logs (habit_id,date,source) VALUES (?1,?2,?3)",
-            params![habit_id, date.to_string(), source.as_str()],
+            "INSERT INTO habit_logs (habit_id,date,source,note) VALUES (?1,?2,?3,?4)",
+            params![habit_id, date.to_string(), source.as_str(), note],
         )?;
         Ok(true)
+    }
+
+    /// Status note on a habit check-in, if the row exists and the note is non-empty.
+    pub fn habit_log_note(&self, habit_id: i64, date: NaiveDate) -> rusqlite::Result<Option<String>> {
+        let note: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT note FROM habit_logs WHERE habit_id=?1 AND date=?2",
+                params![habit_id, date.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(note.flatten().filter(|s| !s.trim().is_empty()))
+    }
+
+    /// Overwrite the status note on an existing habit check-in.
+    pub fn set_habit_log_note(&self, habit_id: i64, date: NaiveDate, note: &str) -> rusqlite::Result<()> {
+        let note = cap_status_note(Some(note));
+        self.conn.execute(
+            "UPDATE habit_logs SET note=?1 WHERE habit_id=?2 AND date=?3",
+            params![note, habit_id, date.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Agent check-in note on a task, if present.
+    pub fn task_agent_note(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        let note: Option<Option<String>> =
+            self.conn.query_row("SELECT agent_note FROM tasks WHERE id=?1", [id], |r| r.get(0)).optional()?;
+        Ok(note.flatten().filter(|s| !s.trim().is_empty()))
+    }
+
+    /// Store the agent status note written when completing a task.
+    pub fn set_task_agent_note(&self, id: i64, note: &str) -> rusqlite::Result<()> {
+        let note = cap_status_note(Some(note));
+        self.conn.execute("UPDATE tasks SET agent_note=?1 WHERE id=?2", params![note, id])?;
+        Ok(())
     }
 
     /// `true` if a goal with this id exists.
@@ -2253,6 +2323,8 @@ mod tests {
                      ALTER TABLE tasks DROP COLUMN source;
                      ALTER TABLE habit_logs DROP COLUMN source;
                      ALTER TABLE metric_entries DROP COLUMN source;
+                     ALTER TABLE tasks DROP COLUMN agent_note;
+                     ALTER TABLE habit_logs DROP COLUMN note;
                      PRAGMA user_version=13;",
                 )
                 .unwrap();
@@ -2283,6 +2355,8 @@ mod tests {
                     "ALTER TABLE tasks DROP COLUMN source;
                      ALTER TABLE habit_logs DROP COLUMN source;
                      ALTER TABLE metric_entries DROP COLUMN source;
+                     ALTER TABLE tasks DROP COLUMN agent_note;
+                     ALTER TABLE habit_logs DROP COLUMN note;
                      PRAGMA user_version=14;",
                 )
                 .unwrap();
@@ -2290,7 +2364,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 15);
+        assert_eq!(v, LATEST_VERSION);
         let id =
             db.add_task(&NewTask { title: "agent".into(), source: WriteSource::Agent, ..Default::default() }).unwrap();
         let t = db.list_tasks(true).unwrap().into_iter().find(|t| t.id == id).unwrap();
@@ -2516,10 +2590,44 @@ mod tests {
         db.conn.execute("INSERT INTO habits (goal_id,name,target_per_week) VALUES (?1,'Run',3)", [g]).unwrap();
         let h = db.conn.last_insert_rowid();
         let day = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
-        assert!(db.ensure_habit_logged(h, day, WriteSource::User).unwrap());
+        assert!(db.ensure_habit_logged(h, day, WriteSource::User, None).unwrap());
         assert!(db.habit_logged(h, day).unwrap());
-        assert!(!db.ensure_habit_logged(h, day, WriteSource::User).unwrap());
+        assert!(!db.ensure_habit_logged(h, day, WriteSource::User, None).unwrap());
         assert!(db.habit_logged(h, day).unwrap());
+    }
+
+    #[test]
+    fn migrates_v15_to_v16_status_notes() {
+        let path = std::env::temp_dir().join(format!("vector_v15_to_v16_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let db = Db::open(&path).unwrap();
+            db.conn
+                .execute_batch(
+                    "ALTER TABLE tasks DROP COLUMN agent_note;
+                     ALTER TABLE habit_logs DROP COLUMN note;
+                     PRAGMA user_version=15;",
+                )
+                .unwrap();
+            drop(db);
+        }
+        let db = Db::open(&path).unwrap();
+        let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 16);
+        let g = db.add_goal("G", "Health", 30).unwrap();
+        db.conn.execute("INSERT INTO habits (goal_id,name,target_per_week) VALUES (?1,'Walk',3)", [g]).unwrap();
+        let h = db.conn.last_insert_rowid();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+        assert!(db.ensure_habit_logged(h, day, WriteSource::Agent, Some("traveled")).unwrap());
+        assert_eq!(db.habit_log_note(h, day).unwrap().as_deref(), Some("traveled"));
+        let id =
+            db.add_task(&NewTask { title: "done".into(), source: WriteSource::Agent, ..Default::default() }).unwrap();
+        db.set_task_agent_note(id, "shipped").unwrap();
+        assert_eq!(db.task_agent_note(id).unwrap().as_deref(), Some("shipped"));
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     }
 
     #[test]
@@ -2536,6 +2644,7 @@ mod tests {
 
     #[test]
     fn agent_backup_coalesces_and_prunes() {
+        let _env = DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vector_agent_bak_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

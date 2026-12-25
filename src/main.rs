@@ -4,6 +4,7 @@
 mod app;
 mod cli;
 mod db;
+mod events;
 mod handoff;
 mod mcp;
 mod models;

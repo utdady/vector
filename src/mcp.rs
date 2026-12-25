@@ -146,11 +146,12 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
         ),
         tool(
             "task_done",
-            "Mark an open task done (vector task done). Id may be t:123 or 123.",
+            "Mark an open task done (vector task done). Id may be t:123 or 123. Optional status note.",
             json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": ["string", "integer"], "description": "Task id (t:123 or 123)" }
+                    "id": { "type": ["string", "integer"], "description": "Task id (t:123 or 123)" },
+                    "note": { "type": "string", "description": "Agent status note stored on the task" }
                 },
                 "required": ["id"],
                 "additionalProperties": false
@@ -185,7 +186,7 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
         ),
         tool(
             "tasks_done",
-            "Mark open tasks done (vector tasks done). ids may be t:123 or 123. One batch write.",
+            "Mark open tasks done (vector tasks done). ids may be t:123 or 123. One batch write. Optional status note applied to every id.",
             json!({
                 "type": "object",
                 "properties": {
@@ -193,7 +194,8 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
                         "type": "array",
                         "items": { "type": ["string", "integer"] },
                         "description": "Task ids (t:123 or 123)"
-                    }
+                    },
+                    "note": { "type": "string", "description": "Agent status note stored on each completed task" }
                 },
                 "required": ["ids"],
                 "additionalProperties": false
@@ -201,12 +203,13 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
         ),
         tool(
             "habit_log",
-            "Log a habit for a date, default today (vector habit log). Idempotent.",
+            "Log a habit for a date, default today (vector habit log). Idempotent. Optional status note; a note on an already-logged day updates that check-in.",
             json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": ["string", "integer"], "description": "Habit id (h:1 or 1)" },
-                    "date": { "type": "string", "description": "YYYY-MM-DD" }
+                    "date": { "type": "string", "description": "YYYY-MM-DD" },
+                    "note": { "type": "string", "description": "Status note for this check-in" }
                 },
                 "required": ["id"],
                 "additionalProperties": false
@@ -214,7 +217,7 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
         ),
         tool(
             "habits_log",
-            "Log habits for a date, default today (vector habits log). Idempotent.",
+            "Log habits for a date, default today (vector habits log). Idempotent. Optional status note applied to every id.",
             json!({
                 "type": "object",
                 "properties": {
@@ -223,7 +226,8 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
                         "items": { "type": ["string", "integer"] },
                         "description": "Habit ids (h:1 or 1)"
                     },
-                    "date": { "type": "string", "description": "YYYY-MM-DD" }
+                    "date": { "type": "string", "description": "YYYY-MM-DD" },
+                    "note": { "type": "string", "description": "Status note for these check-ins" }
                 },
                 "required": ["ids"],
                 "additionalProperties": false
@@ -364,9 +368,18 @@ fn req_ids(args: &Value, key: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+fn push_note(argv: &mut Vec<String>, args: &Value) {
+    if let Some(note) = opt_str(args, "note") {
+        argv.push("--note".into());
+        argv.push(note);
+    }
+}
+
 fn tool_task_done(args: &Value) -> Result<String, String> {
     let id = req_str(args, "id")?;
-    cli::run(&["task".into(), "done".into(), id, "--json".into()])
+    let mut argv = vec!["task".into(), "done".into(), id, "--json".into()];
+    push_note(&mut argv, args);
+    cli::run(&argv)
 }
 
 fn tool_tasks_done(args: &Value) -> Result<String, String> {
@@ -374,6 +387,7 @@ fn tool_tasks_done(args: &Value) -> Result<String, String> {
     let mut argv = vec!["tasks".into(), "done".into()];
     argv.extend(ids);
     argv.push("--json".into());
+    push_note(&mut argv, args);
     cli::run(&argv)
 }
 
@@ -386,6 +400,7 @@ fn tool_habits_log(args: &Value) -> Result<String, String> {
         argv.push("--date".into());
         argv.push(date);
     }
+    push_note(&mut argv, args);
     cli::run(&argv)
 }
 
@@ -421,6 +436,7 @@ fn tool_habit_log(args: &Value) -> Result<String, String> {
         argv.push("--date".into());
         argv.push(date);
     }
+    push_note(&mut argv, args);
     cli::run(&argv)
 }
 
