@@ -29,18 +29,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(Margin::symmetric(56, 28)).show(ui, |ui| {
                 header(ui, cache);
-                if cache.goals.is_empty() && cache.habits.is_empty() {
-                    ui.add_space(24.0);
-                    ui.label(
-                        RichText::new("No habits or goals yet. Press N to add a task, or open Goals.")
-                            .color(theme::TEXT_2),
-                    );
-                    ui.add_space(SCROLL_END_PAD);
-                    return;
-                }
                 effort_section(ui, cache, draft, &mut acts);
                 habits_section(ui, &cache.habits, selected, scroll, &mut acts);
                 goals_section(ui, &cache.goals, habit_n, selected, scroll, &mut acts);
+                if cache.goals.is_empty() && cache.habits.is_empty() {
+                    ui.add_space(16.0);
+                    ui.label(RichText::new("No habits or goals yet. Open Goals to add one.").color(theme::TEXT_2));
+                }
                 ui.add_space(SCROLL_END_PAD);
             });
         });
