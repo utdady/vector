@@ -23,16 +23,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         ui.label(RichText::new(format!("{total} open")).monospace().size(13.0).color(theme::TEXT_2));
                     });
                 });
-                ui.label(
-                    RichText::new(
-                        "Unscheduled tasks to triage, plus everything due today or overdue. Upcoming stays on Today.",
-                    )
-                    .size(12.0)
-                    .color(theme::MUTED),
-                );
                 ui.add_space(18.0);
                 let opts = |sel| tasklist::RowsOpts { selected: sel, scroll, focus_mode: false, overlay_open };
-                section(ui, "TO TRIAGE", triage.len());
+                section(ui, "To triage", triage.len());
                 if triage.is_empty() {
                     ui.label(RichText::new("Nothing to triage. Press N to capture something.").color(theme::TEXT_2));
                 } else {
@@ -40,7 +33,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 if !due.is_empty() {
                     let offset = triage.len();
-                    section(ui, "DUE TODAY", due.len());
+                    section(ui, "Due today", due.len());
                     let mut due_acts = Vec::new();
                     let sel = selected.and_then(|s| s.checked_sub(offset));
                     tasklist::rows(ui, cache, &due, opts(sel), &mut due_acts);

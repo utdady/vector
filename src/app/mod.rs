@@ -66,7 +66,6 @@ pub struct HabitView {
     pub habit: Habit,
     pub logged_today: bool,
     pub week_count: i64,
-    pub streak: u32,
 }
 
 pub struct Cache {
@@ -79,7 +78,6 @@ pub struct Cache {
     pub habits: Vec<HabitView>,
     pub recurrences: Vec<Recurrence>,
     pub daily: DailyLog,
-    pub weekly_effort: Option<f64>,
     /// The running task timer, if any.
     pub timer: Option<ActiveTimer>,
     /// Focus time recorded today, in seconds (excludes the running timer).
@@ -96,7 +94,6 @@ impl Cache {
             habits: Vec::new(),
             recurrences: Vec::new(),
             daily: DailyLog { date: today.to_string(), ..Default::default() },
-            weekly_effort: None,
             timer: None,
             focus_secs: 0,
         }
@@ -125,7 +122,6 @@ impl Cache {
             habits.push(HabitView {
                 logged_today: db.habit_logged(habit.id, today)?,
                 week_count: db.habit_week_count(habit.id, today)?,
-                streak: db.habit_streak(habit.id, today, habit.target_per_week)?,
                 habit,
             });
         }
@@ -139,7 +135,6 @@ impl Cache {
             habits,
             recurrences: db.list_recurrences()?,
             daily: db.get_daily_log(today)?.unwrap_or_else(|| DailyLog { date: today_s, ..Default::default() }),
-            weekly_effort: db.weekly_effort(today)?,
             timer: db.active_timer()?,
             focus_secs: db.focus_seconds(today)?,
         })

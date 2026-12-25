@@ -10,9 +10,6 @@ use crate::handoff::{self, Ask, HandoffInput, Options, Scope, CONTEXT_MAX};
 use crate::theme;
 use crate::ui::overlay::{footer_hints, modal_anchored, modal_label, modal_offset_clamped};
 
-/// Feedback — also linked from the README (M2 PR3).
-const DISCUSSIONS_URL: &str = "https://github.com/utdady/vector/discussions";
-
 /// Matches [`modal_anchored`] inner margin (`symmetric(18, 14)`).
 const FRAME_PAD_X: f32 = 36.0;
 const FRAME_PAD_Y: f32 = 28.0;
@@ -28,7 +25,6 @@ pub struct HandoffState {
     /// Snapshot at open; rebuild uses this so toggles stay cheap.
     input: Result<HandoffInput, String>,
     preview: String,
-    about_tokens: usize,
     size_warn: bool,
     focus_context: bool,
     /// Short status under the buttons (“Copied”, save path, errors).
@@ -46,7 +42,6 @@ impl HandoffState {
             opts,
             input,
             preview: String::new(),
-            about_tokens: 0,
             size_warn: false,
             focus_context: true,
             status: None,
@@ -62,7 +57,6 @@ impl HandoffState {
             Ok(input) => handoff::build(input, &self.opts, now),
             Err(e) => format!("Could not load plan: {e}"),
         };
-        self.about_tokens = handoff::estimate_tokens(&self.preview);
         self.size_warn = handoff::over_size_warn(&self.preview);
         self.preview_opts = self.opts.clone();
     }
@@ -153,12 +147,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
         ui.set_min_width(layout.min_w);
         ui.set_max_width(layout.max_w);
         ScrollArea::vertical().max_height(layout.max_body_h).show(ui, |ui| {
-            modal_label(ui, "COPY PLAN FOR AI");
-            ui.label(
-                RichText::new("Read-only Markdown for any LLM. Nothing leaves this machine until you paste or save.")
-                    .size(12.0)
-                    .color(theme::MUTED),
-            );
+            modal_label(ui, "Copy plan for AI");
             ui.add_space(10.0);
 
             ui.horizontal_wrapped(|ui| {
@@ -208,7 +197,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
                 ui.checkbox(&mut st.opts.include_why, "Goal why");
                 ui.checkbox(&mut st.opts.include_reflection, "Reflection");
                 ui.checkbox(&mut st.opts.include_notes, "Task notes");
-                ui.checkbox(&mut st.opts.include_signals, "Signals");
+                ui.checkbox(&mut st.opts.include_signals, "Progress notes");
             });
 
             if st.opts != st.preview_opts {
@@ -218,14 +207,11 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Preview").size(12.0).color(theme::TEXT_2));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let size = format!("about {} tokens", st.about_tokens);
-                    ui.label(RichText::new(size).monospace().size(12.0).color(if st.size_warn {
-                        theme::AMBER
-                    } else {
-                        theme::MUTED
-                    }));
-                });
+                if st.size_warn {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new("This plan may be too long to paste.").size(12.0).color(theme::AMBER));
+                    });
+                }
             });
             ui.add_space(4.0);
             let mut preview_buf = st.preview.clone();
@@ -252,11 +238,6 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
                 }
             });
 
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Feedback:").size(12.0).color(theme::MUTED));
-                ui.hyperlink_to(RichText::new("GitHub Discussions").size(12.0), DISCUSSIONS_URL);
-            });
             footer_hints(ui, &[("Esc", "close")]);
 
             if st.input.is_ok() && ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter)) {

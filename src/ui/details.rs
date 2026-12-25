@@ -44,9 +44,6 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: DetailsState) -> Overlay
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             ui.label(RichText::new(&st.title).size(16.0).color(theme::TEXT));
-            ui.label(
-                RichText::new("Press Enter on the row to edit the title in Quick Add.").size(11.0).color(theme::TEXT_2),
-            );
             ui.add_space(8.0);
 
             ui.label(RichText::new("Tags").size(12.0).color(theme::TEXT_2));

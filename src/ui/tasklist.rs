@@ -92,7 +92,8 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
         // Compact My Day is ~380px: Timer/Schedule/Details/Delete overflow onto the checkbox
         // (To Do compact is checkbox + title only). Keyboard Space / T / S / Enter still work.
         let hovered_before = ui.data(|d| d.get_temp::<bool>(hov_id)).unwrap_or(false);
-        let show_actions = !opts.focus_mode && !opts.overlay_open && (hovered_before || is_sel);
+        let show_actions = !opts.focus_mode && !opts.overlay_open;
+        let actions_hot = hovered_before || is_sel;
         let was_done = t.done_at.is_some();
         let mut done = was_done;
         let timing = cache.timer.as_ref().is_some_and(|a| a.task_id == Some(t.id));
@@ -104,12 +105,10 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
         let resp = theme::task_row(ui, id, &t.title, &mut done, is_sel, |ui| {
             // Right to left: area at the edge, then priority / due, then the actions slot.
             if let Some(a) = area {
-                theme::pill(ui, a, theme::TEXT_2);
+                ui.label(RichText::new(a).size(12.0).color(theme::MUTED));
             }
-            match t.priority.as_str() {
-                "high" => theme::pill(ui, "high", theme::AMBER),
-                "low" => theme::pill(ui, "low", theme::TEXT_2),
-                _ => {}
+            if t.priority == "high" {
+                theme::pill(ui, "high", theme::AMBER);
             }
             if timing {
                 theme::pill(ui, "timing", theme::TEAL);
@@ -118,21 +117,21 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
                 theme::pill(ui, "via agent", theme::TEXT_2);
             }
             if t.has_notes() {
-                theme::pill(ui, "note", theme::TEXT_2);
+                ui.label(RichText::new("notes").size(12.0).color(theme::MUTED));
             }
             if t.step_total > 0 {
-                theme::pill(ui, &format!("{}/{}", t.step_done, t.step_total), theme::TEXT_2);
+                ui.label(RichText::new(format!("{}/{}", t.step_done, t.step_total)).size(12.0).color(theme::MUTED));
             }
             if t.remind_at.is_some() && t.done_at.is_none() {
-                theme::pill(ui, "bell", theme::TEAL);
+                theme::pill(ui, "reminder", theme::TEAL);
             }
             if !opts.focus_mode {
                 for tag in t.tags.split_whitespace().take(2) {
-                    theme::pill(ui, tag, theme::TEXT_2);
+                    ui.label(RichText::new(tag).size(12.0).color(theme::MUTED));
                 }
                 let extra = t.tags.split_whitespace().count().saturating_sub(2);
                 if extra > 0 {
-                    theme::pill(ui, &format!("+{extra}"), theme::TEXT_2);
+                    ui.label(RichText::new(format!("+{extra}")).size(12.0).color(theme::MUTED));
                 }
             }
             if let Some(due) = &t.due_date {
@@ -144,13 +143,14 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
                     if !show_actions {
                         return;
                     }
-                    if small_button(ui, "Delete", theme::DANGER) {
+                    let quiet = if actions_hot { theme::TEXT_2 } else { theme::MUTED };
+                    if small_button(ui, "Delete", if actions_hot { theme::DANGER } else { theme::MUTED }) {
                         acts.push(Act::Delete(t.id));
                     }
-                    if small_button(ui, "Details", theme::TEXT_2) {
+                    if small_button(ui, "Details", quiet) {
                         acts.push(Act::Details(t.id));
                     }
-                    if small_button(ui, "Schedule", theme::TEXT_2) {
+                    if small_button(ui, "Schedule", quiet) {
                         acts.push(Act::Schedule(t.id));
                     }
                     // One timer at a time: other rows offer nothing while one is running.
@@ -158,7 +158,7 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
                         if small_button(ui, "Stop timer", theme::TEAL) {
                             acts.push(Act::StopTimer);
                         }
-                    } else if cache.timer.is_none() && !was_done && small_button(ui, "Timer", theme::TEXT_2) {
+                    } else if cache.timer.is_none() && !was_done && small_button(ui, "Timer", quiet) {
                         acts.push(Act::StartTimer(t.id));
                     }
                 });
@@ -215,7 +215,7 @@ pub fn due_label(due: &str, due_time: Option<&str>, today: NaiveDate) -> (String
     let Ok(d) = due.parse::<NaiveDate>() else { return (due.to_string(), theme::MUTED) };
     let time = due_time.map(|t| format!(" {t}")).unwrap_or_default();
     if d < today {
-        (format!("overdue · {}{time}", d.format("%b %-d")), theme::DANGER)
+        (format!("overdue {}{time}", d.format("%b %-d")), theme::DANGER)
     } else if d == today {
         (format!("today{time}"), theme::TEAL)
     } else if d == today + Duration::days(1) {

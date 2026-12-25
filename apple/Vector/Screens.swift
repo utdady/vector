@@ -23,7 +23,7 @@ struct InboxScreen: View {
     var body: some View {
         TaskListScreen(
             title: "Inbox",
-            subtitle: "Triage undated tasks, then clear what is due.",
+            subtitle: "",
             sections: [
                 ("To triage", model.snapshot.inboxTriage),
                 ("Due today", model.snapshot.inboxDue),
@@ -45,10 +45,12 @@ struct TaskListScreen: View {
 
     var body: some View {
         List {
-            Text(subtitle)
-                .font(.subheadline)
-                .foregroundStyle(Theme.muted)
-                .listRowBackground(Theme.canvas)
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
+                    .listRowBackground(Theme.canvas)
+            }
             if sections.allSatisfy({ $0.1.isEmpty }) {
                 Text(empty)
                     .foregroundStyle(Theme.muted)
@@ -219,7 +221,7 @@ struct DashboardScreen: View {
                                 .foregroundStyle(habit.loggedToday ? Theme.accentText : Theme.muted)
                             VStack(alignment: .leading) {
                                 Text(habit.name).foregroundStyle(Theme.text)
-                                Text("\(habit.goalTitle) · \(habit.weekCount)/\(habit.targetPerWeek) this week · streak \(habit.streak)")
+                                Text("\(habit.goalTitle), \(habit.weekCount)/\(habit.targetPerWeek) this week")
                                     .font(.caption)
                                     .foregroundStyle(Theme.muted)
                             }
@@ -287,7 +289,7 @@ struct GoalsScreen: View {
                 ForEach(model.snapshot.goals) { goal in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(goal.title).foregroundStyle(Theme.text)
-                        Text("\(goal.category) · \(goal.openTasks) open · \(goal.status)")
+                        Text("\(goal.category), \(goal.openTasks) open, \(goal.status)")
                             .font(.caption)
                             .foregroundStyle(Theme.muted)
                         if let progress = goal.progress {

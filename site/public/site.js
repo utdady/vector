@@ -145,7 +145,7 @@ async function loadChangelog() {
           <p><a class="release-link"></a></p>
         `;
         article.querySelector("h2").textContent = heading;
-        article.querySelector(".meta").textContent = `${label} · ${formatDate(release.published_at)}`;
+        article.querySelector(".meta").textContent = `${label}, ${formatDate(release.published_at)}`;
         article.insertBefore(renderNotes(release.body), article.lastElementChild);
         const link = article.querySelector(".release-link");
         link.href = isRepoUrl(release.html_url || "") ? release.html_url : RELEASES_PAGE;

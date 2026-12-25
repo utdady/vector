@@ -395,7 +395,7 @@ fn due_words(d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
     }
 }
 
-/// Dialog heading in the small muted caps used across the app.
+/// Dialog heading in the small muted label used across the app.
 pub fn modal_label(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(11.0).color(theme::MUTED));
     ui.add_space(8.0);
@@ -423,10 +423,6 @@ fn action_row(ui: &mut egui::Ui, text: &str, key: &str, selected: bool) -> egui:
             CornerRadius::same(6),
             theme::ACCENT.gamma_multiply(if selected { 0.16 } else { 0.08 }),
         );
-    }
-    if selected {
-        let bar = egui::Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(2.0, rect.height() - 12.0));
-        ui.painter().rect_filled(bar, CornerRadius::same(1), theme::ACCENT);
     }
     ui.painter().text(
         rect.left_center() + vec2(12.0, 0.0),
@@ -667,7 +663,7 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                 });
                 if let MonthlyMode::NthWeekday { n, weekday } = &mut st.custom_monthly {
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(n).range(-1..=4).prefix("n="));
+                        ui.add(egui::DragValue::new(n).range(-1..=4).prefix("Week "));
                         for (i, name) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
                             if ui.selectable_label(*weekday == i as u8, *name).clicked() {
                                 *weekday = i as u8;
@@ -677,8 +673,8 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                 }
             }
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Anchor").size(12.0).color(theme::TEXT_2));
-                if ui.selectable_label(st.custom_anchor == Anchor::Calendar, "Calendar").clicked() {
+                ui.label(RichText::new("Repeat from").size(12.0).color(theme::TEXT_2));
+                if ui.selectable_label(st.custom_anchor == Anchor::Calendar, "Due date").clicked() {
                     st.custom_anchor = Anchor::Calendar;
                 }
                 if ui.selectable_label(st.custom_anchor == Anchor::AfterCompletion, "After done").clicked() {
@@ -711,7 +707,7 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
                 let next = recur::occurrences(&rule, anchor, today, today + chrono::Duration::days(400));
                 let preview: Vec<String> = next.iter().take(5).map(|d| d.format("%a %-d %b").to_string()).collect();
                 if !preview.is_empty() {
-                    ui.label(RichText::new(format!("Next: {}", preview.join(" · "))).size(12.0).color(theme::TEAL));
+                    ui.label(RichText::new(format!("Next: {}", preview.join(", "))).size(12.0).color(theme::TEAL));
                 }
             }
         }
@@ -943,7 +939,7 @@ fn search(app: &mut App, ctx: &egui::Context, mut st: SearchState) -> Overlay {
     let mut open: Option<SearchHit> = None;
     modal("search", modal_offset(app)).show(ctx, |ui| {
         ui.set_min_width(584.0);
-        modal_label(ui, "SEARCH");
+        modal_label(ui, "Search");
         let (down, up) = ui.input_mut(|i| {
             (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp))
         });
@@ -984,7 +980,7 @@ fn search(app: &mut App, ctx: &egui::Context, mut st: SearchState) -> Overlay {
                 FontId::proportional(14.0),
                 theme::TEXT,
             );
-            let detail = if hit.detail.is_empty() { kind.to_string() } else { format!("{kind}  ·  {}", hit.detail) };
+            let detail = if hit.detail.is_empty() { kind.to_string() } else { format!("{kind}, {}", hit.detail) };
             ui.painter().text(
                 rect.right_center() - vec2(10.0, 0.0),
                 egui::Align2::RIGHT_CENTER,
@@ -1102,7 +1098,7 @@ fn log_metric(app: &mut App, ctx: &egui::Context, mut st: LogMetricState) -> Opt
         .flat_map(|g| {
             g.metrics.iter().map(move |m| MetricOption {
                 id: m.metric.id,
-                label: format!("{}  ·  {}", m.metric.name, g.goal.title),
+                label: format!("{} ({})", m.metric.name, g.goal.title),
                 unit: m.metric.unit.clone(),
                 latest: m.latest,
                 target: m.metric.target,
@@ -1113,9 +1109,9 @@ fn log_metric(app: &mut App, ctx: &egui::Context, mut st: LogMetricState) -> Opt
     let mut save: Option<(i64, f64, Option<String>)> = None;
     modal("log_metric", modal_offset(app)).show(ctx, |ui| {
         ui.set_min_width(468.0);
-        modal_label(ui, "LOG METRIC");
+        modal_label(ui, "Log metric");
         if options.is_empty() {
-            ui.label(RichText::new("No metrics yet. Import your plan on Data (press 5).").color(theme::TEXT_2));
+            ui.label(RichText::new("No metrics yet. Add a metric on a goal first.").color(theme::TEXT_2));
             return;
         }
         st.metric_idx = st.metric_idx.min(options.len() - 1);
@@ -1131,7 +1127,7 @@ fn log_metric(app: &mut App, ctx: &egui::Context, mut st: LogMetricState) -> Opt
         let latest = opt.latest.map_or("none yet".to_string(), |v| format!("{v}"));
         ui.label(
             RichText::new(format!(
-                "Latest {latest}  ·  Target {}",
+                "Latest {latest}. Target {}",
                 crate::ui::goals::with_unit(&opt.target.to_string(), &opt.unit)
             ))
             .size(12.0)

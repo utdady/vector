@@ -37,25 +37,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.set_max_width(640.0);
             ui.heading("Data");
             ui.add_space(4.0);
-            ui.label(RichText::new("Plans move in and out as JSON templates.").color(theme::TEXT_2));
 
-            card(ui, "IMPORT", |ui| {
+            card(ui, "Import", |ui| {
                 ui.label(
-                    RichText::new(
-                        "Import never deletes. Matching titles/names update existing rows; new ones are added. \
-                 Omitting optional fields (why, notes, due, priority, …) leaves the current values alone. \
-                 Several open tasks with the same title under one goal are skipped (not overwritten). \
-                 Rows removed from the JSON stay in the database. \
-                 Renaming a goal in the JSON creates a new one (no stable ids). \
-                 A timestamped backup of the database is made before each import.",
-                    )
-                    .size(12.0)
-                    .color(theme::MUTED),
+                    RichText::new("Import adds and updates rows. It never deletes. A backup is made first.")
+                        .size(12.0)
+                        .color(theme::MUTED),
                 );
                 ui.add_space(8.0);
                 match &app.data.pending {
                     None => {
-                        if ui.button("Choose template file…").clicked() {
+                        if ui.button("Choose plan file…").clicked() {
                             act = Some(Act::Pick);
                         }
                     }
@@ -98,12 +90,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             });
 
-            card(ui, "MICROSOFT TO DO", |ui| {
+            card(ui, "Microsoft To Do", |ui| {
                 ui.label(
                     RichText::new(
-                        "One list per file (Graph JSON with a value array of tasks). displayName becomes the \
-                 tag, or todo if omitted. Re-import keeps your edits — only new tasks are added. A \
-                 timestamped database backup is made first. Multi-list import waits on Microsoft's export.",
+                        "Import one exported list at a time. The list name becomes the tag. Re-import adds only new tasks and keeps your edits.",
                     )
                     .size(12.0)
                     .color(theme::MUTED),
@@ -114,7 +104,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             });
 
-            card(ui, "EXPORT", |ui| {
+            card(ui, "Export", |ui| {
                 ui.label(
                     RichText::new(
                         "Saves goals, milestones, metrics, habits and open goal tasks. \
@@ -129,17 +119,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             });
 
-            card(ui, "RECURRING", |ui| {
-                ui.label(
-                    RichText::new(
-                        "Pause stops new instances. Delete removes the series and its open generated tasks; \
-                 edited (detached) and completed ones stay as ordinary tasks. New series default to \
-                 lead 0 (create when due). Raise lead days to show instances early for planning.",
-                    )
-                    .size(12.0)
-                    .color(theme::MUTED),
-                );
-                ui.add_space(8.0);
+            card(ui, "Recurring", |ui| {
                 if !app.cache.recurrences.is_empty() {
                     if ui.button("Reset lead days to 0 (create when due)").clicked() {
                         act = Some(Act::ApplyLeadDefaults);
@@ -226,7 +206,7 @@ fn series_row(ui: &mut Ui, r: &Recurrence, today: NaiveDate, act: &mut Option<Ac
         }
     });
     ui.label(
-        RichText::new(format!("{summary} · from {} · lead {}d", r.start_date, r.lead_days))
+        RichText::new(format!("{summary}, from {}, lead {} days", r.start_date, r.lead_days))
             .size(12.0)
             .color(theme::TEXT_2),
     );
@@ -235,7 +215,7 @@ fn series_row(ui: &mut Ui, r: &Recurrence, today: NaiveDate, act: &mut Option<Ac
             let next = recur::occurrences(rule, start, today, today + chrono::Duration::days(400));
             let preview: Vec<_> = next.iter().take(5).map(|d| d.format("%a %-d %b").to_string()).collect();
             if !preview.is_empty() {
-                ui.label(RichText::new(format!("Next: {}", preview.join(" · "))).size(12.0).color(theme::TEAL));
+                ui.label(RichText::new(format!("Next: {}", preview.join(", "))).size(12.0).color(theme::TEAL));
             }
         }
     }
@@ -251,7 +231,8 @@ fn series_row(ui: &mut Ui, r: &Recurrence, today: NaiveDate, act: &mut Option<Ac
         if ui.button("Delete series").clicked() {
             *act = Some(Act::DeleteSeries(r.id));
         }
-        ui.label(RichText::new("Lead").size(12.0).color(theme::MUTED));
+        ui.label(RichText::new("Lead").size(12.0).color(theme::MUTED))
+            .on_hover_text("Show upcoming instances this many days before they are due.");
         let mut lead = r.lead_days;
         if ui.add(egui::DragValue::new(&mut lead).range(0..=90).suffix(" days")).changed() {
             *act = Some(Act::Lead(r.id, lead));
@@ -292,7 +273,7 @@ fn rule_summary(rule: &Rule) -> String {
                             n => format!("{n}th"),
                         },
                         weekday_labels(&[*weekday]),
-                        if rule.anchor == Anchor::AfterCompletion { " · after done" } else { "" }
+                        if rule.anchor == Anchor::AfterCompletion { ", after done" } else { "" }
                     );
                 }
             };
@@ -301,7 +282,7 @@ fn rule_summary(rule: &Rule) -> String {
         Frequency::Yearly => format!("Yearly{every}"),
     };
     if rule.anchor == Anchor::AfterCompletion {
-        s.push_str(" · after done");
+        s.push_str(", after done");
     }
     s
 }

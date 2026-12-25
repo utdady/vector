@@ -580,7 +580,7 @@ fn run_notify_test(mode: &str) {
         "reminder" => (
             notify::Kind::Reminder,
             "Reminder".into(),
-            format!("{} · due {}", toast::TOAST_TEST_TITLE, wall.format("%H:%M")),
+            format!("{}, due {}", toast::TOAST_TEST_TITLE, wall.format("%H:%M")),
             Some(wall.format("%Y-%m-%dT%H:%M:%S").to_string()),
             1,
         ),
@@ -589,7 +589,7 @@ fn run_notify_test(mode: &str) {
             (
                 notify::Kind::Reminder,
                 "Missed reminder".into(),
-                format!("{} · was {}", toast::TOAST_TEST_TITLE, past.format("%H:%M")),
+                format!("{}, was {}", toast::TOAST_TEST_TITLE, past.format("%H:%M")),
                 Some(past.format("%Y-%m-%dT%H:%M:%S").to_string()),
                 1,
             )

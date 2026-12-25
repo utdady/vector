@@ -105,7 +105,9 @@ private fun ScreenHeader(title: String, subtitle: String) {
             .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp),
     ) {
         Text(title, color = TextPrimary, fontFamily = SpaceGrotesk, fontWeight = FontWeight.Medium, fontSize = 32.sp)
-        Text(subtitle, color = Muted, fontFamily = Inter, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+        if (subtitle.isNotEmpty()) {
+            Text(subtitle, color = Muted, fontFamily = Inter, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+        }
     }
 }
 
@@ -253,7 +255,7 @@ fun DashboardScreen(model: VectorViewModel) {
                 Column {
                     Text(habit.name, color = TextPrimary, fontFamily = Inter, fontSize = 16.sp)
                     Text(
-                        "${habit.goalTitle} · ${habit.weekCount}/${habit.targetPerWeek} this week · streak ${habit.streak}",
+                        "${habit.goalTitle}, ${habit.weekCount}/${habit.targetPerWeek} this week",
                         color = Muted,
                         fontFamily = Inter,
                         fontSize = 12.sp,
@@ -306,7 +308,7 @@ fun GoalsScreen(model: VectorViewModel) {
         items(model.snapshot.goals, key = { it.id }) { goal ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
                 Text(goal.title, color = TextPrimary, fontFamily = Inter, fontSize = 16.sp)
-                Text("${goal.category} · ${goal.openTasks} open · ${goal.status}", color = Muted, fontFamily = Inter, fontSize = 12.sp)
+                Text("${goal.category}, ${goal.openTasks} open, ${goal.status}", color = Muted, fontFamily = Inter, fontSize = 12.sp)
                 goal.progress?.let { progress ->
                     LinearProgressIndicator(
                         progress = { progress.toFloat().coerceIn(0f, 1f) },

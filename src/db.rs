@@ -2031,6 +2031,7 @@ impl Db {
     }
 
     /// Average effort % over the 7 days ending `today`.
+    #[cfg(test)]
     pub fn weekly_effort(&self, today: NaiveDate) -> rusqlite::Result<Option<f64>> {
         self.conn.query_row(
             "SELECT AVG(effort_pct) FROM daily_logs WHERE date>=?1 AND date<=?2",

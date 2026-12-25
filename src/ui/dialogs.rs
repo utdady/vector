@@ -40,7 +40,7 @@ pub fn schedule(app: &mut App, ctx: &egui::Context, mut st: ScheduleState) -> Op
     let mut save: Option<Option<NaiveDate>> = None;
     modal("schedule", modal_offset(app)).show(ctx, |ui| {
         ui.set_min_width(468.0);
-        modal_label(ui, "SCHEDULE");
+        modal_label(ui, "Schedule");
         ui.label(RichText::new(&st.title).size(15.0).color(theme::TEXT));
         let now = st.current.as_deref().map_or("No date yet".to_string(), |d| format!("Currently {d}"));
         ui.label(RichText::new(now).size(12.0).color(theme::MUTED));
@@ -160,7 +160,7 @@ pub fn new_goal(app: &mut App, ctx: &egui::Context, mut st: NewGoalState) -> Opt
     let mut create: Option<(String, String, i64)> = None;
     modal("new_goal", modal_offset(app)).show(ctx, |ui| {
         ui.set_min_width(468.0);
-        modal_label(ui, "NEW GOAL");
+        modal_label(ui, "New goal");
         let title = ui.add(
             TextEdit::singleline(&mut st.title).hint_text("What do you want to achieve?").desired_width(f32::INFINITY),
         );
@@ -269,7 +269,7 @@ pub fn area(app: &mut App, ctx: &egui::Context, mut st: AreaState) -> Option<Are
     let mut act: Option<AreaAct> = None;
     modal("area", modal_offset(app)).show(ctx, |ui| {
         ui.set_min_width(368.0);
-        modal_label(ui, if st.old.is_some() { "EDIT AREA" } else { "NEW AREA" });
+        modal_label(ui, if st.old.is_some() { "Edit area" } else { "New area" });
         let input = ui.add(TextEdit::singleline(&mut st.name).hint_text("e.g. Fitness").desired_width(f32::INFINITY));
         if st.focus {
             input.request_focus();
@@ -371,7 +371,7 @@ pub fn stop_timer(app: &mut App, ctx: &egui::Context, mut st: StopTimerState) ->
     let mut act: Option<TimerAct> = None;
     modal("stop_timer", modal_offset(app)).show(ctx, |ui| {
         ui.set_min_width(408.0);
-        modal_label(ui, "STOP TIMER");
+        modal_label(ui, "Stop timer");
         ui.label(RichText::new(&st.title).size(15.0).color(theme::TEXT));
         ui.label(RichText::new(format!("Timed {}", timer::clock(st.elapsed))).size(12.0).color(theme::MUTED));
         ui.add_space(8.0);

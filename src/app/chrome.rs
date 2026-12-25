@@ -354,7 +354,7 @@ impl App {
                 ui.painter().text(
                     head.left_center() + vec2(10.0, 0.0),
                     Align2::LEFT_CENTER,
-                    "AREAS",
+                    "Areas",
                     FontId::proportional(11.0),
                     theme::MUTED,
                 );
@@ -624,14 +624,11 @@ fn area_item(ui: &mut Ui, name: &str, color: egui::Color32, selected: bool) -> (
         FontId::proportional(14.0),
         if selected { theme::ACCENT_TEXT } else { theme::TEXT_2 },
     );
-    let mut edit = false;
-    if hovered {
-        let edit_rect = egui::Rect::from_center_size(rect.right_center() - vec2(22.0, 0.0), vec2(36.0, 22.0));
-        let r = ui.interact(edit_rect, resp.id.with("edit"), Sense::click());
-        let col = if r.hovered() { theme::TEXT } else { theme::MUTED };
-        ui.painter().text(edit_rect.center(), Align2::CENTER_CENTER, "Edit", FontId::proportional(11.5), col);
-        edit = r.clicked();
-    }
+    let edit_rect = egui::Rect::from_center_size(rect.right_center() - vec2(22.0, 0.0), vec2(36.0, 22.0));
+    let r = ui.interact(edit_rect, resp.id.with("edit"), Sense::click());
+    let col = if r.hovered() || hovered { theme::TEXT } else { theme::MUTED };
+    ui.painter().text(edit_rect.center(), Align2::CENTER_CENTER, "Edit", FontId::proportional(11.5), col);
+    let edit = r.clicked();
     (resp.clicked() && !edit, edit)
 }
 

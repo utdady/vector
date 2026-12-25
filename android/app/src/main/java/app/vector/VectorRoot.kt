@@ -131,7 +131,7 @@ fun VectorRoot(model: VectorViewModel) {
                             Screen.Inbox -> TaskListScreen(
                                 model = model,
                                 title = "Inbox",
-                                subtitle = "Triage undated tasks, then clear what is due.",
+                                subtitle = "",
                                 sections = listOf(
                                     "To triage" to model.snapshot.inboxTriage,
                                     "Due today" to model.snapshot.inboxDue,

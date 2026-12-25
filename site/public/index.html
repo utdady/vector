@@ -6,12 +6,12 @@
     <title>Vector</title>
     <meta
       name="description"
-      content="Vector keeps your plan on your machine. Goals, tasks, habits, and daily effort live in one SQLite file. Agents can move the plan through vector mcp."
+      content="Vector keeps goals, tasks, habits, and daily effort on your computer. Copy the plan as Markdown, or let Cursor and Claude Desktop update it."
     />
-    <meta property="og:title" content="Your plan, on your machine. Agents can move it too." />
+    <meta property="og:title" content="Vector keeps your plan on this computer" />
     <meta
       property="og:description"
-      content="Goals, tasks, habits and daily effort live in one SQLite file. Hand the plan to any model as Markdown, or let Cursor and Claude Desktop work on it through vector mcp."
+      content="Goals, tasks, habits, and daily effort stay in one local file. Copy the plan as Markdown, or let Cursor and Claude Desktop update it."
     />
     <meta property="og:image" content="https://vector.utdady.workers.dev/assets/shots/today.png" />
     <meta property="og:url" content="https://vector.utdady.workers.dev/" />
@@ -37,20 +37,15 @@
     <main class="wrap">
       <section class="hero">
         <div class="hero-copy">
-          <h1>Your plan, on your machine. Agents can move it too.</h1>
+          <h1>Vector keeps your plan on this computer</h1>
           <p class="lead">
-            Goals, tasks, habits and daily effort live in one SQLite file. Hand
-            the plan to any model as Markdown, or let Cursor and Claude Desktop
-            work on it through <span class="file">vector mcp</span>.
+            Goals, tasks, habits, and daily effort stay in one local file. Copy
+            the plan as Markdown, or let Cursor and Claude Desktop update it.
           </p>
           <div class="actions">
-            <a class="button primary" href="/download/">Download</a>
-            <a class="button" href="#mcp">Set up MCP</a>
+            <a class="button primary" href="/download/">Download Vector</a>
+            <a class="button" href="#mcp">Connect an agent</a>
           </div>
-          <p class="meta">
-            <span data-latest-version>v0.1.22</span>
-            · Windows and Linux · MIT licensed · no account
-          </p>
         </div>
         <figure class="hero-shot">
           <img
@@ -72,8 +67,8 @@
           <p>Every CLI or MCP write backs up the database first, and rows an agent creates keep a via agent mark.</p>
         </article>
         <article>
-          <h2>Light and quick</h2>
-          <p>118 ms warm start and about 51 MiB idle memory, measured on one Windows 11 laptop.</p>
+          <h2>Keyboard first</h2>
+          <p>Move through Today, Inbox, and Goals with the number keys and a few shortcuts.</p>
         </article>
       </section>
 
@@ -90,14 +85,11 @@
       </section>
 
       <section class="section" id="mcp">
-        <h2>Point Cursor or Claude Desktop at the local database</h2>
+        <h2>Connect Cursor or Claude Desktop</h2>
         <p>
-          Open Vector once so it can create the database, then paste this config
-          and restart the client. The MCP server talks over stdio to the same
-          SQLite file the app uses.
-          <span class="file">--read-only</span> lists and allows only the handoff
-          tool. Writes land in the live database and show up when you refocus the
-          window.
+          Open Vector once so it can create the plan file, then paste this config
+          and restart the client. Cursor and Claude Desktop then read and update
+          the same plan Vector uses.
         </p>
         <pre class="code"><code>{
   "mcpServers": {
@@ -106,10 +98,10 @@
 }</code></pre>
         <p>
           Cursor reads this from <span class="file">mcp.json</span>. Claude
-          Desktop reads it from Settings → Developer → Edit Config. Add
+          Desktop reads it from Settings, Developer, Edit Config. Add
           <span class="file">"--read-only"</span> to <span class="file">args</span>
-          if the client should only read the plan. Before each CLI or MCP write,
-          Vector copies the database to <span class="file">backups/agent-*.db</span>.
+          if the client should only read the plan. Vector backs up the plan
+          before each agent write.
         </p>
       </section>
 
@@ -185,7 +177,7 @@
             autocomplete="off"
             aria-hidden="true"
           />
-          <button class="button primary" type="submit">Notify me</button>
+          <button class="button" type="submit">Notify me</button>
         </form>
         <p class="status" data-waitlist-status hidden></p>
       </section>

@@ -67,20 +67,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 }
 
 fn show_preferences(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
-    ui.label(RichText::new("Notification preferences for in-app banners and Windows toasts.").color(theme::TEXT_2));
-
-    card(ui, "NOTIFICATIONS", |ui| {
-        ui.label(
-            RichText::new(
-                "In-app banners on open and after changes. On Windows, Task Scheduler wakes \
-                 `vector --notify` while the app is closed; toasts use Vector’s AUMID with \
-                 Done / Snooze via `vector://` (body click opens the app). Quiet hours and a \
-                 daily cap keep noise down. Dev: `vector --notify-test` shows one throwaway toast.",
-            )
-            .size(12.0)
-            .color(theme::MUTED),
-        );
-        ui.add_space(8.0);
+    card(ui, "Notifications", |ui| {
         let s = &mut app.notify_settings;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Daily cap").size(12.0).color(theme::TEXT_2));
@@ -130,19 +117,13 @@ fn show_preferences(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
     });
 
     ui.add_space(16.0);
-    card(ui, "UPDATES", |ui| {
-        ui.label(
-            RichText::new(
-                "Optional check against GitHub Releases. Off by default — Vector stays offline \
-                 until you turn this on. Checks run in the background and never download or \
-                 install anything.",
-            )
-            .size(12.0)
-            .color(theme::MUTED),
-        );
-        ui.add_space(8.0);
+    card(ui, "Updates", |ui| {
         let mut on = app.update_check_enabled;
-        if ui.checkbox(&mut on, "Check for updates (at most once a day when the app opens)").changed() {
+        if ui
+            .checkbox(&mut on, "Check for updates once a day when the app opens")
+            .on_hover_text("Off by default. Vector stays offline until you turn this on. Checks never download or install anything.")
+            .changed()
+        {
             *act = Some(Act::ToggleUpdateCheck(on));
         }
         ui.add_space(6.0);
@@ -189,9 +170,7 @@ fn show_preferences(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
 }
 
 fn show_help(ui: &mut Ui) {
-    ui.label(RichText::new("Shortcuts, quick-add syntax, and how the screens fit together.").color(theme::TEXT_2));
-
-    card(ui, "SHORTCUTS", |ui| {
+    card(ui, "Shortcuts", |ui| {
         let search = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
         let settings = if cfg!(target_os = "macos") { "⌘," } else { "Ctrl+," };
         for (keys, desc) in [
@@ -216,7 +195,7 @@ fn show_help(ui: &mut Ui) {
         }
     });
 
-    card(ui, "QUICK ADD EXAMPLES", |ui| {
+    card(ui, "Quick add examples", |ui| {
         for (ex, desc) in [
             ("Ship docs @tomorrow !high #Product", "Title, due date, priority, goal tag"),
             ("Gym @fri", "Schedule for next Friday"),
@@ -229,7 +208,7 @@ fn show_help(ui: &mut Ui) {
         }
     });
 
-    card(ui, "GUIDES", |ui| {
+    card(ui, "Guides", |ui| {
         ui.label(
             RichText::new(
                 "Inbox: To triage (no goal, no date) plus Due today / overdue. Upcoming stays on Today.\n\n\
@@ -244,14 +223,12 @@ fn show_help(ui: &mut Ui) {
 }
 
 fn show_about(app: &App, ui: &mut Ui) {
-    ui.label(RichText::new("Version, license, and where your data lives.").color(theme::TEXT_2));
-
-    card(ui, "VERSION", |ui| {
+    card(ui, "Version", |ui| {
         ui.label(RichText::new(format!("Vector {}", env!("CARGO_PKG_VERSION"))).size(15.0).color(theme::TEXT));
         let blurb = if app.update_check_enabled {
-            "A small native app for goals, tasks and daily effort. Local SQLite; optional GitHub update checks when enabled in Settings → Preferences."
+            "A small native app for goals, tasks and daily effort. Data stays on this computer. Update checks are on."
         } else {
-            "A small native app for goals, tasks and daily effort. Local SQLite, no network."
+            "A small native app for goals, tasks and daily effort. Data stays on this computer."
         };
         ui.label(RichText::new(blurb).size(12.0).color(theme::TEXT_2));
         if let crate::update::CheckState::Available(a) = &app.update_check {
@@ -265,7 +242,7 @@ fn show_about(app: &App, ui: &mut Ui) {
         ui.label(RichText::new(env!("CARGO_PKG_REPOSITORY")).monospace().size(12.0).color(theme::TEAL));
     });
 
-    card(ui, "LICENSE", |ui| {
+    card(ui, "License", |ui| {
         ui.label(
             RichText::new(
                 "MIT License. UI embeds Inter, Space Grotesk and JetBrains Mono under the SIL Open Font License 1.1 \
@@ -276,14 +253,10 @@ fn show_about(app: &App, ui: &mut Ui) {
         );
     });
 
-    card(ui, "DATA FOLDER", |ui| {
+    card(ui, "Data folder", |ui| {
         let path = crate::db::Db::default_path().map_or_else(|e| e, |p| p.display().to_string());
         ui.label(RichText::new(path).monospace().size(12.0).color(theme::TEXT_2));
-        ui.label(
-            RichText::new("vector.db holds everything. Window layout is saved separately under data/app.ron.")
-                .size(12.0)
-                .color(theme::MUTED),
-        );
+        ui.label(RichText::new("This folder holds your plan and window layout.").size(12.0).color(theme::MUTED));
     });
 }
 
