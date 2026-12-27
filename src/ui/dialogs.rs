@@ -280,7 +280,7 @@ pub fn area(app: &mut App, ctx: &egui::Context, mut st: AreaState) -> Option<Are
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button(if st.old.is_some() { "Save" } else { "Add area" }).clicked() {
+            if theme::primary_button(ui, if st.old.is_some() { "Save" } else { "Add area" }).clicked() {
                 act = Some(AreaAct::Save(st.name.clone()));
             }
             if st.old.is_some() {
@@ -391,7 +391,7 @@ pub fn stop_timer(app: &mut App, ctx: &egui::Context, mut st: StopTimerState) ->
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Save").clicked() || enter {
+            if theme::primary_button(ui, "Save").clicked() || enter {
                 act = Some(TimerAct::Save);
             }
             if ui.add(egui::Button::new(RichText::new("Discard").color(theme::DANGER))).clicked() {

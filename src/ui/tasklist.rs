@@ -2,7 +2,7 @@
 //! Drawing only records intended changes as `Act`s; `apply` runs them after the frame's UI.
 
 use chrono::{Duration, NaiveDate};
-use eframe::egui::{vec2, Align, Color32, Layout, RichText, Ui};
+use eframe::egui::{vec2, Color32, RichText, Ui};
 
 use crate::app::{App, Cache};
 use crate::models::Task;
@@ -10,8 +10,6 @@ use crate::theme;
 use crate::ui::dialogs::ScheduleState;
 use crate::ui::overlay::Overlay;
 
-/// Reserved width for Timer / Schedule / Delete so due labels and pills don't jump on hover.
-const ACTIONS_SLOT: f32 = 148.0;
 /// Matches `theme::task_row` height; used to skip off-screen rows without laying them out.
 pub const ROW_HEIGHT: f32 = 44.0;
 
@@ -89,21 +87,17 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
         let id = ui.id().with(("task", t.id));
         let hov_id = id.with("hover");
         // Hover state from the previous frame decides whether row actions are shown.
-        // Compact My Day is ~380px: Timer/Schedule/Details/Delete overflow onto the checkbox
-        // (To Do compact is checkbox + title only). Keyboard Space / T / S / Enter still work.
+        // Compact My Day is ~380px: action buttons stay hidden there; Space / D / T / S / Enter still work.
         let hovered_before = ui.data(|d| d.get_temp::<bool>(hov_id)).unwrap_or(false);
-        let show_actions = !opts.focus_mode && !opts.overlay_open;
-        let actions_hot = hovered_before || is_sel;
+        let show_actions = !opts.focus_mode && !opts.overlay_open && (hovered_before || is_sel);
         let was_done = t.done_at.is_some();
         let mut done = was_done;
         let timing = cache.timer.as_ref().is_some_and(|a| a.task_id == Some(t.id));
         let area =
             t.goal_id.and_then(|gid| cache.goals.iter().find(|g| g.goal.id == gid)).map(|g| g.goal.category.as_str());
-        // Full view always reserves the slot so due labels don't jump; My Day never shows the strip.
-        let reserve_actions = !opts.focus_mode;
 
         let resp = theme::task_row(ui, id, &t.title, &mut done, is_sel, |ui| {
-            // Right to left: area at the edge, then priority / due, then the actions slot.
+            // Right to left: area at the edge, then priority / due, then hover/selection actions.
             if let Some(a) = area {
                 ui.label(RichText::new(a).size(12.0).color(theme::MUTED));
             }
@@ -138,33 +132,31 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
                 let (text, color) = due_label(due, t.due_time.as_deref(), cache.today);
                 ui.label(RichText::new(text).size(12.0).color(color));
             }
-            if reserve_actions {
-                ui.allocate_ui_with_layout(vec2(ACTIONS_SLOT, 28.0), Layout::right_to_left(Align::Center), |ui| {
-                    if !show_actions {
-                        return;
+            if show_actions {
+                ui.add_space(4.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if small_button(ui, "Delete", theme::DANGER) {
+                    acts.push(Act::Delete(t.id));
+                }
+                if small_button(ui, "Details", theme::TEXT_2) {
+                    acts.push(Act::Details(t.id));
+                }
+                if small_button(ui, "Schedule", theme::TEXT_2) {
+                    acts.push(Act::Schedule(t.id));
+                }
+                // One timer at a time: other rows offer nothing while one is running.
+                if timing {
+                    if small_button(ui, "Stop timer", theme::TEAL) {
+                        acts.push(Act::StopTimer);
                     }
-                    let quiet = if actions_hot { theme::TEXT_2 } else { theme::MUTED };
-                    if small_button(ui, "Delete", if actions_hot { theme::DANGER } else { theme::MUTED }) {
-                        acts.push(Act::Delete(t.id));
-                    }
-                    if small_button(ui, "Details", quiet) {
-                        acts.push(Act::Details(t.id));
-                    }
-                    if small_button(ui, "Schedule", quiet) {
-                        acts.push(Act::Schedule(t.id));
-                    }
-                    // One timer at a time: other rows offer nothing while one is running.
-                    if timing {
-                        if small_button(ui, "Stop timer", theme::TEAL) {
-                            acts.push(Act::StopTimer);
-                        }
-                    } else if cache.timer.is_none() && !was_done && small_button(ui, "Timer", quiet) {
-                        acts.push(Act::StartTimer(t.id));
-                    }
-                });
+                } else if cache.timer.is_none() && !was_done && small_button(ui, "Timer", theme::TEXT_2) {
+                    acts.push(Act::StartTimer(t.id));
+                }
             }
         });
-        ui.data_mut(|d| d.insert_temp(hov_id, resp.contains_pointer()));
+        // Compute outside data_mut: rect_contains_pointer reads egui::Memory, which would deadlock under the write lock.
+        let hovered = ui.rect_contains_pointer(resp.rect);
+        ui.data_mut(|d| d.insert_temp(hov_id, hovered));
         if is_sel && opts.scroll {
             resp.scroll_to_me(None);
         }
@@ -180,15 +172,7 @@ pub fn apply(app: &mut App, acts: Vec<Act>) {
     for act in acts {
         match act {
             Act::Toggle(id, done_now) => app.complete_task(id, done_now),
-            Act::Delete(id) => {
-                // Deleting the timed task leaves the session running (task_id SET NULL). Prompt
-                // to save or discard so focus time isn't left ticking with no task.
-                let timing = app.cache.timer.as_ref().is_some_and(|t| t.task_id == Some(id));
-                app.run(|db| db.delete_task(id));
-                if timing {
-                    app.open_stop_timer();
-                }
-            }
+            Act::Delete(id) => app.delete_task_with_undo(id),
             Act::Schedule(id) => {
                 if let Some(t) = app.cache.tasks.iter().find(|t| t.id == id) {
                     app.overlay = Overlay::Schedule(ScheduleState::new(t));
@@ -256,5 +240,32 @@ mod tests {
         assert_eq!(cull(0.0, clip(), false, false), Cull::SkipOne);
         assert_eq!(cull(0.0, clip(), true, false), Cull::Draw);
         assert_eq!(cull(0.0, clip(), false, true), Cull::SkipOne);
+    }
+
+    #[test]
+    fn rows_render_without_memory_lock_deadlock() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        db.add_task(&crate::models::NewTask {
+            title: "Ship clean rows".into(),
+            due_date: Some("2026-12-27".into()),
+            priority: "high".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let app = App::new(db, None);
+        let tasks: Vec<&Task> = app.cache.tasks.iter().collect();
+        let ctx = eframe::egui::Context::default();
+        let mut acts = Vec::new();
+        let _ = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                rows(
+                    ui,
+                    &app.cache,
+                    &tasks,
+                    RowsOpts { selected: None, scroll: false, focus_mode: false, overlay_open: false },
+                    &mut acts,
+                );
+            });
+        });
     }
 }

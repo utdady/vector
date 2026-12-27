@@ -710,7 +710,7 @@ fn write_front_matter(
     };
     out.push_str("---\n");
     out.push_str(&format!("vector_handoff: {FORMAT_VERSION}\n"));
-    out.push_str(&format!("generated: {}\n", now.to_rfc3339()));
+    out.push_str(&format!("generated: {}\n", now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)));
     out.push_str(&format!("generator: Vector {}\n", env!("CARGO_PKG_VERSION")));
     out.push_str(&format!("scope: {}\n", opts.scope.as_str()));
     out.push_str(&format!("window: {window}\n"));

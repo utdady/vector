@@ -317,8 +317,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             app.overlay.discard_input();
         }
     } else if esc || outside {
-        if let Overlay::Handoff(st) = std::mem::replace(&mut app.overlay, Overlay::None) {
-            handoff::on_close(app, &st);
+        match std::mem::replace(&mut app.overlay, Overlay::None) {
+            Overlay::Handoff(st) => handoff::on_close(app, &st),
+            Overlay::Details(mut st) => crate::ui::details::on_close(app, &mut st),
+            _ => {}
         }
         return;
     }

@@ -1343,6 +1343,52 @@ impl Db {
         Ok(())
     }
 
+    /// Re-inserts a previously deleted task and its checklist steps (for Undo).
+    pub fn restore_task(&self, task: &Task, steps: &[TaskStep]) -> rusqlite::Result<i64> {
+        if let (Some(rid), Some(date)) = (task.recurrence_id, task.occurrence_date.as_deref()) {
+            self.conn.execute(
+                "DELETE FROM recurrence_exceptions WHERE recurrence_id=?1 AND date=?2 AND kind='skip'",
+                params![rid, date],
+            )?;
+        }
+        let priority = if task.priority.is_empty() { "medium" } else { task.priority.as_str() };
+        self.conn.execute(
+            "INSERT INTO tasks (
+                goal_id, milestone_id, title, due_date, priority, tags, done_at,
+                recurrence_id, occurrence_date, detached, snooze_until,
+                notes, due_time, remind_at, remind_offset_min, ext_source, ext_id, source
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+            params![
+                task.goal_id,
+                task.milestone_id,
+                task.title,
+                task.due_date,
+                priority,
+                task.tags,
+                task.done_at,
+                task.recurrence_id,
+                task.occurrence_date,
+                task.detached as i64,
+                task.snooze_until,
+                task.notes,
+                task.due_time,
+                task.remind_at,
+                task.remind_offset_min,
+                task.ext_source,
+                task.ext_id,
+                task.source.as_str(),
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        for (i, step) in steps.iter().enumerate() {
+            self.conn.execute(
+                "INSERT INTO task_steps (task_id, title, done_at, position) VALUES (?1,?2,?3,?4)",
+                params![id, step.title, step.done_at, i as i64],
+            )?;
+        }
+        Ok(id)
+    }
+
     /// Replaces the editable fields of a task (done state is untouched).
     /// Editing a generated occurrence marks it detached so the series no longer owns it.
     pub fn update_task(&self, id: i64, t: &NewTask) -> rusqlite::Result<()> {
@@ -3397,5 +3443,42 @@ mod tests {
         assert_eq!(bad, 0);
         drop(db);
         cleanup();
+    }
+
+    #[test]
+    fn restore_task_preserves_fields_and_steps() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db
+            .add_task(&NewTask {
+                title: "Ship audit fixes".into(),
+                priority: "high".into(),
+                tags: "product".into(),
+                notes: "Keep it simple".into(),
+                due_date: Some("2026-12-27".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let s1 = db.add_task_step(id, "Draft").unwrap();
+        db.add_task_step(id, "Verify").unwrap();
+        db.set_task_step_done(s1, Some("2026-12-27T10:00:00")).unwrap();
+
+        let task = db.list_tasks(true).unwrap().into_iter().find(|t| t.id == id).unwrap();
+        let steps = db.list_task_steps(id).unwrap();
+        db.delete_task(id).unwrap();
+        assert!(db.list_tasks(true).unwrap().is_empty());
+
+        let restored_id = db.restore_task(&task, &steps).unwrap();
+        let restored = db.list_tasks(true).unwrap().into_iter().find(|t| t.id == restored_id).unwrap();
+        assert_eq!(restored.title, "Ship audit fixes");
+        assert_eq!(restored.priority, "high");
+        assert_eq!(restored.tags, "product");
+        assert_eq!(restored.notes, "Keep it simple");
+        assert_eq!(restored.due_date.as_deref(), Some("2026-12-27"));
+        let restored_steps = db.list_task_steps(restored_id).unwrap();
+        assert_eq!(restored_steps.len(), 2);
+        assert_eq!(restored_steps[0].title, "Draft");
+        assert!(restored_steps[0].done_at.is_some());
+        assert_eq!(restored_steps[1].title, "Verify");
+        assert!(restored_steps[1].done_at.is_none());
     }
 }

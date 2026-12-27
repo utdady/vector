@@ -19,6 +19,7 @@ pub(crate) enum Action {
     Timer,
     Focus,
     Handoff,
+    UndoDelete,
 }
 
 impl App {
@@ -92,6 +93,13 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             actions.push(Action::Goto(Screen::Settings));
         }
+        // Ctrl/Cmd+Z restores a recently deleted task while not typing in a text field.
+        if !typing
+            && self.undo_delete.is_some()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
+        {
+            actions.push(Action::UndoDelete);
+        }
         for a in actions {
             match a {
                 Action::Move(d) => self.move_selection(d),
@@ -113,6 +121,7 @@ impl App {
                 Action::Handoff => {
                     self.overlay = Overlay::Handoff(ui::handoff::HandoffState::open(self));
                 }
+                Action::UndoDelete => self.undo_delete_task(),
             }
         }
     }

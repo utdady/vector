@@ -209,32 +209,28 @@ fn goals_section(
         if is_sel {
             ui.painter().rect_stroke(rect.shrink(0.75), r, Stroke::new(1.5_f32, theme::ACCENT), StrokeKind::Inside);
         }
-        let inner = rect.shrink2(vec2(12.0, 0.0));
-        let p = ui.painter();
-        p.text(
-            inner.left_center() + vec2(0.0, -8.0),
-            Align2::LEFT_CENTER,
-            &g.goal.title,
-            FontId::proportional(14.0),
-            theme::TEXT,
-        );
-        p.text(
-            inner.left_center() + vec2(0.0, 10.0),
-            Align2::LEFT_CENTER,
-            &g.goal.category,
-            FontId::proportional(12.0),
-            theme::MUTED,
-        );
+        let inner = rect.shrink2(vec2(12.0, 4.0));
         let pct = g.progress.map_or("—".to_string(), |v| format!("{:.0}%", v * 100.0));
-        p.text(inner.right_center(), Align2::RIGHT_CENTER, pct, FontId::monospace(12.0), theme::TEXT_2);
+        let mut row = ui.new_child(
+            UiBuilder::new()
+                .id_salt(("dash_goal_ui", g.goal.id))
+                .max_rect(inner)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        row.label(RichText::new(pct).monospace().size(12.0).color(theme::TEXT_2));
+        row.add_space(10.0);
+        row.with_layout(Layout::top_down(Align::LEFT), |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add(egui::Label::new(RichText::new(&g.goal.title).size(14.0).color(theme::TEXT)).truncate());
+            ui.add(egui::Label::new(RichText::new(&g.goal.category).size(12.0).color(theme::MUTED)).truncate());
+        });
         if is_sel && scroll {
             resp.scroll_to_me(None);
         }
-        if resp.clicked() {
-            acts.push(Act::OpenGoal(gi));
-        }
         if resp.double_clicked() {
             acts.push(Act::OpenGoal(gi));
+        } else if resp.clicked() {
+            acts.push(Act::Select(idx));
         }
     }
 }

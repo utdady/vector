@@ -158,10 +158,54 @@ pub fn check_box(ui: &mut Ui, checked: &mut bool) -> egui::Response {
     resp
 }
 
+/// Plot checkbox paired with a clickable label (replaces raw `ui.checkbox`).
+pub fn check_box_label(ui: &mut Ui, checked: &mut bool, label: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let mut resp = check_box(ui, checked);
+        let text = ui.add(egui::Label::new(label).sense(Sense::click()));
+        if text.clicked() {
+            *checked = !*checked;
+            resp.mark_changed();
+        }
+        resp.union(text)
+    })
+    .inner
+}
+
+/// Lime primary CTA button (`ACCENT` fill, `ON_ACCENT` medium text) with crisp hover.
+pub fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
+    primary_button_enabled(ui, true, text)
+}
+
+/// Like [`primary_button`], with an explicit enabled flag.
+pub fn primary_button_enabled(ui: &mut Ui, enabled: bool, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.style_mut().visuals.widgets;
+        if enabled {
+            let hover = Color32::from_rgb(0xD4, 0xF5, 0x66);
+            let active = Color32::from_rgb(0xB8, 0xE0, 0x3A);
+            w.inactive.weak_bg_fill = ACCENT;
+            w.inactive.bg_fill = ACCENT;
+            w.inactive.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+            w.hovered.weak_bg_fill = hover;
+            w.hovered.bg_fill = hover;
+            w.hovered.bg_stroke = Stroke::new(1.0_f32, hover);
+            w.active.weak_bg_fill = active;
+            w.active.bg_fill = active;
+            w.active.bg_stroke = Stroke::new(1.0_f32, active);
+        }
+        let col = if enabled { ON_ACCENT } else { MUTED };
+        ui.add_enabled(enabled, egui::Button::new(RichText::new(text).font(FontId::new(13.0, medium())).color(col)))
+    })
+    .inner
+}
+
 // Shortcut labels as written on keycaps. egui's "command" modifier is Cmd on macOS, Ctrl elsewhere.
 pub const CTRL_K: &str = if cfg!(target_os = "macos") { "Cmd K" } else { "Ctrl K" };
 pub const CTRL_L: &str = if cfg!(target_os = "macos") { "Cmd L" } else { "Ctrl L" };
 pub const CTRL_G: &str = if cfg!(target_os = "macos") { "Cmd G" } else { "Ctrl G" };
+pub const CTRL_Z: &str = if cfg!(target_os = "macos") { "Cmd Z" } else { "Ctrl Z" };
 pub const CTRL_COMMA: &str = if cfg!(target_os = "macos") { "Cmd ," } else { "Ctrl ," };
 
 /// Keycap hint pill, e.g. keycap(ui, "Ctrl K").

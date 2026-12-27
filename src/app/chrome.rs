@@ -266,6 +266,7 @@ impl App {
                     ("Space", "Toggle"),
                     ("J K", "Move"),
                     ("Enter", "Edit"),
+                    ("D", "Details"),
                     ("S", "Schedule"),
                     ("T", "Timer"),
                     ("L", "Log metric"),
@@ -275,6 +276,7 @@ impl App {
                     ("Space", "Toggle"),
                     ("J K", "Move"),
                     ("Enter", "Edit"),
+                    ("D", "Details"),
                     ("S", "Schedule"),
                     ("T", "Timer"),
                     ("L", "Log metric"),
@@ -282,15 +284,41 @@ impl App {
                 ],
             }
         };
+        let mut do_undo = false;
+        let mut dismiss_undo = false;
+        let undo_title = self.undo_delete.as_ref().map(|u| u.task.title.clone());
         egui::TopBottomPanel::bottom("footer")
             .exact_height(38.0)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::SIDEBAR)
+                    .fill(if undo_title.is_some() { theme::ELEVATED } else { theme::SIDEBAR })
                     .inner_margin(Margin::symmetric(if self.focus_mode { 10 } else { 16 }, 0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
+                    if let Some(title) = &undo_title {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("Dismiss").clicked() {
+                                dismiss_undo = true;
+                            }
+                            if !self.focus_mode {
+                                theme::keycap(ui, theme::CTRL_Z);
+                            }
+                            if theme::primary_button(ui, "Undo").clicked() {
+                                do_undo = true;
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("Deleted \"{title}\"")).size(12.5).color(theme::TEXT),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        });
+                        return;
+                    }
                     ui.spacing_mut().item_spacing.x = if self.focus_mode { 4.0 } else { 6.0 };
                     for (key, label) in hints {
                         theme::keycap(ui, key);
@@ -313,6 +341,11 @@ impl App {
                     }
                 });
             });
+        if do_undo {
+            self.undo_delete_task();
+        } else if dismiss_undo {
+            self.undo_delete = None;
+        }
     }
 
     pub(crate) fn sidebar(&mut self, ctx: &egui::Context) {

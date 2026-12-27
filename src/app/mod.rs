@@ -335,6 +335,16 @@ impl GoalDraft {
     }
 }
 
+/// Snapshot of a recently deleted task for the bottom-bar Undo toast.
+pub struct DeletedTask {
+    pub task: Task,
+    pub steps: Vec<TaskStep>,
+    pub deleted_at: std::time::Instant,
+}
+
+/// How long the bottom-bar Undo banner stays available after deleting a task.
+pub const UNDO_DURATION: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub struct App {
     pub db: Db,
     pub cache: Cache,
@@ -361,6 +371,8 @@ pub struct App {
     pub timer_chime_played: bool,
     /// The last failed operation; cleared by the next successful one.
     pub error: Option<String>,
+    /// Recently deleted task offered in the footer Undo bar for 5 seconds.
+    pub undo_delete: Option<DeletedTask>,
     /// Problem found at startup (e.g. running on an in-memory database); stays for the session.
     pub warning: Option<String>,
     /// The database couldn't be opened: a blocking screen replaces the app until the user retries,
@@ -458,6 +470,7 @@ impl App {
             notify_settings: NotifySettings::default(),
             timer_chime_played: false,
             error: None,
+            undo_delete: None,
             blocked: startup_warning.is_some(),
             warning: startup_warning,
             pinned: false,
@@ -934,6 +947,28 @@ impl App {
         }
     }
 
+    /// Delete a task and stage an Undo snapshot for [`UNDO_DURATION`].
+    pub fn delete_task_with_undo(&mut self, id: i64) {
+        let timing = self.cache.timer.as_ref().is_some_and(|t| t.task_id == Some(id));
+        let snapshot = self.cache.tasks.iter().find(|t| t.id == id).cloned().map(|task| {
+            let steps = self.db.list_task_steps(id).unwrap_or_default();
+            DeletedTask { task, steps, deleted_at: std::time::Instant::now() }
+        });
+        self.run(|db| db.delete_task(id));
+        if self.error.is_none() {
+            self.undo_delete = snapshot;
+        }
+        if timing {
+            self.open_stop_timer();
+        }
+    }
+
+    /// Restore the staged deleted task (from the footer Undo button or Ctrl/Cmd+Z).
+    pub fn undo_delete_task(&mut self) {
+        let Some(deleted) = self.undo_delete.take() else { return };
+        self.run(|db| db.restore_task(&deleted.task, &deleted.steps).map(|_| ()));
+    }
+
     fn toggle_selected(&mut self) {
         if self.screen == Screen::Dashboard {
             let Some(sel) = self.selected else { return };
@@ -1062,6 +1097,14 @@ impl eframe::App for App {
             self.timer_chime_played = false;
         }
         self.request_reminder_repaint(ctx);
+        if let Some(u) = &self.undo_delete {
+            let elapsed = u.deleted_at.elapsed();
+            if elapsed >= UNDO_DURATION {
+                self.undo_delete = None;
+            } else {
+                ctx.request_repaint_after(UNDO_DURATION - elapsed);
+            }
+        }
         // Before sync_window_level updates was_focused — detect focus regain for an immediate poll.
         if !self.blocked {
             self.poll_external_db_changes(ctx);
@@ -1130,6 +1173,13 @@ impl eframe::App for App {
         // Esc / backdrop persist via on_close; quitting with the dialog open must too.
         if let Overlay::Handoff(st) = &self.overlay {
             let _ = crate::handoff::save_options(&self.db, st.options());
+        } else if let Overlay::Details(st) = &self.overlay {
+            let _ = self.db.set_task_notes(st.task_id, &st.notes);
+            let normalized = crate::quickadd::normalize_tags(&st.tags);
+            let _ = self
+                .db
+                .conn
+                .execute("UPDATE tasks SET tags=?1 WHERE id=?2", rusqlite::params![normalized, st.task_id]);
         }
     }
 
@@ -1442,5 +1492,27 @@ mod tests {
         let t_heavy = median_ms(&heavy);
         println!("Cache::load light={t_light:.2} ms heavy(50k history)={t_heavy:.2} ms");
         assert!(t_heavy < t_light * 4.0 + 10.0, "history drove Cache::load: light={t_light:.2} heavy={t_heavy:.2}");
+    }
+
+    #[test]
+    fn delete_task_with_undo_restores_task_and_steps() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db
+            .add_task(&NewTask { title: "Review audit".into(), notes: "Important".into(), ..Default::default() })
+            .unwrap();
+        db.add_task_step(id, "Check rows").unwrap();
+        let mut app = App::new(db, None);
+        assert_eq!(app.cache.tasks.len(), 1);
+
+        app.delete_task_with_undo(id);
+        assert!(app.cache.tasks.is_empty());
+        assert!(app.undo_delete.is_some());
+
+        app.undo_delete_task();
+        assert!(app.undo_delete.is_none());
+        assert_eq!(app.cache.tasks.len(), 1);
+        assert_eq!(app.cache.tasks[0].title, "Review audit");
+        assert_eq!(app.cache.tasks[0].notes, "Important");
+        assert_eq!(app.cache.tasks[0].step_total, 1);
     }
 }

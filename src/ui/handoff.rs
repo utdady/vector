@@ -131,6 +131,20 @@ fn confirm_overwrite(path: &Path) -> bool {
         == rfd::MessageDialogResult::Yes
 }
 
+/// Trim YAML frontmatter and AI boilerplate for the on-screen preview so the user's plan is
+/// immediately visible. Copy and Save always emit the full Markdown document.
+fn preview_body(md: &str) -> &str {
+    if let Some(pos) = md.find("\n## Snapshot\n") {
+        return &md[pos + 1..];
+    }
+    if let Some(rest) = md.strip_prefix("---\n") {
+        if let Some(end) = rest.find("\n---\n") {
+            return rest[end + 5..].trim_start_matches('\n');
+        }
+    }
+    md
+}
+
 /// Returns `Some` while the dialog should stay open.
 pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<HandoffState> {
     let mut do_copy = false;
@@ -194,10 +208,11 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
             ui.add_space(6.0);
             // Thin v1: four include toggles (completed / recurring / inbox stay at loaded defaults).
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut st.opts.include_why, "Goal why");
-                ui.checkbox(&mut st.opts.include_reflection, "Reflection");
-                ui.checkbox(&mut st.opts.include_notes, "Task notes");
-                ui.checkbox(&mut st.opts.include_signals, "Progress notes");
+                ui.spacing_mut().item_spacing.x = 14.0;
+                theme::check_box_label(ui, &mut st.opts.include_why, "Goal why");
+                theme::check_box_label(ui, &mut st.opts.include_reflection, "Reflection");
+                theme::check_box_label(ui, &mut st.opts.include_notes, "Task notes");
+                theme::check_box_label(ui, &mut st.opts.include_signals, "Progress notes");
             });
 
             if st.opts != st.preview_opts {
@@ -207,6 +222,11 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Preview").size(12.0).color(theme::TEXT_2));
+                ui.label(
+                    RichText::new("Plan body (Copy/Save includes frontmatter & AI instructions)")
+                        .size(11.0)
+                        .color(theme::MUTED),
+                );
                 if st.size_warn {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new("This plan may be too long to paste.").size(12.0).color(theme::AMBER));
@@ -214,7 +234,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
                 }
             });
             ui.add_space(4.0);
-            let mut preview_buf = st.preview.clone();
+            let mut preview_buf = preview_body(&st.preview).to_string();
             ScrollArea::vertical().max_height(layout.preview_h).id_salt("handoff_preview").show(ui, |ui| {
                 ui.add(
                     TextEdit::multiline(&mut preview_buf)
@@ -227,7 +247,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, mut st: HandoffState) -> Option<
 
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(st.input.is_ok(), egui::Button::new("Copy")).clicked() {
+                if theme::primary_button_enabled(ui, st.input.is_ok(), "Copy").clicked() {
                     do_copy = true;
                 }
                 if ui.add_enabled(st.input.is_ok(), egui::Button::new("Save as .md")).clicked() {
@@ -405,5 +425,17 @@ mod tests {
         assert!(!needs_overwrite_confirm(&other, &other_md));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_body_starts_at_snapshot_when_present() {
+        let md = "---\nvector_handoff: 1\n---\n\n# Vector plan handoff\n\n## Instructions for the AI\nRules\n\n## Snapshot\nToday 2026-12-27.\n";
+        assert_eq!(preview_body(md), "## Snapshot\nToday 2026-12-27.\n");
+    }
+
+    #[test]
+    fn preview_body_falls_back_past_frontmatter() {
+        let md = "---\nfoo: bar\n---\n\n# Title\nBody\n";
+        assert_eq!(preview_body(md), "# Title\nBody\n");
     }
 }

@@ -17,6 +17,10 @@ pub enum SettingsTab {
 #[derive(Default)]
 pub struct SettingsState {
     pub tab: SettingsTab,
+    quiet_seeded: bool,
+    quiet_start: String,
+    quiet_end: String,
+    quiet_err: Option<String>,
 }
 
 enum Act {
@@ -51,6 +55,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 SettingsTab::Help => show_help(ui),
                 SettingsTab::About => show_about(app, ui),
             }
+            ui.add_space(48.0);
         });
     });
 
@@ -67,6 +72,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 }
 
 fn show_preferences(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
+    if !app.settings.quiet_seeded {
+        app.settings.quiet_start =
+            app.notify_settings.quiet_start.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+        app.settings.quiet_end =
+            app.notify_settings.quiet_end.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+        app.settings.quiet_seeded = true;
+    }
     card(ui, "Notifications", |ui| {
         let s = &mut app.notify_settings;
         ui.horizontal(|ui| {
@@ -77,24 +89,36 @@ fn show_preferences(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
         });
         ui.horizontal(|ui| {
             ui.label(RichText::new("Quiet").size(12.0).color(theme::TEXT_2));
-            let mut qs = s.quiet_start.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
-            let mut qe = s.quiet_end.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
-            let a = ui.add(egui::TextEdit::singleline(&mut qs).desired_width(48.0).hint_text("22:00"));
+            let a = ui.add(egui::TextEdit::singleline(&mut app.settings.quiet_start).desired_width(54.0).hint_text("22:00"));
             ui.label("–");
-            let b = ui.add(egui::TextEdit::singleline(&mut qe).desired_width(48.0).hint_text("07:00"));
+            let b = ui.add(egui::TextEdit::singleline(&mut app.settings.quiet_end).desired_width(54.0).hint_text("07:00"));
+            if a.changed() || b.changed() {
+                app.settings.quiet_err = None;
+            }
             if a.lost_focus() || b.lost_focus() {
-                s.quiet_start = parse_hm_opt(&qs);
-                s.quiet_end = parse_hm_opt(&qe);
-                *act = Some(Act::SaveNotify);
+                match (parse_hm_field(&app.settings.quiet_start), parse_hm_field(&app.settings.quiet_end)) {
+                    (Ok(qs), Ok(qe)) => {
+                        s.quiet_start = qs;
+                        s.quiet_end = qe;
+                        app.settings.quiet_err = None;
+                        *act = Some(Act::SaveNotify);
+                    }
+                    _ => {
+                        app.settings.quiet_err = Some("Use 24-hour HH:MM (e.g. 22:00 – 07:00) or leave blank.".into());
+                    }
+                }
             }
         });
+        if let Some(err) = &app.settings.quiet_err {
+            ui.label(RichText::new(err).size(12.0).color(theme::DANGER));
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new("Timer length").size(12.0).color(theme::TEXT_2));
             if ui.add(egui::DragValue::new(&mut s.default_timer_mins).range(1..=240).suffix(" min")).changed() {
                 *act = Some(Act::SaveNotify);
             }
         });
-        if ui.checkbox(&mut s.sound_enabled, "Play sound when timer target ends").changed() {
+        if theme::check_box_label(ui, &mut s.sound_enabled, "Play sound when timer target ends").changed() {
             *act = Some(Act::SaveNotify);
         }
         ui.add_space(4.0);
@@ -109,7 +133,7 @@ fn show_preferences(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
                 NotifKind::TimerRunning => "Long-running timer",
                 NotifKind::Reminder => "Timed reminders",
             };
-            if ui.checkbox(&mut on, label).changed() {
+            if theme::check_box_label(ui, &mut on, label).changed() {
                 s.set_enabled(*kind, on);
                 *act = Some(Act::SaveNotify);
             }
@@ -119,8 +143,7 @@ fn show_preferences(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
     ui.add_space(16.0);
     card(ui, "Updates", |ui| {
         let mut on = app.update_check_enabled;
-        if ui
-            .checkbox(&mut on, "Check for updates once a day when the app opens")
+        if theme::check_box_label(ui, &mut on, "Check for updates once a day when the app opens")
             .on_hover_text("Off by default. Vector stays offline until you turn this on. Checks never download or install anything.")
             .changed()
         {
@@ -179,6 +202,7 @@ fn show_help(ui: &mut Ui) {
             ("J / K or ↑ / ↓", "Move selection"),
             ("Space", "Toggle selected task or habit"),
             ("Enter", "Edit selected task / open goal framework"),
+            ("D", "Task details (notes, tags, steps)"),
             ("N", "New task (or new goal on Goals)"),
             ("S", "Schedule selected task"),
             ("T", "Start or stop timer"),
@@ -239,7 +263,8 @@ fn show_about(app: &App, ui: &mut Ui) {
             });
         }
         ui.add_space(6.0);
-        ui.label(RichText::new(env!("CARGO_PKG_REPOSITORY")).monospace().size(12.0).color(theme::TEAL));
+        let repo = env!("CARGO_PKG_REPOSITORY");
+        ui.hyperlink_to(RichText::new(repo).monospace().size(12.0), repo);
     });
 
     card(ui, "License", |ui| {
@@ -260,17 +285,20 @@ fn show_about(app: &App, ui: &mut Ui) {
     });
 }
 
-fn parse_hm_opt(s: &str) -> Option<chrono::NaiveTime> {
+fn parse_hm_field(s: &str) -> Result<Option<chrono::NaiveTime>, ()> {
     let s = s.trim();
     if s.is_empty() {
-        return None;
+        return Ok(None);
     }
-    chrono::NaiveTime::parse_from_str(s, "%H:%M").ok().or_else(|| chrono::NaiveTime::parse_from_str(s, "%H:%M:%S").ok())
+    chrono::NaiveTime::parse_from_str(s, "%H:%M")
+        .or_else(|_| chrono::NaiveTime::parse_from_str(s, "%H:%M:%S"))
+        .map(Some)
+        .map_err(|_| ())
 }
 
 fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
     ui.add_space(20.0);
-    ui.label(RichText::new(title).size(11.0).color(theme::MUTED));
+    ui.label(RichText::new(title).size(11.0).color(theme::TEXT_2));
     ui.add_space(6.0);
     Frame::new().fill(theme::ELEVATED).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(
         ui,
@@ -279,4 +307,18 @@ fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
             body(ui);
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_hm_field_distinguishes_blank_valid_and_invalid() {
+        assert_eq!(parse_hm_field(""), Ok(None));
+        assert_eq!(parse_hm_field("   "), Ok(None));
+        assert!(parse_hm_field("22:00").unwrap().is_some());
+        assert!(parse_hm_field("25:99").is_err());
+        assert!(parse_hm_field("abc").is_err());
+    }
 }
