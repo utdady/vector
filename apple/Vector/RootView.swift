@@ -40,14 +40,23 @@ struct RootView: View {
             }
         }
         .background(Theme.canvas.ignoresSafeArea())
-        .overlay(alignment: .top) {
+        .safeAreaInset(edge: .top, spacing: 0) {
             if let error = model.error {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.danger)
-                    .padding(10)
-                    .frame(maxWidth: .infinity)
-                    .background(Theme.elevated)
+                HStack(spacing: 12) {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Dismiss") {
+                        model.error = nil
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.text)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Theme.elevated)
+                .overlay(alignment: .bottom) { Divider().overlay(Theme.hairline) }
             }
         }
     }

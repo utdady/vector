@@ -60,9 +60,7 @@ struct TaskListScreen: View {
                 if !section.1.isEmpty {
                     Section(section.0) {
                         ForEach(section.1) { task in
-                            TaskRowView(task: task)
-                                .contentShape(Rectangle())
-                                .onTapGesture { selected = task }
+                            TaskRowView(task: task, onOpen: { selected = task })
                                 .listRowBackground(Theme.elevated)
                         }
                     }
@@ -84,6 +82,7 @@ struct TaskListScreen: View {
 struct TaskRowView: View {
     @EnvironmentObject private var model: AppModel
     let task: TaskRow
+    let onOpen: () -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -97,28 +96,76 @@ struct TaskRowView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(task.done ? "Mark open" : "Mark done")
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(task.title)
-                    .foregroundStyle(task.done ? Theme.muted : Theme.text)
-                    .strikethrough(task.done)
-                HStack(spacing: 8) {
-                    if task.overdue {
-                        Text("Overdue").foregroundStyle(Theme.danger)
-                    } else if let due = task.dueDate {
-                        Text(due).foregroundStyle(Theme.teal)
+            Button(action: onOpen) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(task.title)
+                        .foregroundStyle(task.done ? Theme.muted : Theme.text)
+                        .strikethrough(task.done)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    WrappingHStack(horizontalSpacing: 8, verticalSpacing: 2) {
+                        if task.overdue {
+                            Text("Overdue").foregroundStyle(Theme.danger)
+                        } else if let due = task.dueDate {
+                            Text(due).foregroundStyle(Theme.teal)
+                        }
+                        if let time = task.dueTime { Text(time).foregroundStyle(Theme.text2) }
+                        if let goal = task.goalTitle { Text(goal).foregroundStyle(Theme.accentText) }
+                        if task.priority == "high" { Text("High").foregroundStyle(Theme.amber) }
+                        if task.stepTotal > 0 {
+                            Text("\(task.stepDone)/\(task.stepTotal)").foregroundStyle(Theme.muted)
+                        }
                     }
-                    if let time = task.dueTime { Text(time).foregroundStyle(Theme.text2) }
-                    if let goal = task.goalTitle { Text(goal).foregroundStyle(Theme.accentText) }
-                    if task.priority == "high" { Text("High").foregroundStyle(Theme.amber) }
-                    if task.stepTotal > 0 {
-                        Text("\(task.stepDone)/\(task.stepTotal)").foregroundStyle(Theme.muted)
-                    }
+                    .font(.caption)
                 }
-                .font(.caption)
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
+            .buttonStyle(.plain)
         }
         .padding(.vertical, 4)
+    }
+}
+
+private struct WrappingHStack: Layout {
+    var horizontalSpacing: CGFloat = 8
+    var verticalSpacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var totalWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + horizontalSpacing
+            totalWidth = max(totalWidth, x - horizontalSpacing)
+        }
+        return CGSize(width: min(totalWidth, maxWidth), height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + horizontalSpacing
+        }
     }
 }
 
@@ -150,29 +197,76 @@ struct TaskDetail: View {
     @Environment(\.dismiss) private var dismiss
     let task: TaskRow
 
+    @State private var title: String
+    @State private var notes: String
+    @State private var priority: String
+    @State private var hasDue: Bool
+    @State private var dueDate: Date
+    @State private var confirmDelete = false
+
+    private static let isoFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    init(task: TaskRow) {
+        self.task = task
+        _title = State(initialValue: task.title)
+        _notes = State(initialValue: task.notes)
+        _priority = State(initialValue: task.priority.isEmpty ? "medium" : task.priority)
+        if let raw = task.dueDate, let parsed = Self.isoFormatter.date(from: raw) {
+            _hasDue = State(initialValue: true)
+            _dueDate = State(initialValue: parsed)
+        } else {
+            _hasDue = State(initialValue: false)
+            _dueDate = State(initialValue: Date())
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    Text(task.title).foregroundStyle(Theme.text)
-                    if !task.notes.isEmpty {
-                        Text(task.notes).foregroundStyle(Theme.text2)
-                    }
+                Section("Task") {
+                    TextField("Title", text: $title)
+                        .foregroundStyle(Theme.text)
+                    TextField("Notes", text: $notes, axis: .vertical)
+                        .lineLimit(3...8)
+                        .foregroundStyle(Theme.text2)
                 }
+                .listRowBackground(Theme.elevated)
+
+                Section("Priority") {
+                    Picker("Priority", selection: $priority) {
+                        Text("Low").tag("low")
+                        Text("Medium").tag("medium")
+                        Text("High").tag("high")
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .listRowBackground(Theme.elevated)
+
                 Section("Schedule") {
-                    Button("Due today") {
-                        Task {
-                            await model.run(["op": "set_due", "id": task.id, "due": model.snapshot.today])
-                            dismiss()
-                        }
+                    Toggle("Due date", isOn: $hasDue)
+                        .tint(Theme.accent)
+                    if hasDue {
+                        DatePicker("Date", selection: $dueDate, displayedComponents: .date)
+                            .tint(Theme.accent)
                     }
-                    Button("Clear due date") {
-                        Task {
-                            await model.run(["op": "set_due", "id": task.id, "due": NSNull()])
-                            dismiss()
+                    Button("Due today") {
+                        hasDue = true
+                        dueDate = Self.isoFormatter.date(from: model.snapshot.today) ?? Date()
+                    }
+                    if hasDue {
+                        Button("Clear due date") {
+                            hasDue = false
                         }
                     }
                 }
+                .listRowBackground(Theme.elevated)
+
                 Section {
                     Button(task.done ? "Reopen" : "Mark done") {
                         Task {
@@ -180,7 +274,12 @@ struct TaskDetail: View {
                             dismiss()
                         }
                     }
+                    Button("Delete task", role: .destructive) {
+                        confirmDelete = true
+                    }
+                    .foregroundStyle(Theme.danger)
                 }
+                .listRowBackground(Theme.elevated)
             }
             .scrollContentBackground(.hidden)
             .background(Theme.canvas)
@@ -188,6 +287,32 @@ struct TaskDetail: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let dueValue: Any = hasDue ? Self.isoFormatter.string(from: dueDate) : NSNull()
+                        Task {
+                            await model.run([
+                                "op": "update_task",
+                                "id": task.id,
+                                "title": title.trimmingCharacters(in: .whitespacesAndNewlines),
+                                "notes": notes,
+                                "priority": priority,
+                                "due": dueValue,
+                            ])
+                            dismiss()
+                        }
+                    }
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .foregroundStyle(Theme.accentText)
+                }
+            }
+            .confirmationDialog("Delete this task?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("Delete task", role: .destructive) {
+                    Task {
+                        await model.run(["op": "delete_task", "id": task.id])
+                        dismiss()
+                    }
                 }
             }
         }

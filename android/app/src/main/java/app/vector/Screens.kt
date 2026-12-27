@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,14 +17,18 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +52,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
+import java.time.LocalDate
 
 @Composable
 fun TaskListScreen(
@@ -111,6 +118,7 @@ private fun ScreenHeader(title: String, subtitle: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TaskRowView(task: TaskRow, onToggle: () -> Unit, onOpen: () -> Unit) {
     Row(
@@ -135,7 +143,11 @@ private fun TaskRowView(task: TaskRow, onToggle: () -> Unit, onOpen: () -> Unit)
                 fontSize = 16.sp,
                 textDecoration = if (task.done) TextDecoration.LineThrough else TextDecoration.None,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
                 if (task.overdue) {
                     Meta("Overdue", Danger)
                 } else if (task.dueDate != null) {
@@ -158,62 +170,164 @@ private fun Meta(text: String, color: androidx.compose.ui.graphics.Color) {
 
 @Composable
 private fun QuickAddBar(model: VectorViewModel, defaultDueToday: Boolean) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(Elevated)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OutlinedTextField(
-            value = model.draft,
-            onValueChange = { model.draft = it },
-            modifier = Modifier.weight(1f),
-            placeholder = {
-                Text(if (defaultDueToday) "Add to today" else "Add to inbox", color = Muted, fontFamily = Inter)
-            },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { model.add(defaultDueToday) }),
-            colors = fieldColors(),
-        )
-        Spacer(Modifier.width(8.dp))
-        Button(
-            onClick = { model.add(defaultDueToday) },
-            enabled = model.draft.isNotBlank(),
-            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = OnAccent, disabledContainerColor = Hairline),
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(color = Hairline)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(Elevated)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Add", fontFamily = Inter, fontWeight = FontWeight.Medium)
+            OutlinedTextField(
+                value = model.draft,
+                onValueChange = { model.draft = it },
+                modifier = Modifier.weight(1f),
+                placeholder = {
+                    Text(if (defaultDueToday) "Add to today" else "Add to inbox", color = Muted, fontFamily = Inter)
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { model.add(defaultDueToday) }),
+                colors = fieldColors(),
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = { model.add(defaultDueToday) },
+                enabled = model.draft.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = OnAccent, disabledContainerColor = Hairline),
+            ) {
+                Text("Add", fontFamily = Inter, fontWeight = FontWeight.Medium)
+            }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun TaskDetail(model: VectorViewModel, task: TaskRow, onDismiss: () -> Unit) {
+    var title by remember(task.id) { mutableStateOf(task.title) }
+    var notes by remember(task.id) { mutableStateOf(task.notes) }
+    var priority by remember(task.id) { mutableStateOf(task.priority.ifBlank { "medium" }) }
+    var due by remember(task.id) { mutableStateOf(task.dueDate.orEmpty()) }
+    var confirmDelete by remember(task.id) { mutableStateOf(false) }
+    val tomorrow = remember(model.snapshot.today) {
+        runCatching { LocalDate.parse(model.snapshot.today).plusDays(1).toString() }.getOrNull()
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Elevated,
     ) {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp).padding(bottom = 28.dp)) {
-            Text(task.title, color = TextPrimary, fontFamily = SpaceGrotesk, fontSize = 24.sp)
-            if (task.notes.isNotBlank()) {
-                Text(task.notes, color = TextSecondary, fontFamily = Inter, modifier = Modifier.padding(top = 8.dp))
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Edit task", color = TextPrimary, fontFamily = SpaceGrotesk, fontWeight = FontWeight.Medium, fontSize = 22.sp)
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("Title", fontFamily = Inter) },
+                singleLine = true,
+                colors = fieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = notes,
+                onValueChange = { notes = it },
+                label = { Text("Notes", fontFamily = Inter) },
+                minLines = 3,
+                maxLines = 6,
+                colors = fieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Priority", color = Muted, fontFamily = Inter, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("low" to "Low", "medium" to "Medium", "high" to "High").forEach { (key, label) ->
+                        FilterChip(
+                            selected = priority == key,
+                            onClick = { priority = key },
+                            label = { Text(label, fontFamily = Inter) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Accent,
+                                selectedLabelColor = OnAccent,
+                                containerColor = Canvas,
+                                labelColor = TextSecondary,
+                            ),
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.height(16.dp))
-            TextButton(onClick = {
-                model.run(JSONObject().put("op", "set_due").put("id", task.id).put("due", model.snapshot.today))
-                onDismiss()
-            }) { Text("Due today", color = Accent, fontFamily = Inter) }
-            TextButton(onClick = {
-                model.run(JSONObject().put("op", "set_due").put("id", task.id).put("due", JSONObject.NULL))
-                onDismiss()
-            }) { Text("Clear due date", color = TextPrimary, fontFamily = Inter) }
-            TextButton(onClick = {
-                model.run(JSONObject().put("op", "set_done").put("id", task.id).put("done", !task.done))
-                onDismiss()
-            }) { Text(if (task.done) "Reopen" else "Mark done", color = TextPrimary, fontFamily = Inter) }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Due date (YYYY-MM-DD)", color = Muted, fontFamily = Inter, fontSize = 12.sp)
+                OutlinedTextField(
+                    value = due,
+                    onValueChange = { due = it },
+                    placeholder = { Text("No date", color = Muted, fontFamily = Inter) },
+                    singleLine = true,
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { due = model.snapshot.today }) {
+                        Text("Today", color = Accent, fontFamily = Inter)
+                    }
+                    tomorrow?.let { tmr ->
+                        TextButton(onClick = { due = tmr }) {
+                            Text("Tomorrow", color = TextPrimary, fontFamily = Inter)
+                        }
+                    }
+                    if (due.isNotBlank()) {
+                        TextButton(onClick = { due = "" }) {
+                            Text("Clear", color = TextSecondary, fontFamily = Inter)
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        val trimmedDue = due.trim()
+                        val cmd = JSONObject()
+                            .put("op", "update_task")
+                            .put("id", task.id)
+                            .put("title", title.trim())
+                            .put("notes", notes)
+                            .put("priority", priority)
+                            .put("due", if (trimmedDue.isEmpty()) JSONObject.NULL else trimmedDue)
+                        model.run(cmd)
+                        onDismiss()
+                    },
+                    enabled = title.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = OnAccent, disabledContainerColor = Hairline),
+                ) {
+                    Text("Save", fontFamily = Inter, fontWeight = FontWeight.Medium)
+                }
+                TextButton(onClick = {
+                    model.run(JSONObject().put("op", "set_done").put("id", task.id).put("done", !task.done))
+                    onDismiss()
+                }) {
+                    Text(if (task.done) "Reopen" else "Mark done", color = TextPrimary, fontFamily = Inter)
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = {
+                    if (confirmDelete) {
+                        model.run(JSONObject().put("op", "delete_task").put("id", task.id))
+                        onDismiss()
+                    } else {
+                        confirmDelete = true
+                    }
+                }) {
+                    Text(if (confirmDelete) "Confirm delete" else "Delete", color = Danger, fontFamily = Inter)
+                }
+            }
         }
     }
 }
@@ -326,7 +440,7 @@ fun GoalsScreen(model: VectorViewModel) {
 @Composable
 fun MoreScreen() {
     Column(Modifier.fillMaxSize().background(Canvas)) {
-        ScreenHeader("More", "This phone keeps its own Vector database.")
+        ScreenHeader("More", "This device keeps its own Vector database.")
         Text(
             "Nothing syncs. Tasks, goals, and habits stay on this device.",
             color = TextSecondary,

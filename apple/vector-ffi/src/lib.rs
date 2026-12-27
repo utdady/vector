@@ -84,6 +84,18 @@ enum Command {
         id: i64,
         due: Option<String>,
     },
+    UpdateTask {
+        id: i64,
+        title: String,
+        #[serde(default)]
+        notes: String,
+        #[serde(default)]
+        priority: String,
+        due: Option<String>,
+    },
+    DeleteTask {
+        id: i64,
+    },
     ToggleHabit {
         id: i64,
     },
@@ -282,6 +294,55 @@ fn apply(db: &Db, command: Command) -> Result<(), String> {
             };
             db.set_task_due(id, date).map_err(format_db_error)
         }
+        Command::UpdateTask { id, title, notes, priority, due } => {
+            let title = title.trim();
+            if title.is_empty() {
+                return Err("type a task title".into());
+            }
+            let priority = match priority.trim().to_ascii_lowercase().as_str() {
+                "" | "medium" => "medium",
+                "high" => "high",
+                "low" => "low",
+                other => return Err(format!("bad priority {other}")),
+            };
+            let due_date = match due.as_deref().map(str::trim) {
+                None | Some("") => None,
+                Some(raw) => Some(
+                    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+                        .map_err(|_| format!("bad date {raw}"))?
+                        .to_string(),
+                ),
+            };
+            let existing = db
+                .list_tasks(true)
+                .map_err(format_db_error)?
+                .into_iter()
+                .find(|t| t.id == id)
+                .ok_or_else(|| format!("task {id} not found"))?;
+            let (due_time, remind_at, remind_offset_min) = if due_date.is_some() {
+                (existing.due_time, existing.remind_at, existing.remind_offset_min)
+            } else {
+                (None, None, None)
+            };
+            db.update_task(
+                id,
+                &NewTask {
+                    goal_id: existing.goal_id,
+                    milestone_id: existing.milestone_id,
+                    title: title.to_string(),
+                    due_date,
+                    priority: priority.to_string(),
+                    tags: existing.tags,
+                    notes,
+                    due_time,
+                    remind_at,
+                    remind_offset_min,
+                    source: existing.source,
+                },
+            )
+            .map_err(format_db_error)
+        }
+        Command::DeleteTask { id } => db.delete_task(id).map_err(format_db_error),
         Command::ToggleHabit { id } => db.toggle_habit(id, today()).map(|_| ()).map_err(format_db_error),
         Command::AddGoal { title, area } => {
             let title = title.trim();
@@ -384,6 +445,32 @@ mod tests {
         apply(&db, Command::Add { text: "Someday".into(), default_due_today: false }).unwrap();
         let snap = snapshot(&db).unwrap();
         assert_eq!(snap.inbox_triage.len(), 1);
+        assert!(snap.today_tasks.is_empty());
+    }
+
+    #[test]
+    fn update_and_delete_task_round_trip() {
+        let db = Db::open_in_memory().unwrap();
+        apply(&db, Command::Add { text: "Draft notes".into(), default_due_today: true }).unwrap();
+        let id = snapshot(&db).unwrap().today_tasks[0].id;
+        apply(
+            &db,
+            Command::UpdateTask {
+                id,
+                title: "Ship notes".into(),
+                notes: "Keep it brief".into(),
+                priority: "high".into(),
+                due: Some(today().to_string()),
+            },
+        )
+        .unwrap();
+        let snap = snapshot(&db).unwrap();
+        assert_eq!(snap.today_tasks[0].title, "Ship notes");
+        assert_eq!(snap.today_tasks[0].notes, "Keep it brief");
+        assert_eq!(snap.today_tasks[0].priority, "high");
+
+        apply(&db, Command::DeleteTask { id }).unwrap();
+        let snap = snapshot(&db).unwrap();
         assert!(snap.today_tasks.is_empty());
     }
 }
