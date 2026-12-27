@@ -22,6 +22,12 @@ function formatDate(value) {
   }).format(date);
 }
 
+function formatRepoLinkText(href) {
+  const compare = href.match(/\/compare\/([^/?#]+)$/);
+  if (compare) return compare[1];
+  return href.replaceAll("/", "/\u200b");
+}
+
 function appendInline(parent, text) {
   const pattern = /(\[[^\]]+\]\(https:\/\/[^)]+\)|\*\*[^*]+\*\*|`[^`]+`|https:\/\/[^\s]+)/g;
   let cursor = 0;
@@ -36,7 +42,7 @@ function appendInline(parent, text) {
       parent.append(link);
     } else if (token.startsWith("**") && token.endsWith("**")) {
       const strong = document.createElement("strong");
-      strong.textContent = token.slice(2, -2);
+      appendInline(strong, token.slice(2, -2));
       parent.append(strong);
     } else if (token.startsWith("`") && token.endsWith("`")) {
       const code = document.createElement("code");
@@ -47,7 +53,7 @@ function appendInline(parent, text) {
       if (isRepoUrl(href)) {
         const link = document.createElement("a");
         link.href = href;
-        link.textContent = href.replaceAll("/", "/\u200b");
+        link.textContent = formatRepoLinkText(href);
         parent.append(link);
         if (href.length < token.length) parent.append(token.slice(href.length));
       } else {
@@ -61,7 +67,7 @@ function appendInline(parent, text) {
   if (cursor < text.length) parent.append(text.slice(cursor));
 }
 
-function renderNotes(body) {
+function renderNotes(body, headingText = "") {
   const root = document.createElement("div");
   root.className = "notes";
   const text = (body || "").trim();
@@ -72,13 +78,23 @@ function renderNotes(body) {
     return root;
   }
 
+  const normHeading = headingText.trim().toLowerCase();
   let list = null;
+  let sawContent = false;
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) {
       list = null;
       continue;
     }
+    if (!sawContent && normHeading) {
+      const plain = line.replace(/^#{1,3}\s+/, "").trim().toLowerCase();
+      if (plain === normHeading) {
+        sawContent = true;
+        continue;
+      }
+    }
+    sawContent = true;
     if (line.startsWith("- ")) {
       if (!list) {
         list = document.createElement("ul");
@@ -146,7 +162,7 @@ async function loadChangelog() {
         `;
         article.querySelector("h2").textContent = heading;
         article.querySelector(".meta").textContent = `${label}, ${formatDate(release.published_at)}`;
-        article.insertBefore(renderNotes(release.body), article.lastElementChild);
+        article.insertBefore(renderNotes(release.body, heading), article.lastElementChild);
         const link = article.querySelector(".release-link");
         link.href = isRepoUrl(release.html_url || "") ? release.html_url : RELEASES_PAGE;
         link.textContent = "Release page";
@@ -213,6 +229,30 @@ function bindWaitlist() {
   );
 }
 
+function bindCopyButtons() {
+  for (const button of document.querySelectorAll("[data-copy-code]")) {
+    button.addEventListener("click", async () => {
+      const wrap = button.closest(".code-wrap");
+      const code = wrap && wrap.querySelector("code");
+      const status = wrap && wrap.querySelector("[data-copy-status]");
+      if (!code) return;
+      try {
+        await navigator.clipboard.writeText(code.textContent.trim());
+        button.textContent = "Copied";
+        if (status) status.textContent = "MCP configuration copied to clipboard.";
+        setTimeout(() => {
+          button.textContent = "Copy";
+          if (status) status.textContent = "";
+        }, 2000);
+      } catch (_error) {
+        button.textContent = "Copy failed";
+        if (status) status.textContent = "Could not copy configuration.";
+      }
+    });
+  }
+}
+
 loadLatestVersion();
 loadChangelog();
 bindWaitlist();
+bindCopyButtons();

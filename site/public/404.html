@@ -4,14 +4,16 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Page not found</title>
+    <meta name="theme-color" content="#0e1110" />
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
+    <a class="skip-link" href="#main">Skip to content</a>
     <header>
       <div class="wrap bar">
         <a class="brand" href="/">
-          <img src="/assets/mark.svg" alt="" />
+          <img src="/assets/mark.svg" alt="" width="22" height="22" />
           Vector
         </a>
         <nav>
@@ -21,12 +23,17 @@
         </nav>
       </div>
     </header>
-    <main class="wrap">
+    <main id="main" class="wrap">
       <h1>Page not found</h1>
       <p class="lead">That address is not part of this site.</p>
       <div class="actions">
         <a class="button primary" href="/">Back to Vector</a>
       </div>
     </main>
+    <footer>
+      <div class="wrap">
+        <p>Vector is MIT licensed. Windows, Linux, and Android downloads are on the <a href="/download/">Download page</a>.</p>
+      </div>
+    </footer>
   </body>
 </html>

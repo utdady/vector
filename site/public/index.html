@@ -17,14 +17,16 @@
     <meta property="og:url" content="https://vector.utdady.workers.dev/" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0e1110" />
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
+    <a class="skip-link" href="#main">Skip to content</a>
     <header>
       <div class="wrap bar">
         <a class="brand" href="/">
-          <img src="/assets/mark.svg" alt="" />
+          <img src="/assets/mark.svg" alt="" width="22" height="22" />
           Vector
         </a>
         <nav>
@@ -34,7 +36,7 @@
         </nav>
       </div>
     </header>
-    <main class="wrap">
+    <main id="main" class="wrap">
       <section class="hero">
         <div class="hero-copy">
           <h1>Vector keeps your plan on this computer</h1>
@@ -91,14 +93,21 @@
           and restart the client. Cursor and Claude Desktop then read and update
           the same plan Vector uses.
         </p>
-        <pre class="code"><code>{
+        <div class="code-wrap">
+          <button class="button code-copy" type="button" data-copy-code>Copy</button>
+          <pre class="code"><code>{
   "mcpServers": {
-    "vector": { "command": "C:\\path\\to\\vector.exe", "args": ["mcp"] }
+    "vector": { "command": "/path/to/vector", "args": ["mcp"] }
   }
 }</code></pre>
+          <span class="sr-only" aria-live="polite" data-copy-status></span>
+        </div>
         <p>
-          Cursor reads this from <span class="file">mcp.json</span>. Claude
-          Desktop reads it from Settings, Developer, Edit Config. Add
+          Replace <span class="file">/path/to/vector</span> with your binary path
+          (on Windows, e.g. <span class="file">C:\\path\\to\\vector.exe</span>).
+          Cursor reads this from <span class="file">.cursor/mcp.json</span>
+          (project) or <span class="file">~/.cursor/mcp.json</span> (global).
+          Claude Desktop reads it from Settings, Developer, Edit Config. Add
           <span class="file">"--read-only"</span> to <span class="file">args</span>
           if the client should only read the plan. Vector backs up the plan
           before each agent write.
@@ -110,7 +119,7 @@
         <p>
           These are self-measured numbers from one machine. Start time is
           window-handle time, not first paint. Memory rows come from the
-          14 Dec 2026 compare run on Vector 0.1.16 / 0.1.17 builds.
+          baseline 14 Dec 2026 compare run (measured on Vector 0.1.16 / 0.1.17).
         </p>
         <div class="stats">
           <article class="stat">
@@ -165,6 +174,7 @@
             name="email"
             type="email"
             autocomplete="email"
+            spellcheck="false"
             required
             maxlength="254"
             placeholder="you@example.com"
@@ -179,7 +189,7 @@
           />
           <button class="button" type="submit">Notify me</button>
         </form>
-        <p class="status" data-waitlist-status hidden></p>
+        <p class="status" data-waitlist-status aria-live="polite" hidden></p>
       </section>
 
       <section class="section" id="privacy">
@@ -199,6 +209,7 @@
             name="email"
             type="email"
             autocomplete="email"
+            spellcheck="false"
             required
             maxlength="254"
             placeholder="you@example.com"
@@ -213,7 +224,7 @@
           />
           <button class="button" type="submit">Remove email</button>
         </form>
-        <p class="status" data-waitlist-forget-status hidden></p>
+        <p class="status" data-waitlist-forget-status aria-live="polite" hidden></p>
       </section>
     </main>
     <footer>
