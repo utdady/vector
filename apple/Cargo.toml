@@ -1,5 +1,5 @@
 [workspace]
-members = ["vector-core", "vector-ffi"]
+members = ["vector-ffi"]
 resolver = "2"
 
 [profile.release]

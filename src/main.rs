@@ -3,22 +3,18 @@
 
 mod app;
 mod cli;
-mod db;
 mod events;
 mod handoff;
 mod mcp;
-mod models;
 mod mstodo;
-mod notify;
-mod quickadd;
-mod recur;
 mod single_instance;
 mod template;
 mod theme;
-mod timer;
 mod toast;
 mod ui;
 mod update;
+
+pub(crate) use vector_core::{db, models, notify, quickadd, recur, timer};
 
 use std::io::Write;
 use std::path::Path;
@@ -313,6 +309,7 @@ fn gui_persistence_path_from(data_dir: Option<&std::ffi::OsStr>) -> Option<std::
 }
 
 fn main() -> eframe::Result {
+    vector_core::set_session_logger(log_session);
     install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // --version / -V / --help must exit before eframe and before DB open (never fall through to GUI).

@@ -307,11 +307,9 @@ fn apply(db: &Db, command: Command) -> Result<(), String> {
             };
             let due_date = match due.as_deref().map(str::trim) {
                 None | Some("") => None,
-                Some(raw) => Some(
-                    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
-                        .map_err(|_| format!("bad date {raw}"))?
-                        .to_string(),
-                ),
+                Some(raw) => {
+                    Some(NaiveDate::parse_from_str(raw, "%Y-%m-%d").map_err(|_| format!("bad date {raw}"))?.to_string())
+                }
             };
             let existing = db
                 .list_tasks(true)

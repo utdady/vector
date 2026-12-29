@@ -41,8 +41,7 @@ val buildRust by tasks.registering(Exec::class) {
         listOf("bash", "build-rust.sh")
     }
     commandLine(script)
-    inputs.dir(repoRoot.resolve("src"))
-    inputs.dir(repoRoot.resolve("apple/vector-core"))
+    inputs.dir(repoRoot.resolve("vector-core"))
     inputs.dir(repoRoot.resolve("apple/vector-ffi"))
     inputs.dir(rootProject.projectDir.resolve("vector-jni"))
     inputs.file(rootProject.projectDir.resolve("Cargo.lock"))

@@ -4,7 +4,7 @@ version = "0.1.22"
 edition = "2021"
 rust-version = "1.92"
 license = "MIT"
-description = "Shared Vector storage and planning core for the Apple apps"
+description = "Shared Vector storage, planning, and notification core"
 
 [dependencies]
 chrono = "0.4"
