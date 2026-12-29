@@ -1,8 +1,10 @@
 /target
+/target-*
 /apple/target
 /apple/build
 /android/target
 xcuserdata
+__pycache__/
 
 # Personal source documents (one-time import only)
 template_docs/
