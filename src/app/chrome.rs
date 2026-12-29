@@ -643,7 +643,8 @@ fn nav_item(
     resp
 }
 
-/// An area row with its colour dot. Returns `(row clicked, Edit clicked)`; "Edit" shows on hover.
+/// An area row with its colour dot. Returns `(row clicked, Edit clicked)`.
+/// "Edit" stays hidden at rest so the sidebar stays quiet; it appears on hover or when the row is selected.
 fn area_item(ui: &mut Ui, name: &str, color: egui::Color32, selected: bool) -> (bool, bool) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let hovered = ui.rect_contains_pointer(rect);
@@ -657,11 +658,14 @@ fn area_item(ui: &mut Ui, name: &str, color: egui::Color32, selected: bool) -> (
         FontId::proportional(14.0),
         if selected { theme::ACCENT_TEXT } else { theme::TEXT_2 },
     );
-    let edit_rect = egui::Rect::from_center_size(rect.right_center() - vec2(22.0, 0.0), vec2(36.0, 22.0));
-    let r = ui.interact(edit_rect, resp.id.with("edit"), Sense::click());
-    let col = if r.hovered() || hovered { theme::TEXT } else { theme::MUTED };
-    ui.painter().text(edit_rect.center(), Align2::CENTER_CENTER, "Edit", FontId::proportional(11.5), col);
-    let edit = r.clicked();
+    let mut edit = false;
+    if hovered || selected {
+        let edit_rect = egui::Rect::from_center_size(rect.right_center() - vec2(22.0, 0.0), vec2(36.0, 22.0));
+        let r = ui.interact(edit_rect, resp.id.with("edit"), Sense::click());
+        let col = if r.hovered() { theme::TEXT } else { theme::TEXT_2 };
+        ui.painter().text(edit_rect.center(), Align2::CENTER_CENTER, "Edit", FontId::proportional(11.5), col);
+        edit = r.clicked();
+    }
     (resp.clicked() && !edit, edit)
 }
 
