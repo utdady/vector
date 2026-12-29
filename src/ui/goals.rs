@@ -456,10 +456,10 @@ fn chart(ui: &mut Ui, m: &MetricView) {
     });
     ui.add_space(4.0);
     plot.show(ui, |p| {
-        p.hline(HLine::new(target).color(theme::ACCENT).style(LineStyle::Solid).width(1.0_f32));
-        p.line(Line::new(PlotPoints::from(pts.clone())).color(theme::ACCENT_TEXT).width(2.0_f32));
+        p.hline(HLine::new("target", target).color(theme::ACCENT).style(LineStyle::Solid).width(1.0_f32));
+        p.line(Line::new("metric", PlotPoints::from(pts.clone())).color(theme::ACCENT_TEXT).width(2.0_f32));
         p.points(
-            Points::new(PlotPoints::from(pts))
+            Points::new("metric", PlotPoints::from(pts))
                 .color(theme::ACCENT_TEXT)
                 .radius(3.0_f32)
                 .filled(true)

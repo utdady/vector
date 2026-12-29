@@ -13,9 +13,10 @@ description = "A small native app for goals, tasks and daily effort"
 
 [dependencies]
 # eframe and egui must stay on the identical version (default features = glow backend).
-eframe = { version = "=0.31.1", features = ["persistence"] } # remembers window size/position
-egui = "=0.31.1"
-egui_plot = "=0.31.0"
+# 0.32 pulls accesskit_unix with zbus 5, so Linux accessibility can take the patched zbus.
+eframe = { version = "=0.32.3", features = ["persistence"] } # remembers window size/position
+egui = "=0.32.3"
+egui_plot = "=0.33.0" # 0.32.x still depends on egui 0.31; 0.33 is the first plot crate that builds against egui 0.32
 chrono = "0.4"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

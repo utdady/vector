@@ -515,7 +515,8 @@ fn quick_add(app: &mut App, ctx: &egui::Context, mut st: QuickAddState) -> Optio
         }
 
         let font = FontId::proportional(17.0);
-        let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
+        let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+            let text = buf.as_str();
             let mut job = LayoutJob::default();
             job.wrap.max_width = wrap;
             let plain = TextFormat { font_id: font.clone(), color: theme::TEXT, ..Default::default() };

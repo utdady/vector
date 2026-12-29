@@ -1,6 +1,6 @@
 //! Vector UI: theme tokens, fonts and custom widgets (matches the Plot look).
-//! Targets egui/eframe 0.31 and egui_plot 0.31. Not compiled here: if you pin a
-//! different egui version, expect small API tweaks (CornerRadius, StrokeKind, Frame::new).
+//! Targets egui/eframe 0.32 and egui_plot 0.33. Not compiled here: if you pin a
+//! different egui version, expect small API tweaks (plot item names, TextEdit layouter).
 //!
 //! Window setup in main.rs:
 //!   let options = eframe::NativeOptions {

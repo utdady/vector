@@ -296,7 +296,7 @@ fn import_file(db: &mut Db, path: &std::path::Path) -> Result<(String, Vec<Strin
     Ok((format!("imported: {} goals, {} tasks, warnings={}", p.goals, p.tasks, p.warnings.len()), p.warnings))
 }
 
-/// eframe 0.31.1 stores this as the RON file path (`create_storage_with_file`), even though the
+/// eframe 0.32.3 stores this as the RON file path (`create_storage_with_file`), even though the
 /// field docs say folder. Default storage ignores `VECTOR_DATA_DIR`, so a sandbox GUI would still
 /// write the real `app.ron` unless we point it at `{VECTOR_DATA_DIR}/data/app.ron`.
 fn gui_persistence_path() -> Option<std::path::PathBuf> {
