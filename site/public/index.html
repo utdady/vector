@@ -97,7 +97,7 @@
           <button class="button code-copy" type="button" data-copy-code>Copy</button>
           <pre class="code"><code>{
   "mcpServers": {
-    "vector": { "command": "/path/to/vector", "args": ["mcp"] }
+    "vector": { "command": "/path/to/vector", "args": ["mcp", "--read-only"] }
   }
 }</code></pre>
           <span class="sr-only" aria-live="polite" data-copy-status></span>
@@ -107,9 +107,9 @@
           (on Windows, e.g. <span class="file">C:\\path\\to\\vector.exe</span>).
           Cursor reads this from <span class="file">.cursor/mcp.json</span>
           (project) or <span class="file">~/.cursor/mcp.json</span> (global).
-          Claude Desktop reads it from Settings, Developer, Edit Config. Add
-          <span class="file">"--read-only"</span> to <span class="file">args</span>
-          if the client should only read the plan. Vector backs up the plan
+          Claude Desktop reads it from Settings, Developer, Edit Config. Drop
+          <span class="file">"--read-only"</span> from <span class="file">args</span>
+          only after you want the client to write. Vector backs up the plan
           before each agent write.
         </p>
       </section>

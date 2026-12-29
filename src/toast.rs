@@ -25,24 +25,31 @@ pub const TOAST_TEST_TAG: &str = "vector-notify-test";
 /// after `--notify` exits. The toast body launches `vector://open` (opens the app; does not
 /// complete the task). Other kinds are plain banners.
 pub fn show(n: &Notification) -> Result<(), String> {
-    show_with_tag(n, None)
+    show_with_tokens(n, None, None, None)
 }
 
-/// Like [`show`], but sets a WinRT toast tag (for `--notify-test` history cleanup).
-pub fn show_with_tag(n: &Notification, tag: Option<&str>) -> Result<(), String> {
+/// Show a toast whose Done and Snooze buttons carry distinct tokens (`vector://…?t=`).
+pub fn show_with_tokens(
+    n: &Notification,
+    tag: Option<&str>,
+    done_token: Option<&str>,
+    snooze_token: Option<&str>,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
         ensure_identity()?;
+        let done = done_token.unwrap_or("").to_string();
+        let snooze = snooze_token.unwrap_or("").to_string();
         let buttons = match (n.kind, n.subject_id) {
-            (Kind::Reminder, Some(id)) => ToastButtons::Reminder(id),
-            (Kind::DueTask | Kind::OverdueTask, Some(id)) => ToastButtons::Due(id),
+            (Kind::Reminder, Some(id)) => ToastButtons::Reminder { id, done, snooze },
+            (Kind::DueTask | Kind::OverdueTask, Some(id)) => ToastButtons::Due { id, done, snooze },
             _ => ToastButtons::None,
         };
         show_winrt_toast(&n.title, &n.body, buttons, tag)
     }
     #[cfg(not(windows))]
     {
-        let _ = (n, tag);
+        let _ = (n, tag, done_token, snooze_token);
         Ok(())
     }
 }
@@ -50,8 +57,8 @@ pub fn show_with_tag(n: &Notification, tag: Option<&str>) -> Result<(), String> 
 #[cfg(windows)]
 enum ToastButtons {
     None,
-    Due(i64),
-    Reminder(i64),
+    Due { id: i64, done: String, snooze: String },
+    Reminder { id: i64, done: String, snooze: String },
 }
 
 /// Remove a tagged toast from Action Center (best-effort). Prevents a leftover Done button
@@ -245,7 +252,11 @@ pub fn schedule_wake(when: NaiveDateTime) -> Result<(), String> {
     {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let xml = build_task_xml(&exe.to_string_lossy(), when);
-        let path = std::env::temp_dir().join("vector-notify-wake.xml");
+        let path = std::env::temp_dir().join(format!(
+            "vector-notify-wake-{}-{}.xml",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+        ));
         // Task Scheduler XML wants UTF-16 LE with BOM.
         let mut bytes = vec![0xFFu8, 0xFE];
         for u in xml.encode_utf16() {
@@ -258,8 +269,9 @@ pub fn schedule_wake(when: NaiveDateTime) -> Result<(), String> {
         let status = std::process::Command::new("schtasks")
             .args(["/Create", "/TN", "VectorNotifyWake", "/XML", &path.to_string_lossy(), "/F"])
             .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(|e| e.to_string())?;
+            .status();
+        let _ = std::fs::remove_file(&path);
+        let status = status.map_err(|e| e.to_string())?;
         if !status.success() {
             return Err(format!("schtasks failed with {status}"));
         }
@@ -275,9 +287,9 @@ pub fn schedule_wake(when: NaiveDateTime) -> Result<(), String> {
     }
 }
 
-/// Handle `vector://done|snooze/<task_id>` and `vector://open` (best-effort).
-/// Reminder snooze may carry `?m=10` or `?m=60`; bare snooze means 60 minutes.
-/// Unknown `?m=` values are rejected.
+/// Handle `vector://done|snooze/<task_id>?t=<token>` and `vector://open` (best-effort).
+/// Reminder snooze may carry `m=10` or `m=60`; bare snooze means 60 minutes.
+/// Unknown query keys and missing/short tokens are rejected.
 pub fn parse_uri(uri: &str) -> Option<UriAction> {
     let rest = uri.strip_prefix("vector://")?;
     let rest = rest.trim_end_matches('/');
@@ -287,43 +299,79 @@ pub fn parse_uri(uri: &str) -> Option<UriAction> {
     let (kind, rest) = rest.split_once('/')?;
     match kind {
         "done" => {
-            let id: i64 = rest.parse().ok()?;
-            Some(UriAction::Done(id))
+            let (id_part, query) = split_query(rest);
+            let id: i64 = id_part.parse().ok()?;
+            let token = parse_action_query(query, false)?;
+            Some(UriAction::Done { id, token })
         }
         "snooze" => {
-            let (id_part, minutes) = match rest.split_once('?') {
-                None => (rest, 60_i64),
-                Some((id_part, query)) => {
-                    let mut m: Option<i64> = None;
-                    for pair in query.split('&') {
-                        let (k, v) = pair.split_once('=')?;
-                        if k == "m" {
-                            let mins: i64 = v.parse().ok()?;
-                            if mins != 10 && mins != 60 {
-                                return None;
-                            }
-                            m = Some(mins);
-                        } else {
-                            return None;
-                        }
-                    }
-                    (id_part, m?)
-                }
-            };
+            let (id_part, query) = split_query(rest);
+            let minutes = parse_snooze_minutes(query)?;
+            let token = parse_action_query(query, true)?;
             let id: i64 = id_part.parse().ok()?;
-            Some(UriAction::Snooze { id, minutes })
+            Some(UriAction::Snooze { id, minutes, token })
         }
         "open" => Some(UriAction::Open),
         _ => None,
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+fn split_query(rest: &str) -> (&str, Option<&str>) {
+    match rest.split_once('?') {
+        None => (rest, None),
+        Some((id, query)) => (id, Some(query)),
+    }
+}
+
+fn parse_snooze_minutes(query: Option<&str>) -> Option<i64> {
+    let Some(query) = query else { return Some(60) };
+    let mut m: Option<i64> = None;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=')?;
+        if k == "m" {
+            let mins: i64 = v.parse().ok()?;
+            if mins != 10 && mins != 60 {
+                return None;
+            }
+            m = Some(mins);
+        } else if k != "t" {
+            return None;
+        }
+    }
+    Some(m.unwrap_or(60))
+}
+
+fn parse_action_query(query: Option<&str>, snooze: bool) -> Option<String> {
+    let query = query?;
+    let mut token: Option<String> = None;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=')?;
+        if k == "t" {
+            if !token_ok(v) {
+                return None;
+            }
+            token = Some(v.to_string());
+        } else if !(snooze && k == "m") {
+            return None;
+        }
+    }
+    token
+}
+
+fn token_ok(token: &str) -> bool {
+    token.len() == 32 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UriAction {
-    Done(i64),
+    Done {
+        id: i64,
+        token: String,
+    },
     Snooze {
         id: i64,
         minutes: i64,
+        token: String,
     },
     /// Open / focus the GUI (toast body click).
     Open,
@@ -381,21 +429,22 @@ fn show_winrt_toast(title: &str, body: &str, buttons: ToastButtons, tag: Option<
     let title = toast_xml_escape(title);
     let body = toast_xml_escape(body);
     let actions = match buttons {
-        ToastButtons::Due(id) => format!(
+        ToastButtons::Due { id, done, snooze } if !done.is_empty() && !snooze.is_empty() => format!(
             r#"
   <actions>
-    <action content="Done" activationType="protocol" arguments="vector://done/{id}"/>
-    <action content="Snooze 1h" activationType="protocol" arguments="vector://snooze/{id}"/>
+    <action content="Done" activationType="protocol" arguments="vector://done/{id}?t={done}"/>
+    <action content="Snooze 1h" activationType="protocol" arguments="vector://snooze/{id}?t={snooze}"/>
   </actions>"#
         ),
-        ToastButtons::Reminder(id) => format!(
+        ToastButtons::Reminder { id, done, snooze } if !done.is_empty() && !snooze.is_empty() => format!(
             r#"
   <actions>
-    <action content="Done" activationType="protocol" arguments="vector://done/{id}"/>
-    <action content="Snooze 10m" activationType="protocol" arguments="vector://snooze/{id}?m=10"/>
-    <action content="Snooze 1h" activationType="protocol" arguments="vector://snooze/{id}?m=60"/>
+    <action content="Done" activationType="protocol" arguments="vector://done/{id}?t={done}"/>
+    <action content="Snooze 10m" activationType="protocol" arguments="vector://snooze/{id}?m=10&amp;t={snooze}"/>
+    <action content="Snooze 1h" activationType="protocol" arguments="vector://snooze/{id}?m=60&amp;t={snooze}"/>
   </actions>"#
         ),
+        ToastButtons::Due { .. } | ToastButtons::Reminder { .. } => String::new(),
         ToastButtons::None => String::new(),
     };
     // Body click opens the app; only the Done / Snooze buttons mutate the task.
@@ -453,13 +502,28 @@ mod tests {
 
     #[test]
     fn parse_uri_done_snooze_and_open() {
-        assert_eq!(parse_uri("vector://done/42"), Some(UriAction::Done(42)));
-        assert_eq!(parse_uri("vector://snooze/7"), Some(UriAction::Snooze { id: 7, minutes: 60 }));
-        assert_eq!(parse_uri("vector://snooze/7?m=10"), Some(UriAction::Snooze { id: 7, minutes: 10 }));
-        assert_eq!(parse_uri("vector://snooze/7?m=60"), Some(UriAction::Snooze { id: 7, minutes: 60 }));
-        assert_eq!(parse_uri("vector://snooze/7?m=15"), None);
-        assert_eq!(parse_uri("vector://snooze/7?m=abc"), None);
-        assert_eq!(parse_uri("vector://snooze/7?x=1"), None);
+        let tok = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            parse_uri(&format!("vector://done/42?t={tok}")),
+            Some(UriAction::Done { id: 42, token: tok.into() })
+        );
+        assert_eq!(
+            parse_uri(&format!("vector://snooze/7?t={tok}")),
+            Some(UriAction::Snooze { id: 7, minutes: 60, token: tok.into() })
+        );
+        assert_eq!(
+            parse_uri(&format!("vector://snooze/7?m=10&t={tok}")),
+            Some(UriAction::Snooze { id: 7, minutes: 10, token: tok.into() })
+        );
+        assert_eq!(
+            parse_uri(&format!("vector://snooze/7?m=60&t={tok}")),
+            Some(UriAction::Snooze { id: 7, minutes: 60, token: tok.into() })
+        );
+        assert_eq!(parse_uri("vector://done/42"), None);
+        assert_eq!(parse_uri("vector://snooze/7"), None);
+        assert_eq!(parse_uri(&format!("vector://snooze/7?m=15&t={tok}")), None);
+        assert_eq!(parse_uri(&format!("vector://snooze/7?m=abc&t={tok}")), None);
+        assert_eq!(parse_uri(&format!("vector://snooze/7?x=1&t={tok}")), None);
         assert_eq!(parse_uri("vector://open"), Some(UriAction::Open));
         assert_eq!(parse_uri("vector://open/"), Some(UriAction::Open));
         assert_eq!(parse_uri("vector://"), Some(UriAction::Open));

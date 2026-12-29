@@ -75,7 +75,12 @@ pub fn tag_is_prerelease(tag: &str) -> bool {
 
 /// Prefer API `html_url` only when it stays on this repo's Releases pages; otherwise the tag page.
 pub fn release_page_url(tag: &str, html_url: &str) -> String {
-    let fallback = format!("https://github.com/utdady/vector/releases/tag/{tag}");
+    let safe_tag: String = tag.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).collect();
+    let fallback = if safe_tag.is_empty() {
+        "https://github.com/utdady/vector/releases".into()
+    } else {
+        format!("https://github.com/utdady/vector/releases/tag/{safe_tag}")
+    };
     let lower = html_url.to_ascii_lowercase();
     if html_url.starts_with(RELEASE_URL_PREFIX) && !html_url.contains("..") && !lower.contains("%2e") {
         html_url.to_string()
@@ -203,6 +208,10 @@ mod tests {
         assert_eq!(release_page_url("v0.1.19", "https://github.com/utdady/vector/releases/../evil"), ok);
         assert_eq!(release_page_url("v0.1.19", "https://github.com/utdady/vector/releases/%2e%2e/evil"), ok);
         assert_eq!(release_page_url("v0.1.19", ""), ok);
+        assert_eq!(
+            release_page_url("v0.1.19/../../evil", "https://evil.example/phish"),
+            "https://github.com/utdady/vector/releases/tag/v0.1.19....evil"
+        );
     }
 
     #[test]

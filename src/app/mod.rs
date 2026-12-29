@@ -1176,10 +1176,8 @@ impl eframe::App for App {
         } else if let Overlay::Details(st) = &self.overlay {
             let _ = self.db.set_task_notes(st.task_id, &st.notes);
             let normalized = crate::quickadd::normalize_tags(&st.tags);
-            let _ = self
-                .db
-                .conn
-                .execute("UPDATE tasks SET tags=?1 WHERE id=?2", rusqlite::params![normalized, st.task_id]);
+            let _ =
+                self.db.conn.execute("UPDATE tasks SET tags=?1 WHERE id=?2", rusqlite::params![normalized, st.task_id]);
         }
     }
 

@@ -42,6 +42,7 @@ fn append_crash_report(path: &Path, body: &str) {
         }
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
         f.write_all(body.as_bytes())?;
+        db::restrict_private_file(path);
         Ok(())
     })();
 }
@@ -293,7 +294,7 @@ fn run_handoff(out: Option<&std::path::Path>) -> Result<(), String> {
 /// Headless template import (`vector --import file.json`), used by bench/scale.ps1.
 /// Honors `VECTOR_DATA_DIR` so it can seed a throwaway database.
 fn import_file(db: &mut Db, path: &std::path::Path) -> Result<(String, Vec<String>), String> {
-    let json = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let json = db::read_text_capped(path, db::MAX_IMPORT_BYTES)?;
     let t = template::parse(&json)?;
     let p = template::import(db, &t)?;
     Ok((format!("imported: {} goals, {} tasks, warnings={}", p.goals, p.tasks, p.warnings.len()), p.warnings))
@@ -392,22 +393,23 @@ fn main() -> eframe::Result {
             cli_stderr_line("usage: vector --import-todo <list.json>");
             return Ok(());
         }
-        let result = match (std::fs::read_to_string(path), Db::open_default_cli()) {
-            (Ok(json), Ok(mut db)) => mstodo::import_list_json(&mut db, &json).map(|r| {
-                cli_stdout(&format!(
-                    "--import-todo: created={} preserved={} skipped={} warnings={}\n",
-                    r.created,
-                    r.preserved,
-                    r.skipped.len(),
-                    r.warnings.len()
-                ));
-                for w in &r.warnings {
-                    cli_stderr_line(&format!("--import-todo warning: {w}"));
-                }
-            }),
-            (Err(e), _) => Err(format!("read failed: {e}")),
-            (_, Err(e)) => Err(format!("db open failed: {e}")),
-        };
+        let result =
+            match (db::read_text_capped(std::path::Path::new(path), db::MAX_IMPORT_BYTES), Db::open_default_cli()) {
+                (Ok(json), Ok(mut db)) => mstodo::import_list_json(&mut db, &json).map(|r| {
+                    cli_stdout(&format!(
+                        "--import-todo: created={} preserved={} skipped={} warnings={}\n",
+                        r.created,
+                        r.preserved,
+                        r.skipped.len(),
+                        r.warnings.len()
+                    ));
+                    for w in &r.warnings {
+                        cli_stderr_line(&format!("--import-todo warning: {w}"));
+                    }
+                }),
+                (Err(e), _) => Err(format!("read failed: {e}")),
+                (_, Err(e)) => Err(format!("db open failed: {e}")),
+            };
         return match result {
             Ok(()) => Ok(()),
             Err(e) => {
@@ -530,8 +532,14 @@ fn run_notify_once() {
             for n in &reminders {
                 let Some(id) = n.subject_id else { continue };
                 let Some(ref_key) = n.ref_key.as_deref() else { continue };
-                if db.claim_reminder(id, ref_key, &fire).unwrap_or(false) && toast::show(n).is_err() {
-                    let _ = db.release_reminder_claim(id, ref_key);
+                if db.claim_reminder(id, ref_key, &fire).unwrap_or(false) {
+                    let tokens = db.reminder_action_tokens(id, ref_key).ok().flatten();
+                    let shown = tokens.as_ref().is_some_and(|(done, snooze)| {
+                        toast::show_with_tokens(n, None, Some(done), Some(snooze)).is_ok()
+                    });
+                    if !shown {
+                        let _ = db.release_reminder_claim(id, ref_key);
+                    }
                 }
             }
         }
@@ -551,8 +559,10 @@ fn run_notify_once() {
     let input = plan_input_from_db(&db, today, shown, false, false);
     let notes = notify::plan(&input, now, &settings);
     for n in &notes {
-        let _ = toast::show(n);
-        let _ = db.log_notification(n.kind, n.subject_id, &fire, "shown");
+        let done = n.subject_id.and_then(|_| db.new_toast_token().ok());
+        let snooze = n.subject_id.and_then(|_| db.new_toast_token().ok());
+        let _ = db.log_notification_tokens(n.kind, n.subject_id, &fire, "shown", done.as_deref(), snooze.as_deref());
+        let _ = toast::show_with_tokens(n, None, done.as_deref(), snooze.as_deref());
     }
 }
 
@@ -652,7 +662,19 @@ fn run_notify_test(mode: &str) {
         ref_key: remind_at,
         score: 0,
     };
-    match toast::show_with_tag(&n, Some(toast::TOAST_TEST_TAG)) {
+    let done = if count == 1 { db.new_toast_token().ok() } else { None };
+    let snooze = if count == 1 { db.new_toast_token().ok() } else { None };
+    if count == 1 {
+        let _ = db.log_notification_tokens(
+            kind,
+            Some(id),
+            &wall.format("%Y-%m-%dT%H:%M:%S").to_string(),
+            "shown",
+            done.as_deref(),
+            snooze.as_deref(),
+        );
+    }
+    match toast::show_with_tokens(&n, Some(toast::TOAST_TEST_TAG), done.as_deref(), snooze.as_deref()) {
         Ok(()) => {
             println!("--notify-test {mode}: showed toast for task id(s)={ids:?}");
             if count > 1 {
@@ -706,7 +728,10 @@ fn run_uri(uri: &str) {
     match action {
         // Open is handled in main by falling through to the GUI.
         toast::UriAction::Open => {}
-        toast::UriAction::Done(id) => {
+        toast::UriAction::Done { id, token } => {
+            if !db.consume_toast_token(id, &token, false).unwrap_or(false) {
+                return;
+            }
             // Stale Action Center button after delete: no-op, no log row.
             let Ok(Some(title)) = db.task_title(id) else { return };
             // Already completed: don't re-stamp done_at or append another done log.
@@ -731,7 +756,10 @@ fn run_uri(uri: &str) {
                 cleanup_notify_test_subject(&db, id);
             }
         }
-        toast::UriAction::Snooze { id, minutes } => {
+        toast::UriAction::Snooze { id, minutes, token } => {
+            if !db.consume_toast_token(id, &token, true).unwrap_or(false) {
+                return;
+            }
             let Ok(Some(title)) = db.task_title(id) else { return };
             let test = title.as_str() == toast::TOAST_TEST_TITLE;
             let until = (wall + chrono::Duration::minutes(minutes)).format("%Y-%m-%dT%H:%M:%S").to_string();

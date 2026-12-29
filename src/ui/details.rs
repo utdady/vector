@@ -47,10 +47,8 @@ pub fn on_close(app: &mut App, st: &mut DetailsState) {
     if normalized != st.saved_tags {
         st.tags = normalized.clone();
         st.saved_tags = normalized.clone();
-        if let Err(e) = app
-            .db
-            .conn
-            .execute("UPDATE tasks SET tags=?1 WHERE id=?2", rusqlite::params![normalized, st.task_id])
+        if let Err(e) =
+            app.db.conn.execute("UPDATE tasks SET tags=?1 WHERE id=?2", rusqlite::params![normalized, st.task_id])
         {
             app.error = Some(crate::db::format_db_error(e));
         } else {

@@ -1,7 +1,7 @@
 //! MCP stdio server (`vector mcp`): newline-delimited JSON-RPC over stdin/stdout.
 //! Tools wrap the same handlers as the agent CLI, plus read-only handoff.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 
 use chrono::Local;
 use serde_json::{json, Value};
@@ -28,12 +28,28 @@ pub fn parse_serve_args(args: &[String]) -> Result<bool, String> {
     }
 }
 
+/// Longest JSON-RPC line accepted from an MCP client.
+const MAX_MCP_LINE: usize = 1024 * 1024;
+
 /// Run until stdin EOF. Unknown argv after `mcp` is rejected.
 pub fn serve(args: &[String]) -> Result<(), String> {
     let read_only = parse_serve_args(args)?;
     let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
-        let line = line.map_err(|e| format!("stdin read: {e}"))?;
+    let mut reader = stdin.lock();
+    loop {
+        let mut buf = Vec::new();
+        let n = reader
+            .by_ref()
+            .take((MAX_MCP_LINE + 1) as u64)
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| format!("stdin read: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if buf.len() > MAX_MCP_LINE {
+            return Err(format!("MCP line exceeds {MAX_MCP_LINE} bytes"));
+        }
+        let line = String::from_utf8(buf).map_err(|e| format!("stdin utf-8: {e}"))?;
         if line.trim().is_empty() {
             continue;
         }
@@ -186,7 +202,7 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
         ),
         tool(
             "tasks_done",
-            "Mark open tasks done (vector tasks done). ids may be t:123 or 123. One batch write. Optional status note applied to every id.",
+            "Mark open tasks done (vector tasks done). ids may be t:123 or 123. One batch write; at most 30 ids per call; all or nothing. Optional status note applied to every id.",
             json!({
                 "type": "object",
                 "properties": {
@@ -217,7 +233,7 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
         ),
         tool(
             "habits_log",
-            "Log habits for a date, default today (vector habits log). Idempotent. Optional status note applied to every id.",
+            "Log habits for a date, default today (vector habits log). Idempotent; at most 30 ids per call; all or nothing. Optional status note applied to every id.",
             json!({
                 "type": "object",
                 "properties": {
@@ -235,7 +251,7 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
         ),
         tool(
             "reschedule_overdue",
-            "Move overdue one-off tasks to a date (vector tasks reschedule-overdue). Skips recurring instances and inactive goals.",
+            "Move overdue one-off tasks to a date (vector tasks reschedule-overdue). Skips recurring instances and inactive goals. Moves at most 100 tasks per call, oldest first, and reports each task's previous due date and how many remain.",
             json!({
                 "type": "object",
                 "properties": {
@@ -260,24 +276,53 @@ fn tool_defs(read_only: bool) -> Vec<Value> {
                 "additionalProperties": false
             }),
         ),
+        tool(
+            "daily_get",
+            "Read the daily log for a date, default today (vector daily get). Missing rows return empty fields. Read-only.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "date": { "type": "string", "description": "YYYY-MM-DD" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "daily_set",
+            "Merge fields into the daily log for a date, default today (vector daily set). Omitted fields stay unchanged. Empty strings clear text fields. Effort is an integer 0–100.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "date": { "type": "string", "description": "YYYY-MM-DD" },
+                    "effort": { "type": "integer", "description": "0–100" },
+                    "high": { "type": "string" },
+                    "low": { "type": "string" },
+                    "stress": { "type": "string" },
+                    "action": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        ),
     ];
     if read_only {
-        defs.retain(|t| matches!(t["name"].as_str(), Some("handoff" | "tasks_today" | "habits_week")));
+        defs.retain(|t| matches!(t["name"].as_str(), Some("handoff" | "tasks_today" | "habits_week" | "daily_get")));
     }
     defs
 }
 
-/// MCP tool annotations: lets clients auto-approve reads and confirm writes. Nothing here deletes.
+/// MCP tool annotations: lets clients auto-approve reads and confirm writes.
 fn tool_annotations(name: &str) -> Value {
     // task_done is not idempotent at the tool layer (already-done is an error); habit_log is.
     let (read_only, idempotent) = match name {
-        "handoff" | "tasks_today" | "habits_week" => (true, true),
+        "handoff" | "tasks_today" | "habits_week" | "daily_get" => (true, true),
         "habit_log" | "habits_log" => (false, true),
         _ => (false, false),
     };
+    // Per the MCP definition, destructive = overwrites existing data rather than only adding.
+    let destructive = name == "reschedule_overdue";
     json!({
         "readOnlyHint": read_only,
-        "destructiveHint": false,
+        "destructiveHint": destructive,
         "idempotentHint": idempotent,
         "openWorldHint": false
     })
@@ -292,17 +337,46 @@ fn tool(name: &str, description: &str, input_schema: Value) -> Value {
     })
 }
 
+fn known_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "handoff"
+            | "tasks_today"
+            | "habits_week"
+            | "daily_get"
+            | "task_done"
+            | "tasks_done"
+            | "task_add"
+            | "inbox_add"
+            | "habit_log"
+            | "habits_log"
+            | "reschedule_overdue"
+            | "metric_log"
+            | "daily_set"
+    )
+}
+
+fn is_read_tool(name: &str) -> bool {
+    matches!(name, "handoff" | "tasks_today" | "habits_week" | "daily_get")
+}
+
 fn call_tool(params: &Value, read_only: bool) -> Value {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
+    if name.is_empty() {
+        return tool_result("missing tool name".into(), true);
+    }
+    if !known_tool(name) {
+        return tool_result(format!("unknown tool: {name}"), true);
+    }
     // Enforced here too, so a client that calls a tool it was never shown cannot write.
-    if read_only && !matches!(name, "handoff" | "tasks_today" | "habits_week") {
+    if read_only && !is_read_tool(name) {
         return tool_result("vector mcp is running with --read-only; write tools are disabled".into(), true);
     }
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
     let result = match name {
-        "handoff" => handoff_text(),
-        "tasks_today" => cli::run(&["tasks".into(), "today".into()]),
-        "habits_week" => cli::run(&["habits".into(), "week".into()]),
+        "handoff" => reject_unknown_keys(&args, &[]).and_then(|_| handoff_text()),
+        "tasks_today" => tool_tasks_today(&args),
+        "habits_week" => tool_habits_week(&args),
         "task_done" => tool_task_done(&args),
         "tasks_done" => tool_tasks_done(&args),
         "task_add" => tool_task_add(&args),
@@ -311,8 +385,9 @@ fn call_tool(params: &Value, read_only: bool) -> Value {
         "habits_log" => tool_habits_log(&args),
         "reschedule_overdue" => tool_reschedule_overdue(&args),
         "metric_log" => tool_metric_log(&args),
-        "" => Err("missing tool name".into()),
-        other => Err(format!("unknown tool: {other}")),
+        "daily_get" => tool_daily_get(&args),
+        "daily_set" => tool_daily_set(&args),
+        _ => Err(format!("unknown tool: {name}")),
     };
     match result {
         Ok(text) => tool_result(text, false),
@@ -346,8 +421,41 @@ fn req_str(args: &Value, key: &str) -> Result<String, String> {
     }
 }
 
-fn opt_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key).and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty())
+fn opt_str(args: &Value, key: &str) -> Result<Option<String>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.is_empty() => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("invalid {key}")),
+    }
+}
+
+fn reject_unknown_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
+    let Some(obj) = args.as_object() else {
+        return Err("arguments must be an object".into());
+    };
+    for key in obj.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(format!("unknown argument {key:?}"));
+        }
+    }
+    Ok(())
+}
+
+fn parse_ids(raw: &[String], kind: cli::IdKind) -> Result<Vec<i64>, String> {
+    raw.iter().map(|id| cli::parse_id(id, kind)).collect()
+}
+
+fn opt_date(args: &Value, key: &str) -> Result<Option<chrono::NaiveDate>, String> {
+    match opt_str(args, key)? {
+        None => Ok(None),
+        Some(s) => s.parse().map(Some).map_err(|_| format!("{key} {s:?} is not YYYY-MM-DD")),
+    }
+}
+
+fn finish_write(out: cli::WriteResult) -> Result<String, String> {
+    cli::record_write(&out);
+    Ok(out.text)
 }
 
 fn req_ids(args: &Value, key: &str) -> Result<Vec<String>, String> {
@@ -368,80 +476,127 @@ fn req_ids(args: &Value, key: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn push_note(argv: &mut Vec<String>, args: &Value) {
-    if let Some(note) = opt_str(args, "note") {
-        argv.push("--note".into());
-        argv.push(note);
-    }
+fn tool_tasks_today(args: &Value) -> Result<String, String> {
+    reject_unknown_keys(args, &[])?;
+    cli::run(&["tasks".into(), "today".into()])
+}
+
+fn tool_habits_week(args: &Value) -> Result<String, String> {
+    reject_unknown_keys(args, &[])?;
+    cli::run(&["habits".into(), "week".into()])
 }
 
 fn tool_task_done(args: &Value) -> Result<String, String> {
-    let id = req_str(args, "id")?;
-    let mut argv = vec!["task".into(), "done".into(), id, "--json".into()];
-    push_note(&mut argv, args);
-    cli::run(&argv)
+    reject_unknown_keys(args, &["id", "note"])?;
+    let id = cli::parse_id(&req_str(args, "id")?, cli::IdKind::Task)?;
+    let note = opt_str(args, "note")?;
+    let db = cli::open_cli_write()?;
+    finish_write(cli::task_done(&db, id, note.as_deref(), true)?)
 }
 
 fn tool_tasks_done(args: &Value) -> Result<String, String> {
-    let ids = req_ids(args, "ids")?;
-    let mut argv = vec!["tasks".into(), "done".into()];
-    argv.extend(ids);
-    argv.push("--json".into());
-    push_note(&mut argv, args);
-    cli::run(&argv)
+    reject_unknown_keys(args, &["ids", "note"])?;
+    let ids = parse_ids(&req_ids(args, "ids")?, cli::IdKind::Task)?;
+    let note = opt_str(args, "note")?;
+    let db = cli::open_cli_write()?;
+    finish_write(cli::tasks_done(&db, &ids, note.as_deref(), true)?)
 }
 
 fn tool_habits_log(args: &Value) -> Result<String, String> {
-    let ids = req_ids(args, "ids")?;
-    let mut argv = vec!["habits".into(), "log".into()];
-    argv.extend(ids);
-    argv.push("--json".into());
-    if let Some(date) = opt_str(args, "date") {
-        argv.push("--date".into());
-        argv.push(date);
-    }
-    push_note(&mut argv, args);
-    cli::run(&argv)
+    reject_unknown_keys(args, &["ids", "date", "note"])?;
+    let ids = parse_ids(&req_ids(args, "ids")?, cli::IdKind::Habit)?;
+    let date = opt_date(args, "date")?.unwrap_or_else(|| Local::now().date_naive());
+    let note = opt_str(args, "note")?;
+    let db = cli::open_cli_write()?;
+    finish_write(cli::habits_log(&db, &ids, date, note.as_deref(), true)?)
 }
 
 fn tool_reschedule_overdue(args: &Value) -> Result<String, String> {
+    reject_unknown_keys(args, &["to_date"])?;
     let to = req_str(args, "to_date")?;
-    cli::run(&["tasks".into(), "reschedule-overdue".into(), "--to".into(), to, "--json".into()])
+    let to = to.parse().map_err(|_| format!("to_date {to:?} is not YYYY-MM-DD"))?;
+    let db = cli::open_cli_write()?;
+    finish_write(cli::reschedule_overdue(&db, to, true)?)
 }
 
 fn tool_task_add(args: &Value) -> Result<String, String> {
+    reject_unknown_keys(args, &["title", "goal", "due", "priority"])?;
     let title = req_str(args, "title")?;
-    let goal = req_str(args, "goal")?;
-    let mut argv = vec!["task".into(), "add".into(), "--title".into(), title, "--goal".into(), goal, "--json".into()];
-    if let Some(due) = opt_str(args, "due") {
-        argv.push("--due".into());
-        argv.push(due);
-    }
-    if let Some(priority) = opt_str(args, "priority") {
-        argv.push("--priority".into());
-        argv.push(priority);
-    }
-    cli::run(&argv)
+    let goal = cli::parse_id(&req_str(args, "goal")?, cli::IdKind::Goal)?;
+    let due = opt_str(args, "due")?;
+    let priority = opt_str(args, "priority")?.unwrap_or_else(|| "medium".into());
+    let db = cli::open_cli_write()?;
+    finish_write(cli::task_add_fields(&db, &title, Some(goal), due, &priority, false, true)?)
 }
 
 fn tool_inbox_add(args: &Value) -> Result<String, String> {
+    reject_unknown_keys(args, &["title"])?;
     let title = req_str(args, "title")?;
-    cli::run(&["inbox".into(), "add".into(), "--title".into(), title, "--json".into()])
+    let db = cli::open_cli_write()?;
+    finish_write(cli::task_add_fields(&db, &title, None, None, "medium", true, true)?)
 }
 
 fn tool_habit_log(args: &Value) -> Result<String, String> {
-    let id = req_str(args, "id")?;
-    let mut argv = vec!["habit".into(), "log".into(), id, "--json".into()];
-    if let Some(date) = opt_str(args, "date") {
-        argv.push("--date".into());
-        argv.push(date);
+    reject_unknown_keys(args, &["id", "date", "note"])?;
+    let id = cli::parse_id(&req_str(args, "id")?, cli::IdKind::Habit)?;
+    let date = opt_date(args, "date")?.unwrap_or_else(|| Local::now().date_naive());
+    let note = opt_str(args, "note")?;
+    let db = cli::open_cli_write()?;
+    finish_write(cli::habit_log(&db, id, date, note.as_deref(), true)?)
+}
+
+fn tool_daily_get(args: &Value) -> Result<String, String> {
+    reject_unknown_keys(args, &["date"])?;
+    let date = opt_date(args, "date")?.unwrap_or_else(|| Local::now().date_naive());
+    let db = cli::open_cli_read()?;
+    cli::daily_get(&db, date, false)
+}
+
+/// Present string, including empty — empty clears the stored daily-log field.
+fn opt_present_str(args: &Value, key: &str) -> Result<Option<String>, String> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("invalid {key}")),
     }
-    push_note(&mut argv, args);
-    cli::run(&argv)
+}
+
+fn daily_text(args: &Value, key: &str) -> Result<Option<Option<String>>, String> {
+    match opt_present_str(args, key)? {
+        None => Ok(None),
+        Some(s) => Ok(Some(crate::db::cap_status_note(Some(&s)))),
+    }
+}
+
+fn tool_daily_set(args: &Value) -> Result<String, String> {
+    reject_unknown_keys(args, &["date", "effort", "high", "low", "stress", "action"])?;
+    let date = opt_date(args, "date")?.unwrap_or_else(|| Local::now().date_naive());
+    let effort = match args.get("effort") {
+        None => None,
+        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => n.as_i64(),
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            Some(s.trim().parse().map_err(|_| "invalid effort".to_string())?)
+        }
+        Some(_) => return Err("invalid effort".into()),
+    };
+    let db = cli::open_cli_write()?;
+    finish_write(cli::daily_set_fields(
+        &db,
+        cli::DailySet {
+            date,
+            effort,
+            high: daily_text(args, "high")?,
+            low: daily_text(args, "low")?,
+            stress: daily_text(args, "stress")?,
+            action: daily_text(args, "action")?,
+        },
+        true,
+    )?)
 }
 
 fn tool_metric_log(args: &Value) -> Result<String, String> {
-    let id = req_str(args, "id")?;
+    reject_unknown_keys(args, &["id", "value", "note", "date"])?;
+    let id = cli::parse_id(&req_str(args, "id")?, cli::IdKind::Metric)?;
     let value = args
         .get("value")
         .and_then(|v| {
@@ -451,16 +606,10 @@ fn tool_metric_log(args: &Value) -> Result<String, String> {
     if !value.is_finite() {
         return Err("metric value must be finite".into());
     }
-    let mut argv = vec!["metric".into(), "log".into(), id, value.to_string(), "--json".into()];
-    if let Some(note) = opt_str(args, "note") {
-        argv.push("--note".into());
-        argv.push(note);
-    }
-    if let Some(date) = opt_str(args, "date") {
-        argv.push("--date".into());
-        argv.push(date);
-    }
-    cli::run(&argv)
+    let note = opt_str(args, "note")?;
+    let date = opt_date(args, "date")?.unwrap_or_else(|| Local::now().date_naive());
+    let db = cli::open_cli_write()?;
+    finish_write(cli::metric_log(&db, id, date, value, note.as_deref(), true)?)
 }
 
 fn rpc_ok(id: Value, result: Value) -> Value {
@@ -540,6 +689,8 @@ mod tests {
         assert!(names.contains(&"habits_log"));
         assert!(names.contains(&"reschedule_overdue"));
         assert!(names.contains(&"metric_log"));
+        assert!(names.contains(&"daily_get"));
+        assert!(names.contains(&"daily_set"));
     }
 
     #[test]
@@ -548,6 +699,13 @@ mod tests {
         assert_eq!(v["result"]["isError"], true);
         let text = v["result"]["content"][0]["text"].as_str().unwrap_or("");
         assert!(text.contains("unknown tool"), "{text}");
+        let v = reply_ro(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nonexistent_tool","arguments":{}}}"#,
+        );
+        assert_eq!(v["result"]["isError"], true);
+        let text = v["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(text.contains("unknown tool"), "{text}");
+        assert!(!text.contains("read-only"), "{text}");
     }
 
     #[test]
@@ -555,7 +713,7 @@ mod tests {
         let v = reply_ro(r#"{"jsonrpc":"2.0","id":9,"method":"tools/list"}"#);
         let tools = v["result"]["tools"].as_array().expect("tools array");
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(names, vec!["handoff", "tasks_today", "habits_week"]);
+        assert_eq!(names, vec!["handoff", "tasks_today", "habits_week", "daily_get"]);
     }
 
     #[test]
@@ -573,6 +731,12 @@ mod tests {
         assert_eq!(v["result"]["isError"], true);
         let text = v["result"]["content"][0]["text"].as_str().unwrap_or("");
         assert!(text.contains("read-only"), "{text}");
+        let v = reply_ro(
+            r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"daily_set","arguments":{"effort":70}}}"#,
+        );
+        assert_eq!(v["result"]["isError"], true);
+        let text = v["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(text.contains("read-only"), "{text}");
     }
 
     #[test]
@@ -583,23 +747,21 @@ mod tests {
         assert_eq!(by("handoff")["annotations"]["readOnlyHint"], true);
         assert_eq!(by("tasks_today")["annotations"]["readOnlyHint"], true);
         assert_eq!(by("habits_week")["annotations"]["readOnlyHint"], true);
-        for n in [
-            "task_done",
-            "tasks_done",
-            "task_add",
-            "inbox_add",
-            "habit_log",
-            "habits_log",
-            "reschedule_overdue",
-            "metric_log",
-        ] {
+        assert_eq!(by("daily_get")["annotations"]["readOnlyHint"], true);
+        assert_eq!(by("daily_get")["annotations"]["idempotentHint"], true);
+        for n in
+            ["task_done", "tasks_done", "task_add", "inbox_add", "habit_log", "habits_log", "metric_log", "daily_set"]
+        {
             assert_eq!(by(n)["annotations"]["readOnlyHint"], false, "{n}");
             assert_eq!(by(n)["annotations"]["destructiveHint"], false, "{n}");
         }
+        assert_eq!(by("reschedule_overdue")["annotations"]["readOnlyHint"], false);
+        assert_eq!(by("reschedule_overdue")["annotations"]["destructiveHint"], true);
         assert_eq!(by("habit_log")["annotations"]["idempotentHint"], true);
         assert_eq!(by("habits_log")["annotations"]["idempotentHint"], true);
         assert_eq!(by("task_done")["annotations"]["idempotentHint"], false);
         assert_eq!(by("metric_log")["annotations"]["idempotentHint"], false);
+        assert_eq!(by("daily_set")["annotations"]["idempotentHint"], false);
     }
 
     #[test]
@@ -646,11 +808,57 @@ mod tests {
         assert_eq!(req_str(&args, "id").unwrap(), "102");
         assert_eq!(req_str(&args, "goal").unwrap(), "1");
         assert!(req_str(&args, "missing").is_err());
-        assert_eq!(opt_str(&args, "due").as_deref(), Some("2026-01-01"));
-        assert_eq!(opt_str(&args, "empty"), None);
+        assert_eq!(opt_str(&args, "due").unwrap().as_deref(), Some("2026-01-01"));
+        assert_eq!(opt_str(&args, "empty").unwrap(), None);
+        assert!(opt_str(&json!({"note": 123}), "note").is_err());
+        assert_eq!(opt_present_str(&args, "empty").unwrap().as_deref(), Some(""));
+        assert_eq!(opt_present_str(&args, "missing").unwrap(), None);
+        assert!(opt_present_str(&json!({"high": 1}), "high").is_err());
         let ids = req_ids(&json!({"ids": ["t:2", 3]}), "ids").unwrap();
         assert_eq!(ids, vec!["t:2".to_string(), "3".to_string()]);
         assert!(req_ids(&json!({}), "ids").is_err());
         assert!(req_ids(&json!({"ids": []}), "ids").is_err());
+        assert!(reject_unknown_keys(&json!({"title": "x", "notes": "typo"}), &["title"]).is_err());
+    }
+
+    #[test]
+    fn inbox_add_accepts_dash_prefixed_title_and_rejects_unknown_keys() {
+        let _guard = crate::db::DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("vector_mcp_dash_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let prev = std::env::var_os("VECTOR_DATA_DIR");
+        std::env::set_var("VECTOR_DATA_DIR", &dir);
+        let restore = || match &prev {
+            Some(v) => std::env::set_var("VECTOR_DATA_DIR", v),
+            None => std::env::remove_var("VECTOR_DATA_DIR"),
+        };
+        let result = std::panic::catch_unwind(|| {
+            let extra = reply_of(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"inbox_add","arguments":{"title":"MCP task","extra_typo_field":"ignored?"}}}"#,
+            );
+            assert_eq!(extra["result"]["isError"], true);
+            let text = extra["result"]["content"][0]["text"].as_str().unwrap_or("");
+            assert!(text.contains("unknown argument"), "{text}");
+            let bad_note = reply_of(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inbox_add","arguments":{"title":"ok","note":123}}}"#,
+            );
+            assert_eq!(bad_note["result"]["isError"], true);
+            let v = reply_of(
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"inbox_add","arguments":{"title":"- bullet mcp task"}}}"#,
+            );
+            assert_eq!(v["result"]["isError"], false, "{}", v["result"]["content"][0]["text"]);
+            let text = v["result"]["content"][0]["text"].as_str().unwrap_or("");
+            assert!(text.contains("- bullet mcp task"), "{text}");
+            let json_title = reply_of(
+                r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"inbox_add","arguments":{"title":"--json"}}}"#,
+            );
+            assert_eq!(json_title["result"]["isError"], false, "{}", json_title["result"]["content"][0]["text"]);
+        });
+        restore();
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(p) = result {
+            std::panic::resume_unwind(p);
+        }
     }
 }

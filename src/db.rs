@@ -18,6 +18,10 @@ pub const BUSY_MS_GUI: u64 = 500;
 /// CLI / `--notify` / `--import` can wait longer without a visible freeze.
 pub const BUSY_MS_CLI: u64 = 5000;
 
+fn new_toast_token(conn: &Connection) -> rusqlite::Result<String> {
+    conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))
+}
+
 /// Map rusqlite errors for the footer: busy → clear retry hint.
 pub fn format_db_error(e: rusqlite::Error) -> String {
     match &e {
@@ -341,8 +345,26 @@ ALTER TABLE habit_logs ADD COLUMN note TEXT;
 ALTER TABLE tasks ADD COLUMN agent_note TEXT;
 ";
 
+/// Single-use token on a shown toast so `vector://done|snooze` cannot fire from a guessed id.
+const SCHEMA_V17: &str = "
+ALTER TABLE notification_log ADD COLUMN token TEXT;
+CREATE INDEX idx_notification_log_token ON notification_log(subject_id, token) WHERE token IS NOT NULL;
+";
+
+/// Separate snooze token so a Done click cannot reuse the Snooze secret, and vice versa.
+const SCHEMA_V18: &str = "
+ALTER TABLE notification_log ADD COLUMN snooze_token TEXT;
+CREATE INDEX idx_notification_log_snooze_token ON notification_log(subject_id, snooze_token) WHERE snooze_token IS NOT NULL;
+";
+
+/// Shown toast tokens stop working after this many hours.
+pub const TOAST_TOKEN_TTL_HOURS: i64 = 24 * 7;
+
 /// The newest schema version this build can open.
-const LATEST_VERSION: i64 = 16;
+const LATEST_VERSION: i64 = 18;
+
+/// Max import / To Do JSON file size accepted by the GUI and CLI.
+pub const MAX_IMPORT_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Max stored characters for habit-log / task-done status notes.
 pub const STATUS_NOTE_CHARS: usize = 300;
@@ -380,7 +402,9 @@ fn backup_before_migrating(conn: &Connection, version: i64) -> rusqlite::Result<
     if Path::new(&backup).exists() {
         return Ok(());
     }
-    conn.execute("VACUUM INTO ?1", [backup]).map(|_| ())
+    conn.execute("VACUUM INTO ?1", [backup.as_str()])?;
+    restrict_private_file(Path::new(&backup));
+    Ok(())
 }
 
 /// One-time named backup before the v8 tasks rebuild (`vector.db.pre-v8`).
@@ -390,7 +414,9 @@ fn backup_pre_v8(conn: &Connection) -> rusqlite::Result<()> {
     if Path::new(&backup).exists() {
         return Ok(());
     }
-    conn.execute("VACUUM INTO ?1", [backup]).map(|_| ())
+    conn.execute("VACUUM INTO ?1", [backup.as_str()])?;
+    restrict_private_file(Path::new(&backup));
+    Ok(())
 }
 
 /// Cap `s` at `max_bytes` without splitting a UTF-8 codepoint (byte slicing would panic).
@@ -417,10 +443,10 @@ pub fn backup_before_import(conn: &Connection) -> Result<(), String> {
         if std::path::Path::new(&backup).exists() {
             continue;
         }
-        return conn
-            .execute("VACUUM INTO ?1", [&backup])
-            .map(|_| ())
-            .map_err(|e| format!("Could not back up database before import: {e}"));
+        conn.execute("VACUUM INTO ?1", [&backup])
+            .map_err(|e| format!("Could not back up database before import: {e}"))?;
+        restrict_private_file(std::path::Path::new(&backup));
+        return Ok(());
     }
     Err("Could not back up database before import: too many backups in the same instant".into())
 }
@@ -436,23 +462,32 @@ pub const AGENT_WRITE_CAP: usize = 30;
 pub const AGENT_WRITE_WINDOW_SECS: i64 = 60;
 const AGENT_WRITE_TIMES_KEY: &str = "agent_write_times";
 
-/// Record one CLI/MCP mutation, or refuse it when the rolling cap is already full.
+/// Charge `n` CLI/MCP mutation slots, or refuse when the rolling cap cannot fit them.
 /// GUI writes do not call this. In-memory databases still count, so tests can cover the cap.
-pub fn reserve_agent_write(db: &Db) -> Result<(), String> {
-    reserve_agent_write_at(db, Utc::now().timestamp_millis())
+/// `n == 0` is a no-op.
+pub fn reserve_agent_writes(db: &Db, n: usize) -> Result<(), String> {
+    reserve_agent_writes_at(db, n, Utc::now().timestamp_millis())
 }
 
+#[cfg(test)]
 fn reserve_agent_write_at(db: &Db, now_ms: i64) -> Result<(), String> {
+    reserve_agent_writes_at(db, 1, now_ms)
+}
+
+fn reserve_agent_writes_at(db: &Db, n: usize, now_ms: i64) -> Result<(), String> {
+    if n == 0 {
+        return Ok(());
+    }
     let cutoff = now_ms - AGENT_WRITE_WINDOW_SECS * 1000;
     db.conn.execute_batch("BEGIN IMMEDIATE").map_err(format_db_error)?;
     let result = (|| {
         let raw = db.app_setting(AGENT_WRITE_TIMES_KEY).map_err(format_db_error)?;
         let mut times: Vec<i64> = raw.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
         times.retain(|t| *t > cutoff);
-        if times.len() >= AGENT_WRITE_CAP {
+        if times.len() + n > AGENT_WRITE_CAP {
             return Err(format!("agent write rate limit: {AGENT_WRITE_CAP} writes per {AGENT_WRITE_WINDOW_SECS}s"));
         }
-        times.push(now_ms);
+        times.extend(std::iter::repeat_n(now_ms, n));
         let json = serde_json::to_string(&times).map_err(|e| e.to_string())?;
         db.set_app_setting(AGENT_WRITE_TIMES_KEY, &json).map_err(format_db_error)?;
         Ok(())
@@ -473,6 +508,7 @@ pub fn backup_before_agent_write(conn: &Connection) -> Result<(), String> {
     let _ = db_path; // path existence implies on-disk; destination is under data_dir
     let dir = data_dir()?.join("backups");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create backups folder: {e}"))?;
+    restrict_private_dir(&dir);
 
     if agent_backup_recent(&dir, AGENT_BACKUP_COALESCE_SECS) {
         return Ok(());
@@ -489,6 +525,7 @@ pub fn backup_before_agent_write(conn: &Connection) -> Result<(), String> {
         let dest = backup.to_string_lossy();
         conn.execute("VACUUM INTO ?1", [dest.as_ref()])
             .map_err(|e| format!("Could not back up database before write: {e}"))?;
+        restrict_private_file(&backup);
         prune_agent_backups(&dir, AGENT_BACKUP_KEEP)?;
         return Ok(());
     }
@@ -579,7 +616,73 @@ pub fn data_dir_path() -> Result<PathBuf, String> {
 pub fn data_dir() -> Result<PathBuf, String> {
     let dir = data_dir_path()?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    restrict_private_dir(&dir);
+    restrict_existing_private_files(&dir);
     Ok(dir)
+}
+
+/// Owner-only directory on Unix (`0700`). No-op on Windows.
+pub fn restrict_private_dir(path: &Path) {
+    restrict_mode(path, 0o700);
+}
+
+/// Owner-only file on Unix (`0600`). No-op on Windows.
+pub fn restrict_private_file(path: &Path) {
+    restrict_mode(path, 0o600);
+}
+
+fn restrict_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+}
+
+fn restrict_db_sidecars(path: &Path) {
+    restrict_private_file(path);
+    restrict_private_file(&PathBuf::from(format!("{}-wal", path.display())));
+    restrict_private_file(&PathBuf::from(format!("{}-shm", path.display())));
+}
+
+fn restrict_existing_private_files(dir: &Path) {
+    for name in ["vector.db", "vector.db-wal", "vector.db-shm", "vector.events", "crash.log", "sessions.log"] {
+        let path = dir.join(name);
+        if path.exists() {
+            restrict_private_file(&path);
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("vector.db.bak-") || name == "vector.db.pre-v8" {
+                restrict_private_file(&e.path());
+            }
+        }
+    }
+    let backups = dir.join("backups");
+    if backups.is_dir() {
+        restrict_private_dir(&backups);
+        if let Ok(rd) = std::fs::read_dir(&backups) {
+            for e in rd.flatten() {
+                restrict_private_file(&e.path());
+            }
+        }
+    }
+}
+
+/// Read a UTF-8 file only when it is at most `max` bytes.
+pub fn read_text_capped(path: &Path, max: u64) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if meta.len() > max {
+        return Err(format!("{} is larger than {max} bytes", path.display()));
+    }
+    std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
 /// Whether HKCU protocol/AUMID registration and Task Scheduler wakes are allowed.
@@ -661,11 +764,18 @@ impl Db {
                 path.display()
             ));
         }
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
         let conn = Connection::open_with_flags(path, flags).map_err(|e| e.to_string())?;
         conn.busy_timeout(std::time::Duration::from_millis(BUSY_MS_CLI)).map_err(|e| e.to_string())?;
         let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        // First read can create -wal/-shm; tighten those and any existing events/backups even if
+        // this build then refuses the schema.
+        if let Some(parent) = path.parent() {
+            restrict_private_dir(parent);
+            restrict_existing_private_files(parent);
+        }
+        restrict_db_sidecars(path);
         if version < LATEST_VERSION {
             return Err(format!(
                 "database schema v{version} is too old (need v{LATEST_VERSION}); open the Vector app once to migrate"
@@ -769,6 +879,33 @@ impl Db {
         }
         if version < 16 {
             conn.execute_batch(&format!("BEGIN; {SCHEMA_V16} PRAGMA user_version=16; COMMIT;"))?;
+        }
+        if version < 17 {
+            let has_token: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('notification_log') WHERE name='token'",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_token == 0 {
+                conn.execute_batch(&format!("BEGIN; {SCHEMA_V17} PRAGMA user_version=17; COMMIT;"))?;
+            } else {
+                conn.execute_batch("PRAGMA user_version=17;")?;
+            }
+        }
+        if version < 18 {
+            let has_snooze: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('notification_log') WHERE name='snooze_token'",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_snooze == 0 {
+                conn.execute_batch(&format!("BEGIN; {SCHEMA_V18} PRAGMA user_version=18; COMMIT;"))?;
+            } else {
+                conn.execute_batch("PRAGMA user_version=18;")?;
+            }
+        }
+        if let Some(path) = conn.path().filter(|p| !p.is_empty()) {
+            restrict_db_sidecars(Path::new(path));
         }
         Ok(Db { conn })
     }
@@ -1470,12 +1607,30 @@ impl Db {
     }
 
     pub fn claim_reminder(&self, task_id: i64, remind_at: &str, now: &str) -> rusqlite::Result<bool> {
+        let token = new_toast_token(&self.conn)?;
+        let snooze_token = new_toast_token(&self.conn)?;
         let n = self.conn.execute(
-            "INSERT OR IGNORE INTO notification_log (kind, subject_id, fire_at, shown_at, action, ref)
-             VALUES ('reminder', ?1, ?2, ?2, 'shown', ?3)",
-            params![task_id, now, remind_at],
+            "INSERT OR IGNORE INTO notification_log (kind, subject_id, fire_at, shown_at, action, ref, token, snooze_token)
+             VALUES ('reminder', ?1, ?2, ?2, 'shown', ?3, ?4, ?5)",
+            params![task_id, now, remind_at, token, snooze_token],
         )?;
         Ok(n == 1)
+    }
+
+    /// Done and snooze tokens stored on the latest shown reminder claim for this task.
+    pub fn reminder_action_tokens(&self, task_id: i64, remind_at: &str) -> rusqlite::Result<Option<(String, String)>> {
+        self.conn
+            .query_row(
+                "SELECT token, snooze_token FROM notification_log
+                 WHERE kind='reminder' AND subject_id=?1 AND ref=?2 AND action='shown'",
+                params![task_id, remind_at],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()
+            .map(|row| match row {
+                Some((Some(done), Some(snooze))) => Some((done, snooze)),
+                _ => None,
+            })
     }
 
     pub fn release_reminder_claim(&self, task_id: i64, remind_at: &str) -> rusqlite::Result<()> {
@@ -2041,12 +2196,55 @@ impl Db {
         fire_at: &str,
         action: &str,
     ) -> rusqlite::Result<()> {
+        self.log_notification_token(kind, subject_id, fire_at, action, None)
+    }
+
+    pub fn log_notification_token(
+        &self,
+        kind: crate::notify::Kind,
+        subject_id: Option<i64>,
+        fire_at: &str,
+        action: &str,
+        token: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        self.log_notification_tokens(kind, subject_id, fire_at, action, token, None)
+    }
+
+    pub fn log_notification_tokens(
+        &self,
+        kind: crate::notify::Kind,
+        subject_id: Option<i64>,
+        fire_at: &str,
+        action: &str,
+        token: Option<&str>,
+        snooze_token: Option<&str>,
+    ) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO notification_log (kind, subject_id, fire_at, shown_at, action)
-             VALUES (?1, ?2, ?3, ?3, ?4)",
-            params![kind.as_str(), subject_id, fire_at, action],
+            "INSERT INTO notification_log (kind, subject_id, fire_at, shown_at, action, token, snooze_token)
+             VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6)",
+            params![kind.as_str(), subject_id, fire_at, action, token, snooze_token],
         )?;
         Ok(())
+    }
+
+    pub fn new_toast_token(&self) -> rusqlite::Result<String> {
+        new_toast_token(&self.conn)
+    }
+
+    /// True when `token` matches an unconsumed, unexpired shown toast action. Clears both tokens.
+    pub fn consume_toast_token(&self, subject_id: i64, token: &str, snooze: bool) -> rusqlite::Result<bool> {
+        let cutoff = (chrono::Local::now().naive_local() - chrono::Duration::hours(TOAST_TOKEN_TTL_HOURS))
+            .format("%Y-%m-%dT%H:%M:%S")
+            .to_string();
+        let sql = if snooze {
+            "UPDATE notification_log SET token=NULL, snooze_token=NULL
+             WHERE subject_id=?1 AND snooze_token=?2 AND action='shown' AND shown_at>=?3"
+        } else {
+            "UPDATE notification_log SET token=NULL, snooze_token=NULL
+             WHERE subject_id=?1 AND token=?2 AND action='shown' AND shown_at>=?3"
+        };
+        let n = self.conn.execute(sql, params![subject_id, token, cutoff])?;
+        Ok(n > 0)
     }
 
     /// Drop log rows for a subject (used when `--notify-test` deletes its throwaway task).
@@ -2659,7 +2857,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 16);
+        assert_eq!(v, LATEST_VERSION);
         let g = db.add_goal("G", "Health", 30).unwrap();
         db.conn.execute("INSERT INTO habits (goal_id,name,target_per_week) VALUES (?1,'Walk',3)", [g]).unwrap();
         let h = db.conn.last_insert_rowid();
@@ -2686,6 +2884,86 @@ mod tests {
         let err = reserve_agent_write_at(&db, start + AGENT_WRITE_CAP as i64).unwrap_err();
         assert!(err.contains("rate limit"), "{err}");
         reserve_agent_write_at(&db, start + AGENT_WRITE_WINDOW_SECS * 1000 + 1).unwrap();
+    }
+
+    #[test]
+    fn agent_write_cap_charges_each_requested_slot() {
+        let db = Db::open_in_memory().unwrap();
+        reserve_agent_writes(&db, 28).unwrap();
+        reserve_agent_writes(&db, 2).unwrap();
+        let err = reserve_agent_writes(&db, 1).unwrap_err();
+        assert!(err.contains("rate limit"), "{err}");
+        let db = Db::open_in_memory().unwrap();
+        let err = reserve_agent_writes(&db, AGENT_WRITE_CAP + 1).unwrap_err();
+        assert!(err.contains("rate limit"), "{err}");
+    }
+
+    #[test]
+    fn toast_token_is_single_use() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db.add_task(&NewTask { title: "due".into(), ..Default::default() }).unwrap();
+        let token = db.new_toast_token().unwrap();
+        let snooze = db.new_toast_token().unwrap();
+        let shown = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        db.log_notification_tokens(
+            crate::notify::Kind::DueTask,
+            Some(id),
+            &shown,
+            "shown",
+            Some(&token),
+            Some(&snooze),
+        )
+        .unwrap();
+        assert!(!db.consume_toast_token(id, "deadbeef", false).unwrap());
+        assert!(!db.consume_toast_token(id, &snooze, false).unwrap());
+        assert!(db.consume_toast_token(id, &token, false).unwrap());
+        assert!(!db.consume_toast_token(id, &token, false).unwrap());
+        assert!(!db.consume_toast_token(id, &snooze, true).unwrap());
+    }
+
+    #[test]
+    fn toast_token_expires_after_ttl() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db.add_task(&NewTask { title: "due".into(), ..Default::default() }).unwrap();
+        let token = db.new_toast_token().unwrap();
+        let shown = (chrono::Local::now().naive_local() - chrono::Duration::hours(TOAST_TOKEN_TTL_HOURS + 1))
+            .format("%Y-%m-%dT%H:%M:%S")
+            .to_string();
+        db.log_notification_token(crate::notify::Kind::DueTask, Some(id), &shown, "shown", Some(&token)).unwrap();
+        assert!(!db.consume_toast_token(id, &token, false).unwrap());
+    }
+
+    #[test]
+    fn migrates_v17_to_v18_snooze_token() {
+        let path = std::env::temp_dir().join(format!("vector_v17_to_v18_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let db = Db::open(&path).unwrap();
+            db.conn
+                .execute_batch(
+                    "DROP INDEX IF EXISTS idx_notification_log_snooze_token;
+                     ALTER TABLE notification_log DROP COLUMN snooze_token;
+                     PRAGMA user_version=17;",
+                )
+                .unwrap();
+            drop(db);
+        }
+        let db = Db::open(&path).unwrap();
+        let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, LATEST_VERSION);
+        let n: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('notification_log') WHERE name='snooze_token'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     }
 
     #[test]

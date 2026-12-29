@@ -308,7 +308,7 @@ fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
 fn pick(app: &mut App) {
     let Some(path) = rfd::FileDialog::new().add_filter("Template", &["json"]).pick_file() else { return };
     let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-    let result = std::fs::read_to_string(&path)
+    let result = crate::db::read_text_capped(&path, crate::db::MAX_IMPORT_BYTES)
         .map_err(|e| format!("Could not read {name}: {e}"))
         .and_then(|json| template::parse(&json))
         .and_then(|t| template::validate(&t).map(|_| t))
@@ -363,7 +363,7 @@ fn pick_todo(app: &mut App) {
         return;
     };
     let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-    let result = std::fs::read_to_string(&path)
+    let result = crate::db::read_text_capped(&path, crate::db::MAX_IMPORT_BYTES)
         .map_err(|e| format!("Could not read {name}: {e}"))
         .and_then(|json| crate::mstodo::import_list_json(&mut app.db, &json));
     app.data.status = Some(match result {

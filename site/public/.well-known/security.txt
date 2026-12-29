@@ -1,0 +1,4 @@
+Contact: https://github.com/utdady/vector/security/advisories/new
+Preferred-Languages: en
+Canonical: https://vector.utdady.workers.dev/.well-known/security.txt
+Expires: 2027-12-29T00:00:00.000Z

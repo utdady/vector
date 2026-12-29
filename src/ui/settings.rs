@@ -89,9 +89,11 @@ fn show_preferences(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
         });
         ui.horizontal(|ui| {
             ui.label(RichText::new("Quiet").size(12.0).color(theme::TEXT_2));
-            let a = ui.add(egui::TextEdit::singleline(&mut app.settings.quiet_start).desired_width(54.0).hint_text("22:00"));
+            let a = ui
+                .add(egui::TextEdit::singleline(&mut app.settings.quiet_start).desired_width(54.0).hint_text("22:00"));
             ui.label("–");
-            let b = ui.add(egui::TextEdit::singleline(&mut app.settings.quiet_end).desired_width(54.0).hint_text("07:00"));
+            let b =
+                ui.add(egui::TextEdit::singleline(&mut app.settings.quiet_end).desired_width(54.0).hint_text("07:00"));
             if a.changed() || b.changed() {
                 app.settings.quiet_err = None;
             }

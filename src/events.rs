@@ -27,7 +27,9 @@ fn append_cli_write(args: &[String], result: &str) -> Result<(), String> {
         f.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
         f.write_all(b"\n").map_err(|e| e.to_string())?;
     }
+    db::restrict_private_file(&path);
     trim_events(&path)?;
+    db::restrict_private_file(&path);
     Ok(())
 }
 
@@ -99,6 +101,9 @@ fn fill_from_args(obj: &mut Map<String, Value>, args: &[String]) -> Result<(), S
             if let Some(id) = args.get(2) {
                 obj.insert("ids".into(), json!([cli::parse_id(id, IdKind::Metric)?]));
             }
+        }
+        (Some("daily"), Some("set")) => {
+            obj.insert("event".into(), json!("daily.set"));
         }
         _ => return Err(format!("no event mapping for {args:?}")),
     }
