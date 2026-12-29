@@ -4,7 +4,7 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,85 @@ use vector_core::quickadd::{self, RemindSpec};
 
 pub struct VectorHandle {
     db: Mutex<Db>,
+}
+
+fn last_open_error_slot() -> &'static Mutex<String> {
+    static LAST: OnceLock<Mutex<String>> = OnceLock::new();
+    LAST.get_or_init(|| Mutex::new(String::new()))
+}
+
+fn set_last_open_error(message: impl Into<String>) {
+    if let Ok(mut slot) = last_open_error_slot().lock() {
+        *slot = message.into();
+    }
+}
+
+/// Last `vector_open` / [`VectorHandle::open`] failure, or empty when the last open succeeded.
+pub fn last_open_error() -> String {
+    last_open_error_slot().lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// Record an open failure that never reached [`VectorHandle::open`], such as a bad JNI string.
+pub fn record_open_error(message: impl Into<String>) {
+    set_last_open_error(message);
+}
+
+impl VectorHandle {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        match Self::open_inner(path) {
+            Ok(handle) => {
+                set_last_open_error("");
+                Ok(handle)
+            }
+            Err(e) => {
+                set_last_open_error(&e);
+                Err(e)
+            }
+        }
+    }
+
+    fn open_inner(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let db = Db::open(path).map_err(format_db_error)?;
+        db.generate_recurrences(chrono::Local::now().date_naive()).map_err(format_db_error)?;
+        Ok(Self { db: Mutex::new(db) })
+    }
+
+    pub fn snapshot_json(&self) -> String {
+        match self.db.lock() {
+            Ok(db) => match snapshot(&db) {
+                Ok(s) => serde_json::to_string(&s)
+                    .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string()),
+                Err(e) => serde_json::json!({ "error": e }).to_string(),
+            },
+            Err(_) => serde_json::json!({ "error": "database lock failed" }).to_string(),
+        }
+    }
+
+    pub fn command_json(&self, command: &str) -> String {
+        let parsed: Command = match serde_json::from_str(command) {
+            Ok(c) => c,
+            Err(e) => return serde_json::json!({ "error": e.to_string() }).to_string(),
+        };
+        match self.db.lock() {
+            Ok(db) => {
+                if let Err(e) = db.generate_recurrences(today()).map_err(format_db_error) {
+                    return serde_json::json!({ "error": e }).to_string();
+                }
+                match apply(&db, parsed) {
+                    Ok(()) => match snapshot(&db) {
+                        Ok(s) => serde_json::to_string(&s)
+                            .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string()),
+                        Err(e) => serde_json::json!({ "error": e }).to_string(),
+                    },
+                    Err(e) => serde_json::json!({ "error": e }).to_string(),
+                }
+            }
+            Err(_) => serde_json::json!({ "error": "database lock failed" }).to_string(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -154,10 +233,11 @@ fn row(task: &Task, goals: &[vector_core::models::Goal], today: &str) -> TaskRow
 
 fn snapshot(db: &Db) -> Result<Snapshot, String> {
     let today = today();
-    db.generate_recurrences(today).map_err(format_db_error)?;
     let goals = db.list_goals().map_err(format_db_error)?;
     let tasks = db.list_cache_tasks(today).map_err(format_db_error)?;
     let today_s = today.to_string();
+    let progress = db.goal_progress_all().map_err(format_db_error)?;
+    let checkins = db.list_habit_checkins(today).map_err(format_db_error)?;
 
     let today_tasks = tasks
         .iter()
@@ -200,24 +280,24 @@ fn snapshot(db: &Db) -> Result<Snapshot, String> {
                 title: g.title.clone(),
                 category: g.category.clone(),
                 status: g.status.clone(),
-                progress: db.goal_progress(g.id).map_err(format_db_error)?,
+                progress: progress.get(&g.id).copied().flatten(),
                 open_tasks,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
 
-    let mut habits = Vec::new();
-    for habit in db.list_habits().map_err(format_db_error)? {
-        habits.push(HabitRow {
-            id: habit.id,
-            name: habit.name.clone(),
-            goal_title: goal_title(&goals, Some(habit.goal_id)).unwrap_or_default(),
-            target_per_week: habit.target_per_week,
-            logged_today: db.habit_logged(habit.id, today).map_err(format_db_error)?,
-            week_count: db.habit_week_count(habit.id, today).map_err(format_db_error)?,
-            streak: db.habit_streak(habit.id, today, habit.target_per_week).map_err(format_db_error)?,
-        });
-    }
+    let habits = checkins
+        .into_iter()
+        .map(|checkin| HabitRow {
+            id: checkin.habit.id,
+            name: checkin.habit.name,
+            goal_title: goal_title(&goals, Some(checkin.habit.goal_id)).unwrap_or_default(),
+            target_per_week: checkin.habit.target_per_week,
+            logged_today: checkin.logged_today,
+            week_count: checkin.week_count,
+            streak: checkin.week_streak,
+        })
+        .collect();
 
     let daily = db.get_daily_log(today).map_err(format_db_error)?;
     Ok(Snapshot {
@@ -232,13 +312,6 @@ fn snapshot(db: &Db) -> Result<Snapshot, String> {
         weekly_effort: db.weekly_effort(today).map_err(format_db_error)?,
         error: None,
     })
-}
-
-fn snapshot_json(db: &Db) -> *mut c_char {
-    match snapshot(db) {
-        Ok(s) => into_c(serde_json::to_string(&s).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))),
-        Err(e) => error_json(e),
-    }
 }
 
 fn apply(db: &Db, command: Command) -> Result<(), String> {
@@ -353,31 +426,26 @@ fn apply(db: &Db, command: Command) -> Result<(), String> {
     }
 }
 
-unsafe fn with_db(handle: *mut VectorHandle, f: impl FnOnce(&Db) -> *mut c_char) -> *mut c_char {
-    if handle.is_null() {
-        return error_json("database is not open");
-    }
-    let handle = &*handle;
-    match handle.db.lock() {
-        Ok(db) => f(&db),
-        Err(_) => error_json("database lock failed"),
-    }
-}
-
 /// Open or create the database at `path`. Returns null on failure.
 ///
 /// # Safety
 /// `path` must be a valid C string.
 #[no_mangle]
 pub unsafe extern "C" fn vector_open(path: *const c_char) -> *mut VectorHandle {
-    let Ok(path) = (unsafe { cstr(path) }) else { return std::ptr::null_mut() };
-    if let Some(parent) = Path::new(path).parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    match Db::open(Path::new(path)) {
-        Ok(db) => Box::into_raw(Box::new(VectorHandle { db: Mutex::new(db) })),
+    let Ok(path) = (unsafe { cstr(path) }) else {
+        set_last_open_error("database path is missing or not utf-8");
+        return std::ptr::null_mut();
+    };
+    match VectorHandle::open(Path::new(path)) {
+        Ok(handle) => Box::into_raw(Box::new(handle)),
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+/// Last open failure as a heap C string. Free with `vector_string_free`.
+#[no_mangle]
+pub extern "C" fn vector_open_error() -> *mut c_char {
+    into_c(last_open_error())
 }
 
 /// # Safety
@@ -393,24 +461,21 @@ pub unsafe extern "C" fn vector_close(handle: *mut VectorHandle) {
 /// `handle` must be a live pointer from `vector_open`.
 #[no_mangle]
 pub unsafe extern "C" fn vector_snapshot(handle: *mut VectorHandle) -> *mut c_char {
-    unsafe { with_db(handle, snapshot_json) }
+    if handle.is_null() {
+        return error_json("database is not open");
+    }
+    into_c((*handle).snapshot_json())
 }
 
 /// # Safety
 /// `handle` must be live, and `command` must be a valid C string.
 #[no_mangle]
 pub unsafe extern "C" fn vector_command(handle: *mut VectorHandle, command: *const c_char) -> *mut c_char {
-    let Ok(raw) = (unsafe { cstr(command) }) else { return error_json("missing command") };
-    let parsed: Command = match serde_json::from_str(raw) {
-        Ok(c) => c,
-        Err(e) => return error_json(e),
-    };
-    unsafe {
-        with_db(handle, |db| match apply(db, parsed) {
-            Ok(()) => snapshot_json(db),
-            Err(e) => error_json(e),
-        })
+    if handle.is_null() {
+        return error_json("database is not open");
     }
+    let Ok(raw) = (unsafe { cstr(command) }) else { return error_json("missing command") };
+    into_c((*handle).command_json(raw))
 }
 
 /// # Safety
@@ -425,6 +490,30 @@ pub unsafe extern "C" fn vector_string_free(text: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_error_is_recorded_when_the_path_cannot_open() {
+        let dir = std::env::temp_dir().join(format!("vector-ffi-open-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let blocker = dir.join("not-a-dir");
+        std::fs::write(&blocker, b"x").unwrap();
+        let path = blocker.join("vector.db");
+        assert!(VectorHandle::open(&path).is_err());
+        assert!(!last_open_error().is_empty());
+        let ok = dir.join("vector.db");
+        VectorHandle::open(&ok).unwrap();
+        assert!(last_open_error().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn null_handle_snapshot_reports_closed() {
+        let raw = unsafe { vector_snapshot(std::ptr::null_mut()) };
+        assert!(!raw.is_null());
+        let text = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
+        unsafe { vector_string_free(raw) };
+        assert!(text.contains("database is not open"), "{text}");
+    }
 
     #[test]
     fn add_and_snapshot_today() {

@@ -1,43 +1,50 @@
 //! JNI entry points. Kotlin sends the same JSON commands the iPhone app sends.
 //! The database stays inside the Rust core.
 
-use std::ffi::{CStr, CString};
-
 use jni::objects::{JClass, JString};
 use jni::sys::{jlong, jstring};
 use jni::JNIEnv;
-use vector_ffi::{vector_close, vector_command, vector_open, vector_snapshot, vector_string_free, VectorHandle};
+use vector_ffi::{last_open_error, record_open_error, VectorHandle};
 
-fn java_string(env: &mut JNIEnv, value: &JString) -> Option<CString> {
-    let text = env.get_string(value).ok()?;
-    CString::new(text.to_bytes()).ok()
+fn java_text(env: &mut JNIEnv, value: &JString) -> Option<String> {
+    env.get_string(value).ok().map(|s| s.into())
 }
 
-fn into_java(env: &mut JNIEnv, raw: *mut std::os::raw::c_char) -> jstring {
-    if raw.is_null() {
-        return std::ptr::null_mut();
-    }
-    let text = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
-    unsafe { vector_string_free(raw) };
+fn into_java(env: &mut JNIEnv, text: String) -> jstring {
     env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
 fn error_json(env: &mut JNIEnv, message: &str) -> jstring {
-    let body = serde_json_error(message);
-    env.new_string(body).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    into_java(env, serde_json::json!({ "error": message }).to_string())
 }
 
-fn serde_json_error(message: &str) -> String {
-    let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("{{\"error\":\"{escaped}\"}}")
+fn handle_from(handle: jlong) -> Option<&'static VectorHandle> {
+    if handle == 0 {
+        None
+    } else {
+        Some(unsafe { &*(handle as *const VectorHandle) })
+    }
 }
 
 /// # Safety
 /// Called only from the JVM with a valid path string.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_vector_Native_open(mut env: JNIEnv, _class: JClass, path: JString) -> jlong {
-    let Some(path) = java_string(&mut env, &path) else { return 0 };
-    unsafe { vector_open(path.as_ptr()) as jlong }
+    let Some(path) = java_text(&mut env, &path) else {
+        record_open_error("database path is missing or not utf-8");
+        return 0;
+    };
+    match VectorHandle::open(std::path::Path::new(&path)) {
+        Ok(handle) => Box::into_raw(Box::new(handle)) as jlong,
+        Err(_) => 0,
+    }
+}
+
+/// # Safety
+/// Called only from the JVM after a failed `Native.open`.
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_vector_Native_openError(mut env: JNIEnv, _class: JClass) -> jstring {
+    into_java(&mut env, last_open_error())
 }
 
 /// # Safety
@@ -45,7 +52,7 @@ pub unsafe extern "system" fn Java_app_vector_Native_open(mut env: JNIEnv, _clas
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_vector_Native_close(_env: JNIEnv, _class: JClass, handle: jlong) {
     if handle != 0 {
-        unsafe { vector_close(handle as *mut VectorHandle) };
+        drop(Box::from_raw(handle as *mut VectorHandle));
     }
 }
 
@@ -57,11 +64,10 @@ pub unsafe extern "system" fn Java_app_vector_Native_snapshot(
     _class: JClass,
     handle: jlong,
 ) -> jstring {
-    if handle == 0 {
+    let Some(handle) = handle_from(handle) else {
         return error_json(&mut env, "database is not open");
-    }
-    let raw = unsafe { vector_snapshot(handle as *mut VectorHandle) };
-    into_java(&mut env, raw)
+    };
+    into_java(&mut env, handle.snapshot_json())
 }
 
 /// # Safety
@@ -73,12 +79,11 @@ pub unsafe extern "system" fn Java_app_vector_Native_command(
     handle: jlong,
     command: JString,
 ) -> jstring {
-    if handle == 0 {
+    let Some(handle) = handle_from(handle) else {
         return error_json(&mut env, "database is not open");
-    }
-    let Some(command) = java_string(&mut env, &command) else {
+    };
+    let Some(command) = java_text(&mut env, &command) else {
         return error_json(&mut env, "missing command");
     };
-    let raw = unsafe { vector_command(handle as *mut VectorHandle, command.as_ptr()) };
-    into_java(&mut env, raw)
+    into_java(&mut env, handle.command_json(&command))
 }

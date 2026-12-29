@@ -514,6 +514,7 @@ name = "vector-jni"
 version = "0.1.22"
 dependencies = [
  "jni",
+ "serde_json",
  "vector-ffi",
 ]
 
