@@ -89,3 +89,4 @@ jobs:
           test -f site/src/index.js
           node --check site/public/site.js
           node --check site/src/index.js
+          node --test site/src/index.test.mjs

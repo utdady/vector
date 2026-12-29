@@ -1,4 +1,4 @@
-const RELEASES_URL = "https://api.github.com/repos/utdady/vector/releases?per_page=20";
+const RELEASES_URL = "/api/releases";
 const RELEASES_PAGE = "https://github.com/utdady/vector/releases";
 const REPO_PREFIX = "https://github.com/utdady/vector";
 
@@ -95,7 +95,7 @@ function renderNotes(body, headingText = "") {
       }
     }
     sawContent = true;
-    if (line.startsWith("- ")) {
+    if (line.startsWith("- ") || line.startsWith("* ")) {
       if (!list) {
         list = document.createElement("ul");
         root.append(list);
@@ -123,7 +123,7 @@ async function loadLatestVersion() {
   const target = document.querySelector("[data-latest-version]");
   if (!target) return;
   try {
-    const response = await fetch("https://api.github.com/repos/utdady/vector/releases/latest");
+    const response = await fetch("/api/releases/latest");
     if (!response.ok) throw new Error("latest release unavailable");
     const release = await response.json();
     if (release.tag_name) target.textContent = release.tag_name;
@@ -178,7 +178,9 @@ async function submitWaitlistForm(form, path, statusSelector, pending, success, 
   const status = document.querySelector(statusSelector);
   const email = form.querySelector("[name=email]");
   const company = form.querySelector("[name=company]");
+  const button = form.querySelector("button");
   if (!email) return;
+  if (button) button.disabled = true;
   if (status) {
     status.hidden = false;
     status.textContent = pending;
@@ -198,6 +200,8 @@ async function submitWaitlistForm(form, path, statusSelector, pending, success, 
     if (status) status.textContent = success;
   } catch (error) {
     if (status) status.textContent = error.message || fallback;
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 

@@ -3,7 +3,7 @@ const MAX_BODY = 2048;
 const SECURITY_HEADERS = {
   "strict-transport-security": "max-age=31536000; includeSubDomains",
   "content-security-policy":
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' https://api.github.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   "referrer-policy": "no-referrer",
@@ -98,90 +98,118 @@ async function takeRateSlot(env, key) {
   return true;
 }
 
-async function handleWaitlist(request, env) {
+async function readEmailForm(request, missingIp) {
   if (request.method !== "POST") {
-    return json({ error: "Use POST." }, 405);
+    return { error: json({ error: "Use POST." }, 405) };
   }
   if (!sameOrigin(request)) {
-    return json({ error: "Same-origin JSON only." }, 403);
+    return { error: json({ error: "Same-origin JSON only." }, 403) };
   }
 
   let body;
   try {
     body = await readBody(request);
-  } catch (_error) {
-    return json({ error: "Could not read that form." }, 400);
+  } catch (error) {
+    if (error && error.message === "too large") {
+      return { error: json({ error: "That form is too large." }, 413) };
+    }
+    return { error: json({ error: "Could not read that form." }, 400) };
   }
 
   if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return json({ error: "Could not read that form." }, 400);
+    return { error: json({ error: "Could not read that form." }, 400) };
   }
 
   if (String(body.company || "").trim()) {
-    return json({ ok: true });
+    return { honeypot: true };
   }
 
   const email = normalizeEmail(body.email);
   if (!EMAIL_RE.test(email) || email.length > 254) {
-    return json({ error: "Enter a valid email." }, 400);
+    return { error: json({ error: "Enter a valid email." }, 400) };
   }
 
   const ip = clientIp(request);
   if (!ip) {
-    return json({ error: "Could not save that email." }, 400);
+    return { error: json({ error: missingIp }, 400) };
   }
-  if (!(await takeRateSlot(env, `rate:${ip}`))) {
+  return { email, ip };
+}
+
+async function handleWaitlist(request, env) {
+  const parsed = await readEmailForm(request, "Could not save that email.");
+  if (parsed.error) return parsed.error;
+  if (parsed.honeypot) return json({ ok: true });
+  if (!(await takeRateSlot(env, `rate:${parsed.ip}`))) {
     return json({ error: "Wait a minute and try again." }, 429);
   }
 
-  const emailKey = `email:${email}`;
+  const emailKey = `email:${parsed.email}`;
   if (!(await env.WAITLIST.get(emailKey))) {
     await env.WAITLIST.put(
       emailKey,
-      JSON.stringify({ email, created_at: new Date().toISOString() }),
+      JSON.stringify({ email: parsed.email, created_at: new Date().toISOString() }),
     );
   }
   return json({ ok: true });
 }
 
 async function handleForget(request, env) {
-  if (request.method !== "POST") {
-    return json({ error: "Use POST." }, 405);
-  }
-  if (!sameOrigin(request)) {
-    return json({ error: "Same-origin JSON only." }, 403);
-  }
-
-  let body;
-  try {
-    body = await readBody(request);
-  } catch (_error) {
-    return json({ error: "Could not read that form." }, 400);
-  }
-
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return json({ error: "Could not read that form." }, 400);
-  }
-
-  if (String(body.company || "").trim()) {
-    return json({ ok: true });
-  }
-
-  const email = normalizeEmail(body.email);
-  if (!EMAIL_RE.test(email) || email.length > 254) {
-    return json({ error: "Enter a valid email." }, 400);
-  }
-
-  const ip = clientIp(request);
-  if (!ip) {
-    return json({ error: "Could not remove that email." }, 400);
-  }
-  if (!(await takeRateSlot(env, `rate-forget:${ip}`))) {
+  const parsed = await readEmailForm(request, "Could not remove that email.");
+  if (parsed.error) return parsed.error;
+  if (parsed.honeypot) return json({ ok: true });
+  if (!(await takeRateSlot(env, `rate-forget:${parsed.ip}`))) {
     return json({ error: "Wait a minute and try again." }, 429);
   }
 
-  await env.WAITLIST.delete(`email:${email}`);
+  await env.WAITLIST.delete(`email:${parsed.email}`);
   return json({ ok: true });
+}
+
+const GITHUB_HEADERS = {
+  Accept: "application/vnd.github+json",
+  "User-Agent": "vector-site",
+};
+
+async function cachedGithub(cacheKey, upstream) {
+  const cache = caches.default;
+  const key = new Request(cacheKey);
+  const hit = await cache.match(key);
+  if (hit) return withSecurityHeaders(hit);
+  let response;
+  try {
+    response = await fetch(upstream, { headers: GITHUB_HEADERS });
+  } catch (_error) {
+    return json({ error: "releases unavailable" }, 502);
+  }
+  if (!response.ok) {
+    return json({ error: "releases unavailable" }, 502);
+  }
+  const body = await response.text();
+  const cached = new Response(body, {
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "public, max-age=300",
+    },
+  });
+  await cache.put(key, cached.clone());
+  return withSecurityHeaders(cached);
+}
+
+async function handleReleases(request, latest) {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return json({ error: "Use GET." }, 405);
+  }
+  if (latest) {
+    return cachedGithub(
+      "https://vector.utdady.workers.dev/api/releases/latest",
+      "https://api.github.com/repos/utdady/vector/releases/latest",
+    );
+  }
+  return cachedGithub(
+    "https://vector.utdady.workers.dev/api/releases",
+    "https://api.github.com/repos/utdady/vector/releases?per_page=20",
+  );
 }
 
 export default {
@@ -197,6 +225,12 @@ export default {
     }
     if (url.pathname === "/api/waitlist/forget") {
       return handleForget(request, env);
+    }
+    if (url.pathname === "/api/releases/latest") {
+      return handleReleases(request, true);
+    }
+    if (url.pathname === "/api/releases") {
+      return handleReleases(request, false);
     }
     return withSecurityHeaders(await env.ASSETS.fetch(request));
   },
