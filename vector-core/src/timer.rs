@@ -15,6 +15,7 @@ pub fn ms_to_next_tick(started: NaiveDateTime, now: NaiveDateTime) -> u64 {
 
 /// `m:ss`, or `h:mm:ss` from one hour.
 pub fn clock(secs: i64) -> String {
+    let secs = secs.max(0);
     let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
     if h > 0 {
         format!("{h}:{m:02}:{s:02}")
@@ -25,6 +26,7 @@ pub fn clock(secs: i64) -> String {
 
 /// `1h 25m`, `25m` or `<1m`.
 pub fn duration_label(secs: i64) -> String {
+    let secs = secs.max(0);
     let (h, m) = (secs / 3600, secs % 3600 / 60);
     match (h, m) {
         (0, 0) => "<1m".into(),
@@ -33,9 +35,9 @@ pub fn duration_label(secs: i64) -> String {
     }
 }
 
-/// Minutes offered when stopping: elapsed time rounded to the nearest minute, at least 1.
+/// Minutes offered when stopping: elapsed time rounded to the nearest minute, at least 1, at most 24h.
 pub fn default_minutes(secs: i64) -> i64 {
-    ((secs + 30) / 60).max(1)
+    ((secs.max(0) + 30) / 60).clamp(1, 1440)
 }
 
 /// Seconds left on a target timer (0 when overdue).
@@ -85,6 +87,9 @@ mod tests {
         assert_eq!(default_minutes(89), 1);
         assert_eq!(default_minutes(90), 2);
         assert_eq!(default_minutes(25 * 60), 25);
+        assert_eq!(default_minutes(3 * 24 * 3600), 1440);
+        assert_eq!(clock(-5), "0:00");
+        assert_eq!(duration_label(-5), "<1m");
         assert_eq!(parse_minutes(" 25 "), Ok(25));
         assert!(parse_minutes("0").is_err());
         assert!(parse_minutes("1441").is_err());

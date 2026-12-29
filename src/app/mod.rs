@@ -100,6 +100,7 @@ impl Cache {
     }
 
     fn load(db: &Db, today: NaiveDate) -> rusqlite::Result<Cache> {
+        let progress = db.goal_progress_all()?;
         let mut goals = Vec::new();
         for goal in db.list_goals()? {
             let mut metrics = Vec::new();
@@ -111,20 +112,21 @@ impl Cache {
                 });
             }
             goals.push(GoalView {
-                progress: db.goal_progress(goal.id)?,
+                progress: progress.get(&goal.id).copied().flatten(),
                 milestones: db.list_milestones(goal.id)?,
                 metrics,
                 goal,
             });
         }
-        let mut habits = Vec::new();
-        for habit in db.list_habits()? {
-            habits.push(HabitView {
-                logged_today: db.habit_logged(habit.id, today)?,
-                week_count: db.habit_week_count(habit.id, today)?,
-                habit,
-            });
-        }
+        let habits = db
+            .list_habit_checkins(today)?
+            .into_iter()
+            .map(|checkin| HabitView {
+                logged_today: checkin.logged_today,
+                week_count: checkin.week_count,
+                habit: checkin.habit,
+            })
+            .collect();
         let tasks = db.list_cache_tasks(today)?;
         let today_s = today.to_string();
         Ok(Cache {
@@ -1222,6 +1224,7 @@ mod tests {
             ext_source: None,
             ext_id: None,
             source: crate::models::WriteSource::User,
+            agent_note: None,
         }
     }
 

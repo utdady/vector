@@ -52,61 +52,16 @@ pub fn assemble(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
             });
         }
     }
-    for h in db.list_habits().map_err(|e| e.to_string())? {
-        let week_count = db.habit_week_count(h.id, today).map_err(|e| e.to_string())?;
-        let week_streak = db.habit_streak(h.id, today, h.target_per_week).map_err(|e| e.to_string())?;
-        let logged_today = db.habit_logged(h.id, today).map_err(|e| e.to_string())?;
-        let last_logged: Option<NaiveDate> = db
-            .conn
-            .query_row("SELECT date FROM habit_logs WHERE habit_id=?1 ORDER BY date DESC LIMIT 1", [h.id], |r| {
-                r.get::<_, String>(0)
-            })
-            .ok()
-            .and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok());
-        let yesterday = today - chrono::Duration::days(1);
-        let yesterday_note = db.habit_log_note(h.id, yesterday).map_err(|e| e.to_string())?;
-        out.habits.push(HabitIn {
-            id: h.id,
-            goal_id: h.goal_id,
-            name: h.name,
-            target_per_week: h.target_per_week,
-            week_count,
-            week_streak,
-            logged_today,
-            last_logged,
-            yesterday_note,
-        });
+    for checkin in db.list_habit_checkins(today).map_err(|e| e.to_string())? {
+        out.habits.push(habit_in(checkin));
     }
     let completed_start = completed_window_start(today);
     for t in db.list_tasks(true).map_err(|e| e.to_string())? {
-        let done_at = t.done_at.as_deref().and_then(|s| {
-            // done_at is ISO datetime; take date prefix
-            s.get(..10).and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
-        });
-        if done_at.is_some_and(|d| d < completed_start) {
+        let task = task_in(t);
+        if task.done_at.is_some_and(|d| d < completed_start) {
             continue; // drop ancient completions
         }
-        let due_date = t.due_date.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
-        let via_agent = t.via_agent();
-        let agent_note = db.task_agent_note(t.id).map_err(|e| e.to_string())?;
-        out.tasks.push(TaskIn {
-            id: t.id,
-            goal_id: t.goal_id,
-            title: t.title,
-            due_date,
-            due_time: t.due_time,
-            priority: t.priority,
-            tags: t.tags,
-            done_at,
-            snooze_until: t.snooze_until,
-            notes: t.notes,
-            step_done: t.step_done,
-            step_total: t.step_total,
-            remind_at: t.remind_at,
-            recurrence_id: t.recurrence_id,
-            via_agent,
-            agent_note,
-        });
+        out.tasks.push(task);
     }
     for r in db.list_recurrences().map_err(|e| e.to_string())? {
         let start = NaiveDate::parse_from_str(&r.start_date, "%Y-%m-%d").ok();
@@ -122,6 +77,85 @@ pub fn assemble(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
             paused: r.paused,
             goal_id: r.goal_id,
         });
+    }
+    Ok(out)
+}
+
+fn goal_in(g: crate::models::Goal) -> GoalIn {
+    let start = g.start_date.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+    GoalIn {
+        id: g.id,
+        title: g.title,
+        category: g.category,
+        why: g.why,
+        start_date: start,
+        plan_days: g.plan_days,
+        problem: g.problem,
+        root_cause: g.root_cause,
+        design: g.design,
+        status: g.status,
+    }
+}
+
+fn habit_in(checkin: crate::db::HabitCheckin) -> HabitIn {
+    HabitIn {
+        id: checkin.habit.id,
+        goal_id: checkin.habit.goal_id,
+        name: checkin.habit.name,
+        target_per_week: checkin.habit.target_per_week,
+        week_count: checkin.week_count,
+        week_streak: checkin.week_streak,
+        logged_today: checkin.logged_today,
+        last_logged: checkin.last_logged,
+        yesterday_note: checkin.yesterday_note,
+    }
+}
+
+fn task_in(t: crate::models::Task) -> TaskIn {
+    let done_at =
+        t.done_at.as_deref().and_then(|s| s.get(..10).and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()));
+    let due_date = t.due_date.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+    let via_agent = t.via_agent();
+    TaskIn {
+        id: t.id,
+        goal_id: t.goal_id,
+        title: t.title,
+        due_date,
+        due_time: t.due_time,
+        priority: t.priority,
+        tags: t.tags,
+        done_at,
+        snooze_until: t.snooze_until,
+        notes: t.notes,
+        step_done: t.step_done,
+        step_total: t.step_total,
+        remind_at: t.remind_at,
+        recurrence_id: t.recurrence_id,
+        via_agent,
+        agent_note: t.agent_note,
+    }
+}
+
+/// Goals plus overdue, due-today, and yesterday's completions. Skips metrics, milestones, and history.
+pub fn assemble_tasks_today(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
+    let mut out = HandoffInput::default();
+    for g in db.list_goals().map_err(|e| e.to_string())? {
+        out.goals.push(goal_in(g));
+    }
+    for t in db.list_tasks_for_compact_today(today).map_err(|e| e.to_string())? {
+        out.tasks.push(task_in(t));
+    }
+    Ok(out)
+}
+
+/// Active-goal habits with this week's check-in stats.
+pub fn assemble_habits_week(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
+    let mut out = HandoffInput::default();
+    for g in db.list_goals().map_err(|e| e.to_string())? {
+        out.goals.push(goal_in(g));
+    }
+    for checkin in db.list_habit_checkins(today).map_err(|e| e.to_string())? {
+        out.habits.push(habit_in(checkin));
     }
     Ok(out)
 }

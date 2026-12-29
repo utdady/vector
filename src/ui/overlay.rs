@@ -1329,6 +1329,7 @@ mod tests {
             ext_source: None,
             ext_id: None,
             source: crate::models::WriteSource::User,
+            agent_note: None,
         }
     }
 

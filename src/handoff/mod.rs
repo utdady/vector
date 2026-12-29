@@ -382,8 +382,9 @@ pub fn save_options(db: &Db, opts: &Options) -> Result<(), String> {
 
 mod assemble;
 
-pub use assemble::assemble;
+pub use assemble::{assemble, assemble_habits_week, assemble_tasks_today};
 
+/// Compact overdue + due-today Markdown for agents. No handoff preamble or notes.
 pub fn compact_tasks_today(input: &HandoffInput, today: NaiveDate) -> String {
     let active = active_goal_ids(input);
     let goal_title = |id: i64| -> String {

@@ -808,14 +808,14 @@ fn plan_input_from_db(
         })
         .collect();
     let mut habits = Vec::new();
-    if let Ok(list) = db.list_habits() {
-        for h in list {
+    if let Ok(list) = db.list_habit_checkins(today) {
+        for checkin in list {
             habits.push(HabitSnap {
-                id: h.id,
-                name: h.name.clone(),
-                target_per_week: h.target_per_week,
-                week_count: db.habit_week_count(h.id, today).unwrap_or(0),
-                logged_today: db.habit_logged(h.id, today).unwrap_or(false),
+                id: checkin.habit.id,
+                name: checkin.habit.name,
+                target_per_week: checkin.habit.target_per_week,
+                week_count: checkin.week_count,
+                logged_today: checkin.logged_today,
             });
         }
     }

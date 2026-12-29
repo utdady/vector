@@ -319,13 +319,24 @@ fn run_read(args: &[String]) -> Result<String, String> {
     }
     let db = Db::open_default_readonly()?;
     let today = Local::now().date_naive();
-    let input = handoff::assemble(&db, today)?;
     let json = flag_json(args);
     match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
-        (Some("tasks"), Some("today")) if json => Ok(handoff::compact_tasks_today_json(&input, today)),
-        (Some("tasks"), Some("today")) => Ok(handoff::compact_tasks_today(&input, today)),
-        (Some("habits"), Some("week")) if json => Ok(handoff::compact_habits_week_json(&input)),
-        (Some("habits"), Some("week")) => Ok(handoff::compact_habits_week(&input)),
+        (Some("tasks"), Some("today")) if json => {
+            let input = handoff::assemble_tasks_today(&db, today)?;
+            Ok(handoff::compact_tasks_today_json(&input, today))
+        }
+        (Some("tasks"), Some("today")) => {
+            let input = handoff::assemble_tasks_today(&db, today)?;
+            Ok(handoff::compact_tasks_today(&input, today))
+        }
+        (Some("habits"), Some("week")) if json => {
+            let input = handoff::assemble_habits_week(&db, today)?;
+            Ok(handoff::compact_habits_week_json(&input))
+        }
+        (Some("habits"), Some("week")) => {
+            let input = handoff::assemble_habits_week(&db, today)?;
+            Ok(handoff::compact_habits_week(&input))
+        }
         _ => Err(USAGE.trim_end().into()),
     }
 }
@@ -495,12 +506,14 @@ pub(crate) fn task_done(db: &Db, id: i64, note: Option<&str>, json: bool) -> Res
         return Err(format!("task t:{id} is already done"));
     }
     backup(db)?;
-    let saved = save_timer_for_task(db, id)?;
     let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+    let tx = db.conn.unchecked_transaction().map_err(db::format_db_error)?;
+    let saved = save_timer_for_task(db, id)?;
     db.set_task_done(id, Some(&now)).map_err(db::format_db_error)?;
     if let Some(n) = note {
         db.set_task_agent_note(id, n).map_err(db::format_db_error)?;
     }
+    tx.commit().map_err(db::format_db_error)?;
     let extra_json = saved.map(|m| format!(",\"timer_saved_minutes\":{m}")).unwrap_or_default();
     let note_json = json_note_field(note);
     let json_body = format!(
@@ -1126,6 +1139,22 @@ mod tests {
         assert!(err.contains("already done"), "{err}");
         assert!(db.task_row(a).unwrap().unwrap().1.is_none());
         assert_eq!(write_slots(&db), 0);
+    }
+
+    #[test]
+    fn task_done_rolls_back_timer_and_done_when_the_update_fails() {
+        let db = Db::open_in_memory().unwrap();
+        let id = task_with_timer_started_minutes_ago(&db, "write report", 25);
+        db.conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_done BEFORE UPDATE OF done_at ON tasks \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .unwrap();
+        assert!(task_done(&db, id, Some("shipped"), false).is_err());
+        assert!(db.task_row(id).unwrap().unwrap().1.is_none(), "task must stay open");
+        assert!(db.active_timer().unwrap().is_some(), "timer must stay running");
+        assert!(db.task_agent_note(id).unwrap().is_none());
     }
 
     #[test]

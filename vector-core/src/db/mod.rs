@@ -1,7 +1,7 @@
 //! SQLite storage: schema, migrations, queries and derived values (streaks, progress).
 //! Nothing here runs on a timer; callers query after a mutation and cache the result.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -361,13 +361,24 @@ pub fn global_integration_enabled_from(data_dir: Option<&std::ffi::OsStr>) -> bo
     data_dir.filter(|v| !v.is_empty()).is_none()
 }
 
+/// One habit plus this week's check-in stats.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HabitCheckin {
+    pub habit: crate::models::Habit,
+    pub week_count: i64,
+    pub week_streak: u32,
+    pub logged_today: bool,
+    pub last_logged: Option<NaiveDate>,
+    pub yesterday_note: Option<String>,
+}
+
 /// Columns shared by `list_tasks` / `list_cache_tasks` (includes step counts).
 const TASK_SELECT: &str = "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
                     recurrence_id,occurrence_date,detached,snooze_until,
                     notes,due_time,remind_at,remind_offset_min,
                     (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id),
                     (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id AND s.done_at IS NOT NULL),
-                    ext_source,ext_id,source FROM tasks";
+                    ext_source,ext_id,source,agent_note FROM tasks";
 
 /// Open tasks plus those completed in [?1, ?2). Shared by `list_cache_tasks` and the query-plan test.
 const CACHE_TASKS_SQL: &str = "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
@@ -375,7 +386,7 @@ const CACHE_TASKS_SQL: &str = "SELECT id,goal_id,milestone_id,title,due_date,pri
                     notes,due_time,remind_at,remind_offset_min,
                     (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id),
                     (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id AND s.done_at IS NOT NULL),
-                    ext_source,ext_id,source FROM tasks
+                    ext_source,ext_id,source,agent_note FROM tasks
              WHERE done_at IS NULL OR (done_at >= ?1 AND done_at < ?2)
              ORDER BY done_at IS NOT NULL, due_date IS NULL, due_date,
              due_time IS NULL, due_time,
@@ -580,6 +591,7 @@ impl Db {
 
     /// 0.0..=1.0 from metrics (mean of each metric's progress); falls back to the share of
     /// milestones done when no metric is usable. `None` when there is nothing to measure.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn goal_progress(&self, goal_id: i64) -> rusqlite::Result<Option<f64>> {
         let mut st = self.conn.prepare(
             "SELECT m.baseline, m.target,
@@ -601,6 +613,50 @@ impl Db {
                 Ok((r.get(0)?, r.get(1)?))
             })?;
         Ok(if total == 0 { None } else { Some(done.unwrap_or(0) as f64 / total as f64) })
+    }
+
+    /// Progress for every goal in two queries (metrics, then milestones).
+    pub fn goal_progress_all(&self) -> rusqlite::Result<HashMap<i64, Option<f64>>> {
+        let mut fractions: HashMap<i64, Vec<f64>> = HashMap::new();
+        let mut st = self.conn.prepare(
+            "SELECT m.goal_id, m.baseline, m.target,
+                    (SELECT value FROM metric_entries WHERE metric_id=m.id ORDER BY date, id LIMIT 1),
+                    (SELECT value FROM metric_entries WHERE metric_id=m.id ORDER BY date DESC, id DESC LIMIT 1)
+             FROM metrics m",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, metric_fraction(r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        })?;
+        for row in rows {
+            let (goal_id, fraction) = row?;
+            if let Some(f) = fraction {
+                fractions.entry(goal_id).or_default().push(f);
+            }
+        }
+        let mut milestones: HashMap<i64, (i64, i64)> = HashMap::new();
+        let mut st =
+            self.conn.prepare("SELECT goal_id, COUNT(*), COALESCE(SUM(done), 0) FROM milestones GROUP BY goal_id")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
+        for row in rows {
+            let (goal_id, total, done) = row?;
+            milestones.insert(goal_id, (total, done));
+        }
+        let mut out = HashMap::new();
+        for goal in self.list_goals()? {
+            let progress = if let Some(fs) = fractions.get(&goal.id).filter(|fs| !fs.is_empty()) {
+                Some(fs.iter().sum::<f64>() / fs.len() as f64)
+            } else if let Some((total, done)) = milestones.get(&goal.id) {
+                if *total == 0 {
+                    None
+                } else {
+                    Some(*done as f64 / *total as f64)
+                }
+            } else {
+                None
+            };
+            out.insert(goal.id, progress);
+        }
+        Ok(out)
     }
 
     // ---------- Milestones ----------
@@ -747,6 +803,7 @@ impl Db {
     }
 
     /// Status note on a habit check-in, if the row exists and the note is non-empty.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn habit_log_note(&self, habit_id: i64, date: NaiveDate) -> rusqlite::Result<Option<String>> {
         let note: Option<Option<String>> = self
             .conn
@@ -770,6 +827,7 @@ impl Db {
     }
 
     /// Agent check-in note on a task, if present.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn task_agent_note(&self, id: i64) -> rusqlite::Result<Option<String>> {
         let note: Option<Option<String>> =
             self.conn.query_row("SELECT agent_note FROM tasks WHERE id=?1", [id], |r| r.get(0)).optional()?;
@@ -806,6 +864,7 @@ impl Db {
     }
 
     /// Check-ins in the Monday-to-today window of `today`'s week.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn habit_week_count(&self, habit_id: i64, today: NaiveDate) -> rusqlite::Result<i64> {
         let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
         self.conn.query_row(
@@ -817,6 +876,7 @@ impl Db {
 
     /// Streak for a habit. Daily habits (`target` 7) use consecutive days; otherwise consecutive
     /// weeks that met the weekly target (so a 5/week habit does not break over a weekend).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn habit_streak(&self, habit_id: i64, today: NaiveDate, target: i64) -> rusqlite::Result<u32> {
         let mut st =
             self.conn.prepare("SELECT date FROM habit_logs WHERE habit_id=?1 AND date<=?2 ORDER BY date DESC")?;
@@ -825,6 +885,46 @@ impl Db {
             .filter_map(|s| s.ok()?.parse().ok())
             .collect();
         Ok(if target >= 7 { streak_from(&dates, today) } else { week_streak_from(&dates, today, target) })
+    }
+
+    /// Habit week stats from one `habit_logs` scan instead of three queries per habit.
+    pub fn list_habit_checkins(&self, today: NaiveDate) -> rusqlite::Result<Vec<HabitCheckin>> {
+        let habits = self.list_habits()?;
+        let mut logs: HashMap<i64, Vec<(NaiveDate, Option<String>)>> = HashMap::new();
+        let mut st = self
+            .conn
+            .prepare("SELECT habit_id, date, note FROM habit_logs WHERE date<=?1 ORDER BY habit_id, date DESC")?;
+        let rows = st.query_map([today.to_string()], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+        })?;
+        for row in rows {
+            let (habit_id, date, note) = row?;
+            if let Ok(d) = NaiveDate::parse_from_str(&date, "%Y-%m-%d") {
+                logs.entry(habit_id).or_default().push((d, note));
+            }
+        }
+        let monday = monday_of(today);
+        let yesterday = today - Duration::days(1);
+        Ok(habits
+            .into_iter()
+            .map(|habit| {
+                let entries = logs.get(&habit.id).map(Vec::as_slice).unwrap_or(&[]);
+                let dates: Vec<NaiveDate> = entries.iter().map(|(d, _)| *d).collect();
+                let week_count = dates.iter().filter(|d| **d >= monday && **d <= today).count() as i64;
+                let logged_today = dates.first() == Some(&today);
+                let last_logged = dates.first().copied();
+                let yesterday_note = entries
+                    .iter()
+                    .find(|(d, _)| *d == yesterday)
+                    .and_then(|(_, n)| n.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string));
+                let week_streak = if habit.target_per_week >= 7 {
+                    streak_from(&dates, today)
+                } else {
+                    week_streak_from(&dates, today, habit.target_per_week)
+                };
+                HabitCheckin { habit, week_count, week_streak, logged_today, last_logged, yesterday_note }
+            })
+            .collect())
     }
 
     // ---------- Tasks ----------
@@ -852,6 +952,7 @@ impl Db {
             ext_source: r.get(18)?,
             ext_id: r.get(19)?,
             source: WriteSource::parse(&r.get::<_, String>(20)?),
+            agent_note: r.get::<_, Option<String>>(21)?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         })
     }
 
@@ -896,6 +997,21 @@ impl Db {
         let end = (today + Duration::days(1)).to_string();
         let mut st = self.conn.prepare(CACHE_TASKS_SQL)?;
         let rows = st.query_map(params![start, end], Self::map_task)?;
+        rows.collect()
+    }
+
+    /// Open overdue / due-today tasks plus completions from yesterday.
+    pub fn list_tasks_for_compact_today(&self, today: NaiveDate) -> rusqlite::Result<Vec<Task>> {
+        let today_s = today.to_string();
+        let yday = (today - Duration::days(1)).to_string();
+        let sql = format!(
+            "{TASK_SELECT}
+             WHERE (done_at IS NULL AND due_date IS NOT NULL AND due_date <= ?1)
+                OR (done_at IS NOT NULL AND done_at >= ?2 AND done_at < ?1)
+             ORDER BY id"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params![today_s, yday], Self::map_task)?;
         rows.collect()
     }
 
@@ -1054,8 +1170,8 @@ impl Db {
             "INSERT INTO tasks (
                 goal_id, milestone_id, title, due_date, priority, tags, done_at,
                 recurrence_id, occurrence_date, detached, snooze_until,
-                notes, due_time, remind_at, remind_offset_min, ext_source, ext_id, source
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                notes, due_time, remind_at, remind_offset_min, ext_source, ext_id, source, agent_note
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
             params![
                 task.goal_id,
                 task.milestone_id,
@@ -1075,6 +1191,7 @@ impl Db {
                 task.ext_source,
                 task.ext_id,
                 task.source.as_str(),
+                task.agent_note,
             ],
         )?;
         let id = self.conn.last_insert_rowid();

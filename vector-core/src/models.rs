@@ -201,6 +201,8 @@ pub struct Task {
     pub ext_id: Option<String>,
     /// `user` (GUI / import) or `agent` (CLI / MCP).
     pub source: WriteSource,
+    /// Agent check-in note stored on complete. Distinct from human `notes`.
+    pub agent_note: Option<String>,
 }
 
 impl Task {
