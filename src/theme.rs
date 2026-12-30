@@ -123,7 +123,8 @@ pub fn apply_theme(ctx: &egui::Context) {
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
         w.corner_radius = r;
     }
-    v.selection.bg_fill = Color32::from_rgba_unmultiplied(0xC8, 0xF0, 0x4B, 45);
+    // egui 0.32 blends transparent fills more darkly; 115 keeps the old selected-chip look.
+    v.selection.bg_fill = Color32::from_rgba_unmultiplied(0xC8, 0xF0, 0x4B, 115);
     v.selection.stroke = Stroke::new(1.5_f32, ACCENT);
 
     s.visuals = v;
