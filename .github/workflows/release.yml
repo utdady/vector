@@ -117,6 +117,9 @@ jobs:
       - name: Install cargo-ndk and the Android NDK
         run: |
           cargo install cargo-ndk --locked
+          # ubuntu-latest no longer puts sdkmanager on PATH.
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --licenses >/dev/null
           sdkmanager "ndk;28.2.13676358" "platforms;android-35" "build-tools;35.0.1"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - name: Sign and build the APK
