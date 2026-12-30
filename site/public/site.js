@@ -220,7 +220,7 @@ function bindWaitlist() {
     "/api/waitlist",
     "[data-waitlist-status]",
     "Saving…",
-    "Thanks. We will write if Mac, phone, or sync ships.",
+    "Thanks. We will write if Mac, iPhone, or sync ships.",
     "Could not save that email.",
   );
   bindWaitlistForm(
