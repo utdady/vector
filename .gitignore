@@ -15,3 +15,4 @@ vector_template.json
 # Local Cloudflare preview state
 .wrangler/
 site/.wrangler/
+site/node_modules/

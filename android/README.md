@@ -10,7 +10,7 @@ Needs JDK 17, the Android SDK (platform 35, build-tools, and an NDK), `cargo-ndk
 
 ```
 rustup target add aarch64-linux-android x86_64-linux-android
-cargo install cargo-ndk --locked
+cargo install cargo-ndk --version 4.1.2 --locked
 cd android
 .\gradlew.bat assembleDebug
 ```

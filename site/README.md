@@ -7,14 +7,16 @@ Release files stay on GitHub. This folder publishes the pages. The waitlist form
 ## Preview
 
 ```
+npm ci
 npx wrangler dev
 ```
 
-Run that from `site/`. The local server uses the same HTML routing as Cloudflare.
+Run that from `site/`. `npm ci` installs the Wrangler version pinned in `package-lock.json`. The local server uses the same HTML routing as Cloudflare.
 
 ## Deploy
 
 ```
+npm ci
 npx wrangler deploy
 ```
 
