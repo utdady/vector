@@ -82,6 +82,8 @@ pub struct Cache {
     pub timer: Option<ActiveTimer>,
     /// Focus time recorded today, in seconds (excludes the running timer).
     pub focus_secs: i64,
+    /// Agents that have written to this database, for task pills and Settings.
+    pub agents: Vec<crate::models::Agent>,
 }
 
 impl Cache {
@@ -96,6 +98,7 @@ impl Cache {
             daily: DailyLog { date: today.to_string(), ..Default::default() },
             timer: None,
             focus_secs: 0,
+            agents: Vec::new(),
         }
     }
 
@@ -139,6 +142,7 @@ impl Cache {
             daily: db.get_daily_log(today)?.unwrap_or_else(|| DailyLog { date: today_s, ..Default::default() }),
             timer: db.active_timer()?,
             focus_secs: db.focus_seconds(today)?,
+            agents: db.list_agents()?,
         })
     }
 
@@ -1225,6 +1229,7 @@ mod tests {
             ext_id: None,
             source: crate::models::WriteSource::User,
             agent_note: None,
+            source_agent_id: None,
         }
     }
 

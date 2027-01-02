@@ -86,6 +86,9 @@ fn event_line(args: &[String], result: &str) -> Result<String, String> {
     let mut obj = Map::new();
     obj.insert("ts".into(), json!(Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()));
     obj.insert("source".into(), json!("agent"));
+    if let Some(name) = crate::agent::event_name() {
+        obj.insert("agent".into(), json!(name));
+    }
     if let Ok(v) = serde_json::from_str::<Value>(result.trim()) {
         if let Some(action) = v.get("action").and_then(|a| a.as_str()) {
             obj.insert("event".into(), json!(action));

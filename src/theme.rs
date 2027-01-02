@@ -280,12 +280,23 @@ pub fn pips(ui: &mut Ui, filled: usize, total: usize) {
 }
 
 /// Small rounded tag, e.g. "high" or an area name.
-pub fn pill(ui: &mut Ui, text: &str, color: Color32) {
+pub fn pill(ui: &mut Ui, text: &str, color: Color32) -> egui::Response {
     // Painted by hand: a Frame inside a centred row layout stretches to the full row height.
     let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(11.5), color);
-    let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(14.0, 4.0), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + vec2(14.0, 4.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(5), color.gamma_multiply(0.22));
     ui.painter().galley(rect.min + vec2(7.0, 2.0), galley, color);
+    resp
+}
+
+/// `#RRGGBB` to a pill colour. Invalid values fall back to the muted text colour.
+pub fn color_from_hex(raw: &str) -> Color32 {
+    let Some(hex) = raw.strip_prefix('#') else { return TEXT_2 };
+    if hex.len() != 6 {
+        return TEXT_2;
+    }
+    let Ok(n) = u32::from_str_radix(hex, 16) else { return TEXT_2 };
+    Color32::from_rgb(((n >> 16) & 0xff) as u8, ((n >> 8) & 0xff) as u8, (n & 0xff) as u8)
 }
 
 /// Dot colours for the sidebar's user-defined areas, assigned by position.

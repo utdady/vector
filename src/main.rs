@@ -1,6 +1,7 @@
 // Release builds are GUI apps (no console window); debug builds keep the console for logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod app;
 mod cli;
 mod events;
@@ -15,6 +16,11 @@ mod ui;
 mod update;
 
 pub(crate) use vector_core::{db, models, notify, quickadd, recur, timer};
+
+/// Task-row label for a stored agent display name.
+pub(crate) fn agent_pill(display: &str) -> (String, bool) {
+    vector_core::agent::pill_label(display)
+}
 
 use std::io::Write;
 use std::path::Path;
@@ -331,6 +337,11 @@ fn main() -> eframe::Result {
         }
         cli_stdout(cli::USAGE);
         return Ok(());
+    }
+    if args.first().is_some_and(|a| a == "--as" || a.starts_with("--as=")) {
+        attach_parent_console();
+        cli_stderr_line("usage: vector --as <name> must follow a command");
+        std::process::exit(1);
     }
     if mcp::is_mcp(&args) {
         // MCP owns stdout for JSON-RPC; only attach console when handles are missing.

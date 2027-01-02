@@ -409,6 +409,7 @@ fn apply(db: &Db, command: Command) -> Result<(), String> {
                     remind_at,
                     remind_offset_min,
                     source: existing.source,
+                    source_agent_id: existing.source_agent_id,
                 },
             )
             .map_err(format_db_error)

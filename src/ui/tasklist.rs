@@ -108,7 +108,18 @@ pub fn rows(ui: &mut Ui, cache: &Cache, tasks: &[&Task], opts: RowsOpts, acts: &
                 theme::pill(ui, "timing", theme::TEAL);
             }
             if t.via_agent() {
-                theme::pill(ui, "via agent", theme::TEXT_2);
+                let agent = t.source_agent_id.and_then(|id| cache.agents.iter().find(|a| a.id == id));
+                let (label, truncated) = match agent {
+                    Some(a) => crate::agent_pill(&a.display_name),
+                    None => ("via agent".to_string(), false),
+                };
+                let color = agent.map(|a| theme::color_from_hex(&a.color)).unwrap_or(theme::TEXT_2);
+                let pill = theme::pill(ui, &label, color);
+                if truncated {
+                    if let Some(a) = agent {
+                        pill.on_hover_text(format!("via {}", a.display_name));
+                    }
+                }
             }
             if t.has_notes() {
                 ui.label(RichText::new("notes").size(12.0).color(theme::MUTED));

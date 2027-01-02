@@ -177,6 +177,7 @@ pub(super) fn migrate(conn: &Connection, version: i64) -> rusqlite::Result<()> {
             15 => apply_sql_migration(conn, 16, SCHEMA_V16)?,
             16 => apply_v17(conn)?,
             17 => apply_v18(conn)?,
+            18 => apply_sql_migration(conn, 19, SCHEMA_V19)?,
             other => {
                 return Err(rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_SCHEMA),

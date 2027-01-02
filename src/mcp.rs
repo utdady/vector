@@ -33,7 +33,12 @@ const MAX_MCP_LINE: usize = 1024 * 1024;
 
 /// Run until stdin EOF. Unknown argv after `mcp` is rejected.
 pub fn serve(args: &[String]) -> Result<(), String> {
-    let read_only = parse_serve_args(args)?;
+    let mut args = args.to_vec();
+    let taken = crate::agent::take_as(&mut args)?;
+    if taken.is_some() {
+        crate::agent::set_cli_as(taken);
+    }
+    let read_only = parse_serve_args(&args)?;
     let stdin = std::io::stdin();
     let mut reader = stdin.lock();
     loop {
@@ -83,7 +88,10 @@ fn handle_line(line: &str, read_only: bool) -> Handle {
     let id = id.unwrap_or(Value::Null);
 
     match method {
-        "initialize" => Handle::Reply(rpc_ok(id, initialize_result())),
+        "initialize" => {
+            note_client(msg.get("params"));
+            Handle::Reply(rpc_ok(id, initialize_result()))
+        }
         "notifications/initialized" | "initialized" => Handle::Silent,
         "ping" => {
             if is_notification {
@@ -116,6 +124,13 @@ fn handle_line(line: &str, read_only: bool) -> Handle {
             }
         }
     }
+}
+
+fn note_client(params: Option<&Value>) {
+    let info = params.and_then(|p| p.get("clientInfo"));
+    let name = info.and_then(|c| c.get("name")).and_then(|v| v.as_str()).map(str::to_string);
+    let title = info.and_then(|c| c.get("title")).and_then(|v| v.as_str()).map(str::to_string);
+    crate::agent::set_mcp_client(name, title);
 }
 
 fn initialize_result() -> Value {
@@ -856,6 +871,42 @@ mod tests {
             assert_eq!(json_title["result"]["isError"], false, "{}", json_title["result"]["content"][0]["text"]);
         });
         restore();
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(p) = result {
+            std::panic::resume_unwind(p);
+        }
+    }
+
+    #[test]
+    fn initialize_client_info_names_the_created_task() {
+        let _guard = crate::db::DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::agent::reset_for_test();
+        let dir = std::env::temp_dir().join(format!("vector_mcp_client_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let prev = std::env::var_os("VECTOR_DATA_DIR");
+        std::env::set_var("VECTOR_DATA_DIR", &dir);
+        let restore = || match &prev {
+            Some(v) => std::env::set_var("VECTOR_DATA_DIR", v),
+            None => std::env::remove_var("VECTOR_DATA_DIR"),
+        };
+        let result = std::panic::catch_unwind(|| {
+            let init = reply_of(
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"codex-mcp-client","title":"Codex"}}}"#,
+            );
+            assert!(init["result"]["serverInfo"].is_object());
+            let added = reply_of(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inbox_add","arguments":{"title":"From codex"}}}"#,
+            );
+            assert_eq!(added["result"]["isError"], false, "{}", added);
+            let db = crate::db::Db::open(&dir.join("vector.db")).unwrap();
+            let task = db.list_tasks(true).unwrap().into_iter().find(|t| t.title == "From codex").unwrap();
+            let agent = db.list_agents().unwrap().into_iter().find(|a| Some(a.id) == task.source_agent_id).unwrap();
+            assert_eq!(agent.display_name, "Codex");
+            assert_eq!(agent.match_key, "codex");
+        });
+        restore();
+        crate::agent::reset_for_test();
         let _ = std::fs::remove_dir_all(&dir);
         if let Err(p) = result {
             std::panic::resume_unwind(p);
