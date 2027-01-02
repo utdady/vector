@@ -962,6 +962,7 @@ impl Db {
 
     /// Returns the existing agent for `match_key`, or inserts one. A later write does not
     /// overwrite a display name or color the user already edited.
+    /// `ON CONFLICT DO NOTHING` so two first writes with the same new name both succeed.
     pub fn ensure_agent(&self, match_key: &str, display_name: &str) -> rusqlite::Result<i64> {
         if let Some(id) =
             self.conn.query_row("SELECT id FROM agents WHERE match_key=?1", [match_key], |r| r.get(0)).optional()?
@@ -971,10 +972,11 @@ impl Db {
         let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM agents", [], |r| r.get(0))?;
         let color = crate::agent::default_color(n as usize);
         self.conn.execute(
-            "INSERT INTO agents (match_key, display_name, color) VALUES (?1, ?2, ?3)",
+            "INSERT INTO agents (match_key, display_name, color) VALUES (?1, ?2, ?3)
+             ON CONFLICT(match_key) DO NOTHING",
             params![match_key, display_name, color],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        self.conn.query_row("SELECT id FROM agents WHERE match_key=?1", [match_key], |r| r.get(0))
     }
 
     pub fn agent_display_name(&self, id: i64) -> rusqlite::Result<Option<String>> {
@@ -3564,6 +3566,24 @@ mod tests {
         let restored = db.restore_task(&row, &[]).unwrap();
         let again = db.list_tasks(true).unwrap().into_iter().find(|t| t.id == restored).unwrap();
         assert_eq!(again.source_agent_id, Some(id));
+        drop(db);
+        let path_for_race = path.clone();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let path = path_for_race.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let db = Db::open_cli(&path).unwrap();
+                    barrier.wait();
+                    db.ensure_agent("claude", "Claude").unwrap()
+                })
+            })
+            .collect();
+        let ids: Vec<i64> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        assert!(ids.iter().all(|got| *got == ids[0]), "{ids:?}");
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.list_agents().unwrap().iter().filter(|a| a.match_key == "claude").count(), 1);
         drop(db);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));
