@@ -152,4 +152,29 @@ mod tests {
         assert_eq!(resolved_raw().as_deref(), Some("codex-mcp-client"));
         reset_for_test();
     }
+
+    #[test]
+    fn vector_agent_loses_to_as_and_beats_the_client_name() {
+        let _guard = crate::db::DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("VECTOR_AGENT");
+        std::env::set_var("VECTOR_AGENT", "Desk");
+        reset_for_test();
+        let result = std::panic::catch_unwind(|| {
+            set_mcp_client(Some("cursor-vscode".into()), None);
+            assert_eq!(resolved_raw().as_deref(), Some("Desk"));
+            set_cli_as(Some("Claude".into()));
+            assert_eq!(resolved_raw().as_deref(), Some("Claude"));
+            set_cli_as(None);
+            std::env::remove_var("VECTOR_AGENT");
+            assert_eq!(resolved_raw().as_deref(), Some("cursor-vscode"));
+        });
+        match prev {
+            Some(v) => std::env::set_var("VECTOR_AGENT", v),
+            None => std::env::remove_var("VECTOR_AGENT"),
+        }
+        reset_for_test();
+        if let Err(p) = result {
+            std::panic::resume_unwind(p);
+        }
+    }
 }
