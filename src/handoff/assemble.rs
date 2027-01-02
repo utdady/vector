@@ -1,9 +1,19 @@
 //! Load handoff rows from SQLite. Markdown rendering stays in the parent module.
 
+use std::collections::HashMap;
+
 use chrono::NaiveDate;
 
 use super::*;
 use crate::db::Db;
+
+fn agent_names(db: &Db) -> Result<HashMap<i64, String>, String> {
+    let mut names = HashMap::new();
+    for agent in db.list_agents().map_err(|e| e.to_string())? {
+        names.insert(agent.id, agent.display_name);
+    }
+    Ok(names)
+}
 
 /// Load every goal (all statuses) plus related rows for [`build`].
 pub fn assemble(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
@@ -56,8 +66,9 @@ pub fn assemble(db: &Db, today: NaiveDate) -> Result<HandoffInput, String> {
         out.habits.push(habit_in(checkin));
     }
     let completed_start = completed_window_start(today);
+    let names = agent_names(db)?;
     for t in db.list_tasks(true).map_err(|e| e.to_string())? {
-        let task = task_in(t);
+        let task = task_in(t, &names);
         if task.done_at.is_some_and(|d| d < completed_start) {
             continue; // drop ancient completions
         }
@@ -111,11 +122,12 @@ fn habit_in(checkin: crate::db::HabitCheckin) -> HabitIn {
     }
 }
 
-fn task_in(t: crate::models::Task) -> TaskIn {
+fn task_in(t: crate::models::Task, names: &HashMap<i64, String>) -> TaskIn {
     let done_at =
         t.done_at.as_deref().and_then(|s| s.get(..10).and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()));
     let due_date = t.due_date.as_deref().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
     let via_agent = t.via_agent();
+    let agent_name = t.source_agent_id.and_then(|id| names.get(&id).cloned());
     TaskIn {
         id: t.id,
         goal_id: t.goal_id,
@@ -132,6 +144,7 @@ fn task_in(t: crate::models::Task) -> TaskIn {
         remind_at: t.remind_at,
         recurrence_id: t.recurrence_id,
         via_agent,
+        agent_name,
         agent_note: t.agent_note,
     }
 }
@@ -142,8 +155,9 @@ pub fn assemble_tasks_today(db: &Db, today: NaiveDate) -> Result<HandoffInput, S
     for g in db.list_goals().map_err(|e| e.to_string())? {
         out.goals.push(goal_in(g));
     }
+    let names = agent_names(db)?;
     for t in db.list_tasks_for_compact_today(today).map_err(|e| e.to_string())? {
-        out.tasks.push(task_in(t));
+        out.tasks.push(task_in(t, &names));
     }
     Ok(out)
 }

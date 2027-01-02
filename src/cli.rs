@@ -32,6 +32,9 @@ usage:
   vector metric log <id> <value> [--note <text>] [--date YYYY-MM-DD] [--json]
   vector daily get [--date YYYY-MM-DD] [--json]
   vector daily set [--date YYYY-MM-DD] [--effort N] [--high <text>] [--low <text>] [--stress <text>] [--action <text>] [--json]
+
+Agent name (optional, after the command): --as <name>
+  Precedence: --as, then VECTOR_AGENT, then the MCP client name. Unnamed writes show via agent.
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,6 +272,20 @@ fn backup_n(db: &Db, n: usize) -> Result<(), String> {
 
 /// Run an agent subcommand. On success returns human, Markdown, or JSON text for stdout.
 pub fn run(args: &[String]) -> Result<String, String> {
+    let mut args = args.to_vec();
+    let taken = crate::agent::take_as(&mut args)?;
+    let named = taken.is_some();
+    if named {
+        crate::agent::set_cli_as(taken);
+    }
+    let result = run_stripped(&args);
+    if named {
+        crate::agent::set_cli_as(None);
+    }
+    result
+}
+
+fn run_stripped(args: &[String]) -> Result<String, String> {
     if is_read_cli(args) {
         return run_read(args);
     }
@@ -506,6 +523,7 @@ pub(crate) fn task_done(db: &Db, id: i64, note: Option<&str>, json: bool) -> Res
         return Err(format!("task t:{id} is already done"));
     }
     backup(db)?;
+    crate::agent::stamp(db)?;
     let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
     let tx = db.conn.unchecked_transaction().map_err(db::format_db_error)?;
     let saved = save_timer_for_task(db, id)?;
@@ -563,6 +581,7 @@ pub(crate) fn task_add_fields(
         return Err("priority must be high, medium or low".into());
     }
     backup(db)?;
+    let agent_id = crate::agent::stamp(db)?;
     let id = db
         .add_task(&NewTask {
             goal_id: if inbox { None } else { goal_id },
@@ -570,6 +589,7 @@ pub(crate) fn task_add_fields(
             due_date: due.clone(),
             priority: priority.into(),
             source: WriteSource::Agent,
+            source_agent_id: agent_id,
             ..Default::default()
         })
         .map_err(db::format_db_error)?;
@@ -602,6 +622,7 @@ pub(crate) fn habit_log(
     if db.habit_logged(id, date).map_err(db::format_db_error)? {
         if let Some(n) = note {
             backup(db)?;
+            crate::agent::stamp(db)?;
             db.set_habit_log_note(id, date, n).map_err(db::format_db_error)?;
             let json_body = format!(
                 "{{\"ok\":true,\"action\":\"habit.log\",\"id\":{id},\"date\":\"{date}\",\"inserted\":false{}}}\n",
@@ -614,7 +635,9 @@ pub(crate) fn habit_log(
         return Ok(WriteResult::from_formats(json_body, format!("already logged h:{id} on {date}\n"), json, false));
     }
     backup(db)?;
-    let inserted = db.ensure_habit_logged(id, date, WriteSource::Agent, note).map_err(db::format_db_error)?;
+    let agent_id = crate::agent::stamp(db)?;
+    let inserted =
+        db.ensure_habit_logged_by(id, date, WriteSource::Agent, note, agent_id).map_err(db::format_db_error)?;
     let json_body = format!(
         "{{\"ok\":true,\"action\":\"habit.log\",\"id\":{id},\"date\":\"{date}\",\"inserted\":{}{}}}\n",
         if inserted { "true" } else { "false" },
@@ -747,6 +770,7 @@ pub(crate) fn daily_set_fields(db: &Db, fields: DailySet, json: bool) -> Result<
         log.action = v;
     }
     backup(db)?;
+    crate::agent::stamp(db)?;
     db.save_daily_log(&log).map_err(db::format_db_error)?;
     Ok(WriteResult::from_formats(
         format_daily(&log, true, Some("daily.set")),
@@ -768,7 +792,8 @@ pub(crate) fn metric_log(
         return Err(format!("metric m:{id} not found"));
     }
     backup(db)?;
-    db.add_entry(id, date, value, note, WriteSource::Agent).map_err(db::format_db_error)?;
+    let agent_id = crate::agent::stamp(db)?;
+    db.add_entry_by(id, date, value, note, WriteSource::Agent, agent_id).map_err(db::format_db_error)?;
     let note_json =
         note.map(|n| serde_json::to_string(n).unwrap_or_else(|_| "null".into())).unwrap_or_else(|| "null".into());
     let json_body = format!(
@@ -833,6 +858,7 @@ pub(crate) fn tasks_done(db: &Db, ids: &[i64], note: Option<&str>, json: bool) -
         rows.push((id, title));
     }
     backup_n(db, rows.len())?;
+    crate::agent::stamp(db)?;
     let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
     // One transaction: a failure part-way drops `tx`, which rolls the whole batch back.
     let tx = db.conn.unchecked_transaction().map_err(db::format_db_error)?;
@@ -890,9 +916,10 @@ pub(crate) fn habits_log(
     if mutated {
         let slots = pending.len() + if note_updates { already.len() } else { 0 };
         backup_n(db, slots)?;
+        let agent_id = crate::agent::stamp(db)?;
         let tx = db.conn.unchecked_transaction().map_err(db::format_db_error)?;
         for id in &pending {
-            db.ensure_habit_logged(*id, date, WriteSource::Agent, note).map_err(db::format_db_error)?;
+            db.ensure_habit_logged_by(*id, date, WriteSource::Agent, note, agent_id).map_err(db::format_db_error)?;
         }
         if let Some(n) = note {
             for id in &already {
@@ -961,6 +988,7 @@ pub(crate) fn reschedule_overdue(db: &Db, to: NaiveDate, json: bool) -> Result<W
     moved.truncate(RESCHEDULE_CAP);
     if !moved.is_empty() {
         backup_n(db, moved.len())?;
+        crate::agent::stamp(db)?;
         let tx = db.conn.unchecked_transaction().map_err(db::format_db_error)?;
         for (id, _) in &moved {
             db.set_task_due(*id, Some(to)).map_err(db::format_db_error)?;
@@ -1575,6 +1603,60 @@ mod tests {
             let after_set = std::fs::read_to_string(&events).unwrap();
             assert_eq!(after_set.lines().count(), 4, "{after_set}");
             assert!(after_set.contains("\"event\":\"daily.set\""), "{after_set}");
+        });
+        restore();
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(p) = result {
+            std::panic::resume_unwind(p);
+        }
+    }
+
+    #[test]
+    fn as_flag_names_the_created_task_and_the_event() {
+        let _guard = db::DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::agent::reset_for_test();
+        let dir = std::env::temp_dir().join(format!("vector_cli_as_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let prev = std::env::var_os("VECTOR_DATA_DIR");
+        std::env::set_var("VECTOR_DATA_DIR", &dir);
+        let restore = || {
+            match &prev {
+                Some(v) => std::env::set_var("VECTOR_DATA_DIR", v),
+                None => std::env::remove_var("VECTOR_DATA_DIR"),
+            }
+            crate::agent::reset_for_test();
+        };
+        let result = std::panic::catch_unwind(|| {
+            run(&[
+                "inbox".into(),
+                "add".into(),
+                "--title".into(),
+                "From cursor".into(),
+                "--as".into(),
+                "cursor".into(),
+            ])
+            .unwrap();
+            let db = Db::open(&dir.join("vector.db")).unwrap();
+            let task = db.list_tasks(true).unwrap().into_iter().find(|t| t.title == "From cursor").unwrap();
+            let agent = db.list_agents().unwrap().into_iter().find(|a| a.id == task.source_agent_id.unwrap()).unwrap();
+            assert_eq!(agent.display_name, "Cursor");
+            db.update_agent(agent.id, "Desk", &agent.color).unwrap();
+            run(&[
+                "inbox".into(),
+                "add".into(),
+                "--title".into(),
+                "Still cursor".into(),
+                "--as".into(),
+                "Cursor".into(),
+            ])
+            .unwrap();
+            let again = db.list_agents().unwrap();
+            assert_eq!(again.len(), 1);
+            assert_eq!(again[0].display_name, "Desk");
+            let events = std::fs::read_to_string(dir.join("vector.events")).unwrap();
+            assert!(events.contains("\"agent\":\"Cursor\""), "{events}");
+            assert!(events.contains("\"agent\":\"Desk\""), "{events}");
         });
         restore();
         let _ = std::fs::remove_dir_all(&dir);

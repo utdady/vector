@@ -1,6 +1,6 @@
 # Vector handoff: Copy plan for AI
 
-Spec for Vector 0.1.22+. Step 2 of the AI roadmap: read-only handoff export plus **safe template import** (preserve omitted/blank optionals, skip ambiguous task titles). No network, no new dependency. Schema V18 (V15 `source` audit marker, V16 agent status notes, V17 toast action tokens, V18 distinct snooze tokens), `assemble`, dialog, README, and `vector --handoff` (M1–M4) are in tree.
+Spec for Vector 0.1.22+. Step 2 of the AI roadmap: read-only handoff export plus **safe template import** (preserve omitted/blank optionals, skip ambiguous task titles). No network, no new dependency. Schema V19 (V15 `source` audit marker, V16 agent status notes, V17 toast action tokens, V18 distinct snooze tokens, V19 named agents), `assemble`, dialog, README, and `vector --handoff` (M1–M4) are in tree.
 
 ## Goal and non-goals
 

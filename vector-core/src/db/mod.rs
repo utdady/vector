@@ -378,7 +378,7 @@ const TASK_SELECT: &str = "SELECT id,goal_id,milestone_id,title,due_date,priorit
                     notes,due_time,remind_at,remind_offset_min,
                     (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id),
                     (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id AND s.done_at IS NOT NULL),
-                    ext_source,ext_id,source,agent_note FROM tasks";
+                    ext_source,ext_id,source,agent_note,source_agent_id FROM tasks";
 
 /// Open tasks plus those completed in [?1, ?2). Shared by `list_cache_tasks` and the query-plan test.
 const CACHE_TASKS_SQL: &str = "SELECT id,goal_id,milestone_id,title,due_date,priority,tags,done_at,
@@ -386,7 +386,7 @@ const CACHE_TASKS_SQL: &str = "SELECT id,goal_id,milestone_id,title,due_date,pri
                     notes,due_time,remind_at,remind_offset_min,
                     (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id),
                     (SELECT COUNT(*) FROM task_steps s WHERE s.task_id=tasks.id AND s.done_at IS NOT NULL),
-                    ext_source,ext_id,source,agent_note FROM tasks
+                    ext_source,ext_id,source,agent_note,source_agent_id FROM tasks
              WHERE done_at IS NULL OR (done_at >= ?1 AND done_at < ?2)
              ORDER BY done_at IS NOT NULL, due_date IS NULL, due_date,
              due_time IS NULL, due_time,
@@ -729,9 +729,21 @@ impl Db {
         note: Option<&str>,
         source: WriteSource,
     ) -> rusqlite::Result<()> {
+        self.add_entry_by(metric_id, date, value, note, source, None)
+    }
+
+    pub fn add_entry_by(
+        &self,
+        metric_id: i64,
+        date: NaiveDate,
+        value: f64,
+        note: Option<&str>,
+        source: WriteSource,
+        agent_id: Option<i64>,
+    ) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO metric_entries (metric_id,date,value,note,source) VALUES (?1,?2,?3,?4,?5)",
-            params![metric_id, date.to_string(), value, note, source.as_str()],
+            "INSERT INTO metric_entries (metric_id,date,value,note,source,source_agent_id) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![metric_id, date.to_string(), value, note, source.as_str(), agent_id],
         )?;
         Ok(())
     }
@@ -791,13 +803,24 @@ impl Db {
         source: WriteSource,
         note: Option<&str>,
     ) -> rusqlite::Result<bool> {
+        self.ensure_habit_logged_by(habit_id, date, source, note, None)
+    }
+
+    pub fn ensure_habit_logged_by(
+        &self,
+        habit_id: i64,
+        date: NaiveDate,
+        source: WriteSource,
+        note: Option<&str>,
+        agent_id: Option<i64>,
+    ) -> rusqlite::Result<bool> {
         if self.habit_logged(habit_id, date)? {
             return Ok(false);
         }
         let note = cap_status_note(note);
         self.conn.execute(
-            "INSERT INTO habit_logs (habit_id,date,source,note) VALUES (?1,?2,?3,?4)",
-            params![habit_id, date.to_string(), source.as_str(), note],
+            "INSERT INTO habit_logs (habit_id,date,source,note,source_agent_id) VALUES (?1,?2,?3,?4,?5)",
+            params![habit_id, date.to_string(), source.as_str(), note, agent_id],
         )?;
         Ok(true)
     }
@@ -927,6 +950,51 @@ impl Db {
             .collect())
     }
 
+    // ---------- Agents ----------
+
+    pub fn list_agents(&self) -> rusqlite::Result<Vec<Agent>> {
+        let mut st = self.conn.prepare("SELECT id, match_key, display_name, color FROM agents ORDER BY id")?;
+        let rows = st.query_map([], |r| {
+            Ok(Agent { id: r.get(0)?, match_key: r.get(1)?, display_name: r.get(2)?, color: r.get(3)? })
+        })?;
+        rows.collect()
+    }
+
+    /// Returns the existing agent for `match_key`, or inserts one. A later write does not
+    /// overwrite a display name or color the user already edited.
+    /// `ON CONFLICT DO NOTHING` so two first writes with the same new name both succeed.
+    pub fn ensure_agent(&self, match_key: &str, display_name: &str) -> rusqlite::Result<i64> {
+        if let Some(id) =
+            self.conn.query_row("SELECT id FROM agents WHERE match_key=?1", [match_key], |r| r.get(0)).optional()?
+        {
+            return Ok(id);
+        }
+        let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM agents", [], |r| r.get(0))?;
+        let color = crate::agent::default_color(n as usize);
+        self.conn.execute(
+            "INSERT INTO agents (match_key, display_name, color) VALUES (?1, ?2, ?3)
+             ON CONFLICT(match_key) DO NOTHING",
+            params![match_key, display_name, color],
+        )?;
+        self.conn.query_row("SELECT id FROM agents WHERE match_key=?1", [match_key], |r| r.get(0))
+    }
+
+    pub fn agent_display_name(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        self.conn.query_row("SELECT display_name FROM agents WHERE id=?1", [id], |r| r.get(0)).optional()
+    }
+
+    /// Rename and recolor. Rejects an empty name or a color that is not `#RRGGBB`.
+    pub fn update_agent(&self, id: i64, display_name: &str, color: &str) -> rusqlite::Result<()> {
+        let Some(name) = crate::agent::sanitize_agent_name(display_name) else {
+            return Err(rusqlite::Error::InvalidParameterName("agent name".into()));
+        };
+        let Some(color) = crate::agent::parse_color(color) else {
+            return Err(rusqlite::Error::InvalidParameterName("agent color".into()));
+        };
+        self.conn.execute("UPDATE agents SET display_name=?1, color=?2 WHERE id=?3", params![name, color, id])?;
+        Ok(())
+    }
+
     // ---------- Tasks ----------
 
     fn map_task(r: &rusqlite::Row) -> rusqlite::Result<Task> {
@@ -953,6 +1021,7 @@ impl Db {
             ext_id: r.get(19)?,
             source: WriteSource::parse(&r.get::<_, String>(20)?),
             agent_note: r.get::<_, Option<String>>(21)?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            source_agent_id: r.get(22)?,
         })
     }
 
@@ -1018,8 +1087,8 @@ impl Db {
     pub fn add_task(&self, t: &NewTask) -> rusqlite::Result<i64> {
         let priority = if t.priority.is_empty() { "medium" } else { t.priority.as_str() };
         self.conn.execute(
-            "INSERT INTO tasks (goal_id,milestone_id,title,due_date,priority,tags,notes,due_time,remind_at,remind_offset_min,source)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            "INSERT INTO tasks (goal_id,milestone_id,title,due_date,priority,tags,notes,due_time,remind_at,remind_offset_min,source,source_agent_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             params![
                 t.goal_id,
                 t.milestone_id,
@@ -1032,6 +1101,7 @@ impl Db {
                 t.remind_at,
                 t.remind_offset_min,
                 t.source.as_str(),
+                t.source_agent_id,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -1170,8 +1240,8 @@ impl Db {
             "INSERT INTO tasks (
                 goal_id, milestone_id, title, due_date, priority, tags, done_at,
                 recurrence_id, occurrence_date, detached, snooze_until,
-                notes, due_time, remind_at, remind_offset_min, ext_source, ext_id, source, agent_note
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+                notes, due_time, remind_at, remind_offset_min, ext_source, ext_id, source, agent_note, source_agent_id
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
             params![
                 task.goal_id,
                 task.milestone_id,
@@ -1192,6 +1262,7 @@ impl Db {
                 task.ext_id,
                 task.source.as_str(),
                 task.agent_note,
+                task.source_agent_id,
             ],
         )?;
         let id = self.conn.last_insert_rowid();
@@ -2247,6 +2318,10 @@ mod tests {
                      ALTER TABLE metric_entries DROP COLUMN source;
                      ALTER TABLE tasks DROP COLUMN agent_note;
                      ALTER TABLE habit_logs DROP COLUMN note;
+                     ALTER TABLE tasks DROP COLUMN source_agent_id;
+                     ALTER TABLE habit_logs DROP COLUMN source_agent_id;
+                     ALTER TABLE metric_entries DROP COLUMN source_agent_id;
+                     DROP TABLE agents;
                      PRAGMA user_version=13;",
                 )
                 .unwrap();
@@ -2279,6 +2354,10 @@ mod tests {
                      ALTER TABLE metric_entries DROP COLUMN source;
                      ALTER TABLE tasks DROP COLUMN agent_note;
                      ALTER TABLE habit_logs DROP COLUMN note;
+                     ALTER TABLE tasks DROP COLUMN source_agent_id;
+                     ALTER TABLE habit_logs DROP COLUMN source_agent_id;
+                     ALTER TABLE metric_entries DROP COLUMN source_agent_id;
+                     DROP TABLE agents;
                      PRAGMA user_version=14;",
                 )
                 .unwrap();
@@ -2320,6 +2399,7 @@ mod tests {
             "task_steps",
             "recurrence_steps",
             "app_settings",
+            "agents",
         ] {
             let n: i64 =
                 db.conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name=?1", [t], |r| r.get(0)).unwrap();
@@ -2528,6 +2608,10 @@ mod tests {
                 .execute_batch(
                     "ALTER TABLE tasks DROP COLUMN agent_note;
                      ALTER TABLE habit_logs DROP COLUMN note;
+                     ALTER TABLE tasks DROP COLUMN source_agent_id;
+                     ALTER TABLE habit_logs DROP COLUMN source_agent_id;
+                     ALTER TABLE metric_entries DROP COLUMN source_agent_id;
+                     DROP TABLE agents;
                      PRAGMA user_version=15;",
                 )
                 .unwrap();
@@ -2621,6 +2705,10 @@ mod tests {
                 .execute_batch(
                     "DROP INDEX IF EXISTS idx_notification_log_snooze_token;
                      ALTER TABLE notification_log DROP COLUMN snooze_token;
+                     ALTER TABLE tasks DROP COLUMN source_agent_id;
+                     ALTER TABLE habit_logs DROP COLUMN source_agent_id;
+                     ALTER TABLE metric_entries DROP COLUMN source_agent_id;
+                     DROP TABLE agents;
                      PRAGMA user_version=17;",
                 )
                 .unwrap();
@@ -3436,5 +3524,69 @@ mod tests {
         assert!(restored_steps[0].done_at.is_some());
         assert_eq!(restored_steps[1].title, "Verify");
         assert!(restored_steps[1].done_at.is_none());
+    }
+
+    #[test]
+    fn migrates_v18_to_v19_agents() {
+        let path = std::env::temp_dir().join(format!("vector_v18_to_v19_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let db = Db::open(&path).unwrap();
+            db.conn
+                .execute_batch(
+                    "ALTER TABLE tasks DROP COLUMN source_agent_id;
+                     ALTER TABLE habit_logs DROP COLUMN source_agent_id;
+                     ALTER TABLE metric_entries DROP COLUMN source_agent_id;
+                     DROP TABLE agents;
+                     PRAGMA user_version=18;",
+                )
+                .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let v: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, LATEST_VERSION);
+        let id = db.ensure_agent("cursor", "Cursor").unwrap();
+        assert_eq!(db.ensure_agent("cursor", "Cursor").unwrap(), id);
+        db.update_agent(id, "Desk", "#112233").unwrap();
+        assert_eq!(db.ensure_agent("cursor", "Cursor").unwrap(), id);
+        let agent = db.list_agents().unwrap().into_iter().find(|a| a.id == id).unwrap();
+        assert_eq!(agent.display_name, "Desk");
+        assert_eq!(agent.color, "#112233");
+        let task = db
+            .add_task(&NewTask {
+                title: "from cursor".into(),
+                source: WriteSource::Agent,
+                source_agent_id: Some(id),
+                ..Default::default()
+            })
+            .unwrap();
+        let row = db.list_tasks(true).unwrap().into_iter().find(|t| t.id == task).unwrap();
+        assert_eq!(row.source_agent_id, Some(id));
+        db.delete_task(task).unwrap();
+        let restored = db.restore_task(&row, &[]).unwrap();
+        let again = db.list_tasks(true).unwrap().into_iter().find(|t| t.id == restored).unwrap();
+        assert_eq!(again.source_agent_id, Some(id));
+        drop(db);
+        let path_for_race = path.clone();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let path = path_for_race.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let db = Db::open_cli(&path).unwrap();
+                    barrier.wait();
+                    db.ensure_agent("claude", "Claude").unwrap()
+                })
+            })
+            .collect();
+        let ids: Vec<i64> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        assert!(ids.iter().all(|got| *got == ids[0]), "{ids:?}");
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.list_agents().unwrap().iter().filter(|a| a.match_key == "claude").count(), 1);
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     }
 }

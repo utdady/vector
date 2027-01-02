@@ -21,12 +21,17 @@ pub struct SettingsState {
     quiet_start: String,
     quiet_end: String,
     quiet_err: Option<String>,
+    /// Name drafts keyed by agent id. Reseeded when the cached agent list changes.
+    agent_names: Vec<(i64, String)>,
+    agent_colors: Vec<(i64, eframe::egui::Color32)>,
+    agent_seed: Vec<i64>,
 }
 
 enum Act {
     SaveNotify,
     ToggleUpdateCheck(bool),
     CheckUpdate,
+    SaveAgent { id: i64, name: String, color: String },
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -67,6 +72,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         Some(Act::ToggleUpdateCheck(on)) => app.set_update_check_enabled(on),
         Some(Act::CheckUpdate) => app.request_update_check(&ctx),
+        Some(Act::SaveAgent { id, name, color }) => {
+            app.run(|db| db.update_agent(id, &name, &color));
+        }
         None => {}
     }
 }
@@ -192,6 +200,54 @@ fn show_preferences(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
             }
         }
     });
+
+    show_agents(app, ui, act);
+}
+
+fn show_agents(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
+    let ids: Vec<i64> = app.cache.agents.iter().map(|a| a.id).collect();
+    if app.settings.agent_seed != ids {
+        app.settings.agent_names = app.cache.agents.iter().map(|a| (a.id, a.display_name.clone())).collect();
+        app.settings.agent_colors = app.cache.agents.iter().map(|a| (a.id, theme::color_from_hex(&a.color))).collect();
+        app.settings.agent_seed = ids;
+    }
+    card(ui, "Agents", |ui| {
+        ui.label(
+            RichText::new("Names are self-reported by the client. Rename or recolor an agent and every tag updates.")
+                .size(12.0)
+                .color(theme::TEXT_2),
+        );
+        if app.cache.agents.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new("No agent has written yet.").size(12.0).color(theme::MUTED));
+            return;
+        }
+        ui.add_space(8.0);
+        for agent in &app.cache.agents {
+            let Some((_, name)) = app.settings.agent_names.iter_mut().find(|(id, _)| *id == agent.id) else {
+                continue;
+            };
+            let Some((_, color)) = app.settings.agent_colors.iter_mut().find(|(id, _)| *id == agent.id) else {
+                continue;
+            };
+            ui.horizontal(|ui| {
+                let edit = ui.add(egui::TextEdit::singleline(name).desired_width(180.0));
+                let color_changed = ui.color_edit_button_srgba(color).changed();
+                let name_done = edit.lost_focus();
+                if color_changed || name_done {
+                    // An empty name is not saved. Put the last saved name back instead of a save error.
+                    let saved =
+                        vector_core::agent::sanitize_agent_name(name).unwrap_or_else(|| agent.display_name.clone());
+                    if saved != *name {
+                        *name = saved.clone();
+                    }
+                    let hex = format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
+                    *act = Some(Act::SaveAgent { id: agent.id, name: saved, color: hex });
+                }
+            });
+            ui.add_space(4.0);
+        }
+    });
 }
 
 fn show_help(ui: &mut Ui) {
@@ -240,7 +296,8 @@ fn show_help(ui: &mut Ui) {
                 "Inbox: To triage (no goal, no date) plus Due today / overdue. Upcoming stays on Today.\n\n\
                  Recurring: edit a generated task as This instance (detach), This and following \
                  (split series), or Whole series. Data → Recurring manages pause, lead days, and end date.\n\n\
-                 Completing a timed task opens Save/Discard so focus time isn't lost.",
+                 Completing a timed task opens Save/Discard so focus time isn't lost.\n\n\
+                 Agent tags: a task created by a named client shows that agent's name. Settings → Preferences can rename or recolor each agent.",
             )
             .size(12.0)
             .color(theme::TEXT_2),

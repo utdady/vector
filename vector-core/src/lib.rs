@@ -2,6 +2,7 @@
 
 use std::sync::OnceLock;
 
+pub mod agent;
 pub mod db;
 pub mod models;
 pub mod notify;

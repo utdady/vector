@@ -203,6 +203,8 @@ pub struct Task {
     pub source: WriteSource,
     /// Agent check-in note stored on complete. Distinct from human `notes`.
     pub agent_note: Option<String>,
+    /// Row in `agents` for the client that created this task. `None` when unnamed or user-created.
+    pub source_agent_id: Option<i64>,
 }
 
 impl Task {
@@ -228,6 +230,18 @@ pub struct NewTask {
     pub remind_at: Option<String>,
     pub remind_offset_min: Option<i64>,
     pub source: WriteSource,
+    /// Set on agent creates. GUI and import leave this `None`.
+    pub source_agent_id: Option<i64>,
+}
+
+/// A named agent that has written to this database. `match_key` does not change on rename.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Agent {
+    pub id: i64,
+    pub match_key: String,
+    pub display_name: String,
+    /// `#RRGGBB`.
+    pub color: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]

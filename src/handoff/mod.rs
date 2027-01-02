@@ -232,6 +232,8 @@ pub struct TaskIn {
     pub remind_at: Option<String>,
     pub recurrence_id: Option<i64>,
     pub via_agent: bool,
+    /// Current display name of the agent that created the task. `None` falls back to "agent".
+    pub agent_name: Option<String>,
     /// Agent check-in note stored on complete. Distinct from human `notes`.
     pub agent_note: Option<String>,
 }
@@ -1144,7 +1146,10 @@ fn write_task_inline(out: &mut String, t: &TaskIn, opts: &Options, goal_title: &
         out.push_str(&format!(" | snoozed until {}", sanitize(until, 32)));
     }
     if t.via_agent {
-        out.push_str(" | via agent");
+        let who =
+            t.agent_name.as_deref().and_then(vector_core::agent::sanitize_agent_name).unwrap_or_else(|| "agent".into());
+        out.push_str(" | via ");
+        out.push_str(&who);
     }
 }
 
@@ -1397,6 +1402,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_name: None,
                     agent_note: None,
                 },
                 TaskIn {
@@ -1415,6 +1421,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_name: None,
                     agent_note: None,
                 },
                 TaskIn {
@@ -1433,6 +1440,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_name: None,
                     agent_note: None,
                 },
                 TaskIn {
@@ -1451,6 +1459,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_name: None,
                     agent_note: None,
                 },
                 TaskIn {
@@ -1469,6 +1478,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_name: None,
                     agent_note: None,
                 },
                 TaskIn {
@@ -1487,6 +1497,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_name: None,
                     agent_note: None,
                 },
                 TaskIn {
@@ -1505,6 +1516,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_name: None,
                     agent_note: None,
                 },
                 TaskIn {
@@ -1523,6 +1535,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_name: None,
                     agent_note: None,
                 },
                 TaskIn {
@@ -1541,6 +1554,7 @@ mod tests {
                     remind_at: None,
                     recurrence_id: None,
                     via_agent: false,
+                    agent_name: None,
                     agent_note: None,
                 },
             ],
@@ -1651,6 +1665,7 @@ mod tests {
                 remind_at: None,
                 recurrence_id: None,
                 via_agent: false,
+                agent_name: None,
                 agent_note: None,
             });
         }
@@ -1712,6 +1727,7 @@ mod tests {
             remind_at: None,
             recurrence_id: None,
             via_agent: false,
+            agent_name: None,
             agent_note: None,
         });
         input.habits.push(HabitIn {
@@ -1787,6 +1803,7 @@ mod tests {
                 remind_at: None,
                 recurrence_id: None,
                 via_agent: false,
+                agent_name: None,
                 agent_note: None,
             });
         }
@@ -1843,6 +1860,7 @@ mod tests {
             remind_at: None,
             recurrence_id: None,
             via_agent: false,
+            agent_name: None,
             agent_note: None,
         });
         let text = build(&input, &week_opts(), fixed_now());
@@ -1955,6 +1973,7 @@ mod tests {
             remind_at: None,
             recurrence_id: None,
             via_agent: false,
+            agent_name: None,
             agent_note: None,
         });
         let mut opts = week_opts();
@@ -2020,6 +2039,26 @@ mod tests {
         assert!(!text.contains("Should not appear"), "{text}");
         assert!(text.contains("Fix signup bug"), "{text}");
         assert!(text.contains("Renew passport"), "{text}");
+    }
+
+    #[test]
+    fn handoff_uses_the_current_agent_name() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db.ensure_agent("cursor", "Cursor").unwrap();
+        db.add_task(&crate::models::NewTask {
+            title: "Named write".into(),
+            source: crate::models::WriteSource::Agent,
+            source_agent_id: Some(id),
+            ..Default::default()
+        })
+        .unwrap();
+        db.update_agent(id, "Desk", "#112233").unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let input = assemble(&db, today).unwrap();
+        let now = FixedOffset::east_opt(0).unwrap().with_ymd_and_hms(2026, 12, 15, 9, 0, 0).unwrap();
+        let text = build(&input, &Options::default(), now);
+        assert!(text.contains("via Desk"), "{text}");
+        assert!(!text.contains("via Cursor"), "{text}");
     }
 
     #[test]
@@ -2139,6 +2178,7 @@ mod tests {
             remind_at: None,
             recurrence_id: None,
             via_agent: false,
+            agent_name: None,
             agent_note: None,
         });
         let text = compact_tasks_today(&input, compact_today());

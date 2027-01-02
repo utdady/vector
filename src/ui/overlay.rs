@@ -1216,6 +1216,7 @@ fn new_task_from_quickadd(parsed: &quickadd::Parsed, goal: Option<i64>, st: &Qui
         remind_at,
         remind_offset_min,
         source: crate::models::WriteSource::User,
+        source_agent_id: None,
     }
 }
 
@@ -1331,6 +1332,7 @@ mod tests {
             ext_id: None,
             source: crate::models::WriteSource::User,
             agent_note: None,
+            source_agent_id: None,
         }
     }
 

@@ -311,8 +311,21 @@ ALTER TABLE notification_log ADD COLUMN snooze_token TEXT;
 CREATE INDEX idx_notification_log_snooze_token ON notification_log(subject_id, snooze_token) WHERE snooze_token IS NOT NULL;
 ";
 
+/// Named agents and the id stored on rows they created. Display name and color are editable.
+pub(crate) const SCHEMA_V19: &str = "
+CREATE TABLE agents (
+    id           INTEGER PRIMARY KEY,
+    match_key    TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    color        TEXT NOT NULL
+);
+ALTER TABLE tasks ADD COLUMN source_agent_id INTEGER REFERENCES agents(id);
+ALTER TABLE habit_logs ADD COLUMN source_agent_id INTEGER REFERENCES agents(id);
+ALTER TABLE metric_entries ADD COLUMN source_agent_id INTEGER REFERENCES agents(id);
+";
+
 /// Shown toast tokens stop working after this many hours.
 pub const TOAST_TOKEN_TTL_HOURS: i64 = 24 * 7;
 
 /// The newest schema version this build can open.
-pub(crate) const LATEST_VERSION: i64 = 18;
+pub(crate) const LATEST_VERSION: i64 = 19;
