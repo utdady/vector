@@ -146,11 +146,24 @@ mod tests {
 
     #[test]
     fn empty_override_falls_through() {
+        // `resolved_raw` reads `VECTOR_AGENT`. Hold the env lock so a parallel test cannot set it.
+        let _guard = crate::db::DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("VECTOR_AGENT");
+        std::env::remove_var("VECTOR_AGENT");
         reset_for_test();
-        set_cli_as(Some("***".into()));
-        set_mcp_client(Some("codex-mcp-client".into()), None);
-        assert_eq!(resolved_raw().as_deref(), Some("codex-mcp-client"));
+        let result = std::panic::catch_unwind(|| {
+            set_cli_as(Some("***".into()));
+            set_mcp_client(Some("codex-mcp-client".into()), None);
+            assert_eq!(resolved_raw().as_deref(), Some("codex-mcp-client"));
+        });
+        match prev {
+            Some(v) => std::env::set_var("VECTOR_AGENT", v),
+            None => std::env::remove_var("VECTOR_AGENT"),
+        }
         reset_for_test();
+        if let Err(p) = result {
+            std::panic::resume_unwind(p);
+        }
     }
 
     #[test]
