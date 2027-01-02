@@ -235,8 +235,14 @@ fn show_agents(app: &mut App, ui: &mut Ui, act: &mut Option<Act>) {
                 let color_changed = ui.color_edit_button_srgba(color).changed();
                 let name_done = edit.lost_focus();
                 if color_changed || name_done {
+                    // An empty name is not saved. Put the last saved name back instead of a save error.
+                    let saved =
+                        vector_core::agent::sanitize_agent_name(name).unwrap_or_else(|| agent.display_name.clone());
+                    if saved != *name {
+                        *name = saved.clone();
+                    }
                     let hex = format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
-                    *act = Some(Act::SaveAgent { id: agent.id, name: name.clone(), color: hex });
+                    *act = Some(Act::SaveAgent { id: agent.id, name: saved, color: hex });
                 }
             });
             ui.add_space(4.0);
