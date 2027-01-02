@@ -1619,17 +1619,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let prev = std::env::var_os("VECTOR_DATA_DIR");
-        let prev_agent = std::env::var_os("VECTOR_AGENT");
         std::env::set_var("VECTOR_DATA_DIR", &dir);
-        std::env::remove_var("VECTOR_AGENT");
         let restore = || {
             match &prev {
                 Some(v) => std::env::set_var("VECTOR_DATA_DIR", v),
                 None => std::env::remove_var("VECTOR_DATA_DIR"),
-            }
-            match &prev_agent {
-                Some(v) => std::env::set_var("VECTOR_AGENT", v),
-                None => std::env::remove_var("VECTOR_AGENT"),
             }
             crate::agent::reset_for_test();
         };

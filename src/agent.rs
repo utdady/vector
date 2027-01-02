@@ -97,7 +97,18 @@ pub fn resolved_raw() -> Option<String> {
         let ctx = c.borrow();
         (ctx.cli_as.clone(), ctx.mcp_name.clone(), ctx.mcp_title.clone())
     });
-    [ctx.0, env_agent(), ctx.1, ctx.2]
+    resolve_name(ctx.0, env_agent(), ctx.1, ctx.2)
+}
+
+/// `--as`, then `VECTOR_AGENT`, then the MCP client name, then its title.
+/// A candidate that sanitizes to nothing is skipped. Tests pass the env value in.
+fn resolve_name(
+    cli_as: Option<String>,
+    env_agent: Option<String>,
+    mcp_name: Option<String>,
+    mcp_title: Option<String>,
+) -> Option<String> {
+    [cli_as, env_agent, mcp_name, mcp_title]
         .into_iter()
         .flatten()
         .find(|candidate| vector_core::agent::sanitize_agent_name(candidate).is_some())
@@ -146,48 +157,22 @@ mod tests {
 
     #[test]
     fn empty_override_falls_through() {
-        // `resolved_raw` reads `VECTOR_AGENT`. Hold the env lock so a parallel test cannot set it.
-        let _guard = crate::db::DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = std::env::var_os("VECTOR_AGENT");
-        std::env::remove_var("VECTOR_AGENT");
-        reset_for_test();
-        let result = std::panic::catch_unwind(|| {
-            set_cli_as(Some("***".into()));
-            set_mcp_client(Some("codex-mcp-client".into()), None);
-            assert_eq!(resolved_raw().as_deref(), Some("codex-mcp-client"));
-        });
-        match prev {
-            Some(v) => std::env::set_var("VECTOR_AGENT", v),
-            None => std::env::remove_var("VECTOR_AGENT"),
-        }
-        reset_for_test();
-        if let Err(p) = result {
-            std::panic::resume_unwind(p);
-        }
+        assert_eq!(
+            resolve_name(Some("***".into()), None, Some("codex-mcp-client".into()), None).as_deref(),
+            Some("codex-mcp-client")
+        );
     }
 
     #[test]
     fn vector_agent_loses_to_as_and_beats_the_client_name() {
-        let _guard = crate::db::DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = std::env::var_os("VECTOR_AGENT");
-        std::env::set_var("VECTOR_AGENT", "Desk");
-        reset_for_test();
-        let result = std::panic::catch_unwind(|| {
-            set_mcp_client(Some("cursor-vscode".into()), None);
-            assert_eq!(resolved_raw().as_deref(), Some("Desk"));
-            set_cli_as(Some("Claude".into()));
-            assert_eq!(resolved_raw().as_deref(), Some("Claude"));
-            set_cli_as(None);
-            std::env::remove_var("VECTOR_AGENT");
-            assert_eq!(resolved_raw().as_deref(), Some("cursor-vscode"));
-        });
-        match prev {
-            Some(v) => std::env::set_var("VECTOR_AGENT", v),
-            None => std::env::remove_var("VECTOR_AGENT"),
-        }
-        reset_for_test();
-        if let Err(p) = result {
-            std::panic::resume_unwind(p);
-        }
+        assert_eq!(
+            resolve_name(None, Some("Desk".into()), Some("cursor-vscode".into()), None).as_deref(),
+            Some("Desk")
+        );
+        assert_eq!(
+            resolve_name(Some("Claude".into()), Some("Desk".into()), Some("cursor-vscode".into()), None).as_deref(),
+            Some("Claude")
+        );
+        assert_eq!(resolve_name(None, None, Some("cursor-vscode".into()), None).as_deref(), Some("cursor-vscode"));
     }
 }
