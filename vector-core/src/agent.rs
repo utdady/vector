@@ -39,6 +39,10 @@ pub fn sanitize_agent_name(raw: &str) -> Option<String> {
     let mut out = String::new();
     let mut pending_space = false;
     for c in raw.chars() {
+        // Invisible marks are removed. They are not word breaks.
+        if is_invisible(c) {
+            continue;
+        }
         if is_dropped(c) {
             pending_space = !out.is_empty();
             continue;
@@ -73,11 +77,16 @@ pub fn pill_label(display: &str) -> (String, bool) {
 }
 
 fn known(key: &str) -> Option<(&'static str, &'static str)> {
+    // Client ids such as `cursor-vscode` and `codex-mcp-client` share the product name.
+    if key == "cursor" || key.starts_with("cursor-") {
+        return Some(("cursor", "Cursor"));
+    }
+    if key == "codex" || key.starts_with("codex-") {
+        return Some(("codex", "Codex"));
+    }
     match key {
-        "cursor" => Some(("cursor", "Cursor")),
         "claude" | "claude desktop" | "claude-desktop" | "claude.ai" | "claude-ai" => Some(("claude", "Claude")),
         "claude code" | "claude-code" | "claude_code" => Some(("claude-code", "Claude Code")),
-        "codex" | "codex-mcp-client" => Some(("codex", "Codex")),
         "muse" => Some(("muse", "Muse")),
         _ => None,
     }
@@ -136,6 +145,19 @@ mod tests {
         assert_eq!(identity("Codex"), Some(("codex".into(), "Codex".into())));
         assert_eq!(identity("Claude Code"), Some(("claude-code".into(), "Claude Code".into())));
         assert_eq!(identity("cursor"), Some(("cursor".into(), "Cursor".into())));
+        assert_eq!(identity("cursor-vscode"), Some(("cursor".into(), "Cursor".into())));
+        assert_eq!(identity("codex-cli"), Some(("codex".into(), "Codex".into())));
+        assert_eq!(identity("claude-ai"), Some(("claude".into(), "Claude".into())));
+    }
+
+    #[test]
+    fn sanitize_drops_invisibles_and_keeps_custom_names() {
+        assert_eq!(sanitize_agent_name("A\u{200B}B").as_deref(), Some("AB"));
+        assert_eq!(sanitize_agent_name("  My   Bot  ").as_deref(), Some("My Bot"));
+        assert_eq!(sanitize_agent_name("desk*bot").as_deref(), Some("desk bot"));
+        assert_eq!(identity("Research assistant"), Some(("research assistant".into(), "Research assistant".into())));
+        let long = "n".repeat(NAME_MAX + 4);
+        assert_eq!(sanitize_agent_name(&long).unwrap().chars().count(), NAME_MAX);
     }
 
     #[test]
